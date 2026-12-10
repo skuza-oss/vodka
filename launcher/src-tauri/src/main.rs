@@ -319,10 +319,11 @@ fn create_save_profile(
     let _settings = state.settings_io.lock().unwrap();
     reply(config::data_dir(&data_dir).and_then(|dir| {
         let name = profiles::create(&dir, &name, copy_from.as_deref())?;
-        // A new profile starts with the graphics settings of the one it was
-        // made from (a copy's source, else the active profile).
+        // A new profile starts with the graphics settings and in-game options
+        // of the one it was made from (a copy's source, else the active one).
         if let Some(from) = copy_from.as_deref().or(settings_from.as_deref()) {
             settings::copy(&dir, from, &name)?;
+            profiles::copy_storage(&dir, from, &name)?;
         }
         Ok(name)
     }))

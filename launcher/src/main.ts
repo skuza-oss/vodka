@@ -1425,9 +1425,9 @@ function renderProfileEditor(active: string, locked: boolean): string {
   const hint = profileEdit.error
     ? esc(profileEdit.error)
     : profileEdit.mode === 'new'
-      ? 'Starts with no saves and no mods of its own, and a copy of the current graphics settings.'
+      ? 'Starts with no saves and no mods of its own, and a copy of the current graphics settings and in-game options.'
       : profileEdit.mode === 'duplicate'
-        ? 'Copies the saves, graphics settings, picture and mods into a new profile.'
+        ? 'Copies the saves, graphics settings, in-game options, picture and mods into a new profile.'
         : target === active
           ? 'Its saves, settings, picture and mods move with it.'
           : 'Its saves, settings, picture and mods move with it.'
@@ -1535,7 +1535,7 @@ function renderSaveProfilesInner(): string {
     ? `${esc(active)} is no longer in your data folder. Pick another profile before playing.`
     : running
       ? 'Stop the game to switch or change profiles.'
-      : 'Each profile keeps its own story saves, mods and graphics settings. The shader cache is shared.'
+      : 'Each profile keeps its own story saves, mods, graphics settings and in-game options. The shader cache is shared.'
 
   const tiles = saveProfiles === null
     ? '<div class="profile-tile is-loading"><span class="quick-hint">Loading profiles…</span></div>'

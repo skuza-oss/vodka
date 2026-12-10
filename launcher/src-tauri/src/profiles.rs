@@ -4,9 +4,10 @@
 //! are; a named profile keeps its saves in `profiles\<name>\saves` beside
 //! it. The game is told which one to use with `LARP_SAVE_PROFILE` (see
 //! `larp_hle::runtime::Title::saves`). Each profile also has its own graphics
-//! settings (`crate::settings::path`). Persistent local storage and the caches
-//! (shaders, images) are shared by every profile: none of them depends on the
-//! saves or settings.
+//! settings (`crate::settings::path`) and persistent local storage, where the
+//! game keeps its own options menu ([`storage_dir`]). The caches (shaders,
+//! images) are shared by every profile: they do not depend on the saves or
+//! settings.
 //!
 //! Each profile also has a look (a built-in icon and color, or a picture of
 //! the player's own), its own `mods` folder and a switch for whether the
@@ -100,6 +101,43 @@ pub fn meta_dir(data_dir: &Path, name: &str) -> PathBuf {
 /// Profile `name`'s own mods folder.
 pub fn mods_dir(data_dir: &Path, name: &str) -> PathBuf {
     meta_dir(data_dir, name).join("mods")
+}
+
+/// Profile `name`'s persistent local storage, where the game keeps its own
+/// options menu (`settings\settings.xml`): `7952987A\storage` for the
+/// default profile, `profiles\<name>\storage` for a named one (see
+/// `larp_hle::runtime::Title::profile_storage`).
+pub fn storage_dir(data_dir: &Path, name: &str) -> PathBuf {
+    if name.is_empty() {
+        title_dir(data_dir).join("storage")
+    } else {
+        profiles_dir(data_dir).join(name).join("storage")
+    }
+}
+
+/// Gives profile `to`, which has no storage yet, a copy of profile `from`'s,
+/// so it starts with the same in-game options. A named profile without its
+/// own storage yet is still using the default profile's (the game copies it
+/// in on its first run), so that is copied instead.
+pub fn copy_storage(data_dir: &Path, from: &str, to: &str) -> Result<()> {
+    ensure!(
+        exists(data_dir, from) && exists(data_dir, to),
+        "That profile no longer exists"
+    );
+    let target = storage_dir(data_dir, to);
+    if target.exists() {
+        return Ok(());
+    }
+    let own = storage_dir(data_dir, from);
+    let source = if own.is_dir() {
+        own
+    } else {
+        storage_dir(data_dir, "")
+    };
+    if source.is_dir() {
+        copy_tree(&source, &target).context("Copying the in-game options")?;
+    }
+    Ok(())
 }
 
 /// The saves folder of profile `name` (empty: the default profile).
@@ -648,6 +686,51 @@ mod tests {
         assert!(mods_dir(data, "Moved").join("m.dll").is_file());
         let moved = delete(data, "Moved").unwrap();
         assert!(moved.join("mods").join("m.dll").is_file() && moved.join("picture.png").is_file());
+    }
+
+    #[test]
+    fn new_profiles_get_a_copy_of_the_in_game_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let options = |name: &str| {
+            storage_dir(data, name)
+                .join("settings")
+                .join("settings.xml")
+        };
+        fs::create_dir_all(options("").parent().unwrap()).unwrap();
+        fs::write(options(""), "gamma 15").unwrap();
+        assert_eq!(storage_dir(data, ""), data.join("7952987A").join("storage"));
+
+        // An older profile without its own storage copies the default's.
+        create(data, "Old", None).unwrap();
+        create(data, "New", None).unwrap();
+        copy_storage(data, "Old", "New").unwrap();
+        assert_eq!(fs::read_to_string(options("New")).unwrap(), "gamma 15");
+        assert!(
+            !storage_dir(data, "Old").exists(),
+            "the source is left alone"
+        );
+
+        // A profile's own storage is copied, and existing storage is kept.
+        fs::write(options("New"), "gamma 40").unwrap();
+        create(data, "Copy", Some("New")).unwrap();
+        copy_storage(data, "New", "Copy").unwrap();
+        assert_eq!(fs::read_to_string(options("Copy")).unwrap(), "gamma 40");
+        copy_storage(data, "", "Copy").unwrap();
+        assert_eq!(fs::read_to_string(options("Copy")).unwrap(), "gamma 40");
+        assert!(copy_storage(data, "Gone", "Copy").is_err());
+
+        // Rename and delete take it along.
+        rename(data, "Copy", "Moved").unwrap();
+        assert_eq!(fs::read_to_string(options("Moved")).unwrap(), "gamma 40");
+        let moved = delete(data, "Moved").unwrap();
+        assert!(
+            moved
+                .join("storage")
+                .join("settings")
+                .join("settings.xml")
+                .is_file()
+        );
     }
 
     #[test]
