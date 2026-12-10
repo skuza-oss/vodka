@@ -15698,8 +15698,10 @@ fn ensure_backdrop() -> Option<HWND> {
 struct Borderless {
     /// `LARP_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// A swap chain bigger than the monitor, or `LARP_NO_TEARING` /
-    /// `LARP_BORDERLESS_COMPOSED`.
+    /// A swap chain bigger than the monitor, or `LARP_BORDERLESS_COMPOSED`.
+    /// Not `LARP_NO_TEARING`: flip presents without `ALLOW_TEARING` never
+    /// tear, Independent Flip included, while a window a pixel short shows
+    /// the taskbar under it and squeezes the frame one row.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -15854,9 +15856,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
-        let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed)
-            || env_on("LARP_NO_TEARING")
-            || env_on("LARP_BORDERLESS_COMPOSED");
+        let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed) || env_on("LARP_BORDERLESS_COMPOSED");
         let wine = on_wine();
         let short = Borderless {
             exact: env_on("LARP_BORDERLESS_EXACT"),
