@@ -1470,7 +1470,7 @@ fn avail_commit_bytes() -> Option<u64> {
 /// The commit headroom under which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
 /// [`effective_compile_slots`]).
-const COMMIT_LOW_BYTES: u64 = 4 << 30;
+const COMMIT_LOW_BYTES: u64 = 512 << 20;
 /// The workers that keep compiling while the commit headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
@@ -1491,7 +1491,7 @@ pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
 /// (`worker >= 2`) if Windows commit headroom drops below 4 GiB until it recovers
 /// above 6 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
 fn wait_for_commit_headroom(worker: usize) {
-    const RESUME_BYTES: u64 = 6 << 30;
+    const RESUME_BYTES: u64 = 1 << 30;
     const SAMPLE_STRIDE: u64 = 16;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -1811,8 +1811,6 @@ fn workers() -> bool {
                     let mut current_bulk = None;
                     sync_worker_priority(bulk_building(), &mut current_bulk);
                     loop {
-                        let asked = Instant::now();
-                        let p = next(i);
                         let bulk = bulk_building();
                         sync_worker_priority(bulk, &mut current_bulk);
                         if !bulk {
@@ -1820,6 +1818,8 @@ fn workers() -> bool {
                         } else {
                             wait_for_commit_headroom(i);
                         }
+                        let asked = Instant::now();
+                        let p = next(i);
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
                         p.make();
