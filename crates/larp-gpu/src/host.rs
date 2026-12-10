@@ -13698,10 +13698,6 @@ fn buffers() -> u32 {
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the swap chain dimensions exceed the monitor's physical dimensions.
-static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
@@ -14590,7 +14586,6 @@ impl Host {
                     false
                 }
             };
-            OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             TEARING.store(
                 !no_tearing && !oversized && asked.is_ok() && tearing.as_bool(),
                 Ordering::Relaxed,
@@ -15698,10 +15693,12 @@ fn ensure_backdrop() -> Option<HWND> {
 struct Borderless {
     /// `LARP_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// A swap chain bigger than the monitor, or `LARP_BORDERLESS_COMPOSED`.
-    /// Not `LARP_NO_TEARING`: flip presents without `ALLOW_TEARING` never
-    /// tear, Independent Flip included, while a window a pixel short shows
-    /// the taskbar under it and squeezes the frame one row.
+    /// `LARP_BORDERLESS_COMPOSED`: only on request. A window a pixel short
+    /// shows the taskbar along the bottom row and squeezes the frame one row,
+    /// so neither `LARP_NO_TEARING` (flip presents without `ALLOW_TEARING`
+    /// never tear, Independent Flip included) nor a swap chain bigger than
+    /// the monitor (DWM composes it anyway when it cannot scale it in
+    /// hardware) turns it on.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -15856,7 +15853,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
-        let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed) || env_on("LARP_BORDERLESS_COMPOSED");
+        let composed = env_on("LARP_BORDERLESS_COMPOSED");
         let wine = on_wine();
         let short = Borderless {
             exact: env_on("LARP_BORDERLESS_EXACT"),
