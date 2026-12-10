@@ -8,6 +8,7 @@ mod process;
 mod profiles;
 mod runtimes;
 mod settings;
+mod transfer;
 mod updater;
 
 use std::{
@@ -330,6 +331,43 @@ fn create_save_profile(
 }
 
 #[tauri::command]
+async fn export_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    kind: transfer::Kind,
+    with_mods: bool,
+    path: PathBuf,
+) -> Reply<String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        // Saves must not be read half written.
+        reply(no_game_running(&state).and_then(|()| {
+            let _settings = state.settings_io.lock().unwrap();
+            let dir = config::data_dir(&data_dir)?;
+            transfer::export(&dir, &name, kind, with_mods, &path)
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    path: PathBuf,
+) -> Reply<transfer::Imported> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _settings = state.settings_io.lock().unwrap();
+        reply(config::data_dir(&data_dir).and_then(|dir| transfer::import(&dir, &path)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn rename_save_profile(
     state: State<'_, Launcher>,
     data_dir: PathBuf,
@@ -524,6 +562,8 @@ fn main() {
             set_save_profile_picture,
             set_save_profile_shared_mods,
             open_save_profile_mods,
+            export_save_profile,
+            import_save_profile,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

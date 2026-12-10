@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import {
   advancedEngineFields,
   advancedGroup,
@@ -1507,6 +1507,16 @@ function renderProfileManager(p: SaveProfile, running: boolean): string {
           </div>
           <small class="quick-hint">Turn shared mods off for a clean, unmodded playthrough. Updates never touch either mods folder.</small>
         </div>
+
+        <div class="profile-panel-section profile-export">
+          <span class="profile-section-label">Export to ZIP</span>
+          <div class="profile-row-actions">
+            <button type="button" class="btn sm" data-action="profile-export-saves"${stopped} title="Only the story saves, as the game's saves folder">${icons.download}<span>Export saves…</span></button>
+            <button type="button" class="btn sm" data-action="profile-export-full"${stopped} title="Saves plus VODKA's graphics settings, in-game options and picture">${icons.download}<span>Export full VODKA profile…</span></button>
+            <label class="profile-check"><input type="checkbox" data-profile-export-mods${profileExportMods ? ' checked' : ''}${stopped}> Include its mods in the full export</label>
+          </div>
+          <small class="quick-hint"><b>Saves</b> is the standard export: just the story saves, to back up or copy anywhere. <b>Full VODKA profile</b> also takes the graphics settings, in-game options and picture, and imports as a complete profile.</small>
+        </div>
       </div>
 
       <div class="profile-panel-foot">
@@ -1556,6 +1566,7 @@ function renderSaveProfilesInner(): string {
         <h2 class="section-title">Save profile</h2>
         <small class="quick-hint${missing ? ' is-error' : ''}">${hint}</small>
       </div>
+      <button type="button" class="btn sm" data-action="profile-import"${profileBusy || saveProfiles === null ? ' disabled' : ''} title="Make a new profile from a VODKA export or a ZIP of game saves">${icons.upload}<span>Import ZIP…</span></button>
     </div>
     <div class="profile-strip" role="radiogroup" aria-label="Save profiles">${tiles}${add}</div>
     ${panel}${message}`
@@ -1656,6 +1667,67 @@ async function setProfileLook(change: { icon?: string; color?: string }): Promis
     // Picking a built-in icon replaces the player's own picture.
     if (change.icon !== undefined && p.picture) await invoke('set_save_profile_picture', { dataDir, name, path: null })
   })
+}
+
+/** Writes the managed profile to a ZIP file the player picks. */
+async function exportManagedProfile(kind: 'saves' | 'full'): Promise<void> {
+  if (profileManage === null) return
+  const name = profileManage
+  const label = profileLabel(name)
+  const path = await save({
+    title: kind === 'saves' ? `Export the saves of ${label}` : `Export ${label} as a full VODKA profile`,
+    defaultPath: `${label} ${kind === 'saves' ? 'saves' : 'profile'}.zip`,
+    filters: [{ name: 'ZIP file', extensions: ['zip'] }],
+  })
+  if (!path) return
+  profileBusy = true
+  profileMessage = { text: 'Exporting…', error: false }
+  drawSaveProfiles()
+  try {
+    const text = await invoke<string>('export_save_profile', {
+      dataDir: config.paths.dataDir,
+      name,
+      kind,
+      withMods: kind === 'full' && profileExportMods,
+      path,
+    })
+    profileMessage = { text, error: false }
+  } catch (error) {
+    profileMessage = { text: String(error), error: true }
+  } finally {
+    profileBusy = false
+    drawSaveProfiles()
+  }
+}
+
+/** Makes a new profile from a ZIP file the player picks. */
+async function importProfileZip(): Promise<void> {
+  const chosen = await open({
+    title: 'Import saves or a VODKA profile',
+    multiple: false,
+    directory: false,
+    filters: [{ name: 'ZIP file', extensions: ['zip'] }],
+  })
+  if (typeof chosen !== 'string') return
+  profileBusy = true
+  profileEdit = null
+  profileMessage = { text: 'Importing…', error: false }
+  drawSaveProfiles()
+  try {
+    const imported = await invoke<{ name: string; message: string }>('import_save_profile', {
+      dataDir: config.paths.dataDir,
+      path: chosen,
+    })
+    await refreshSaveProfiles()
+    profileManage = imported.name
+    profileDeleteArmed = false
+    profileMessage = { text: `${imported.message} Click its card to play it.`, error: false }
+  } catch (error) {
+    profileMessage = { text: String(error), error: true }
+  } finally {
+    profileBusy = false
+    drawSaveProfiles()
+  }
 }
 
 async function pickProfilePicture(): Promise<void> {
@@ -3718,6 +3790,8 @@ let profileEdit: { mode: 'new' | 'duplicate' | 'rename'; target: string; value: 
 let profileManage: string | null = null
 let profileDeleteArmed = false
 let profileBusy = false
+/** Whether a full export takes the profile's own mods. */
+let profileExportMods = false
 let profileMessage: { text: string; error: boolean } | null = null
 let savesExtra: string | null = null
 
@@ -3971,6 +4045,15 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'profile-picture-clear':
       await changeManagedProfile((target, dataDir) => invoke('set_save_profile_picture', { dataDir, name: target, path: null }))
+      break
+    case 'profile-export-saves':
+      await exportManagedProfile('saves')
+      break
+    case 'profile-export-full':
+      await exportManagedProfile('full')
+      break
+    case 'profile-import':
+      await importProfileZip()
       break
     case 'profile-open-mods':
       if (profileManage !== null) {
@@ -4494,7 +4577,9 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.saveProfile !== undefined && target instanceof HTMLSelectElement) {
+    if (target.dataset.profileExportMods !== undefined && target instanceof HTMLInputElement) {
+      profileExportMods = target.checked
+    } else if (target.dataset.saveProfile !== undefined && target instanceof HTMLSelectElement) {
       void selectSaveProfile(target.value)
     } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())

@@ -125,7 +125,7 @@ pub fn path(data_dir: &Path, profile: &str) -> std::path::PathBuf {
 /// The text `profile`'s settings start from: its own file, or, for a named
 /// profile made before profiles had their own settings, the default one's
 /// (what the game used for it until then).
-fn read_for(data_dir: &Path, profile: &str) -> Result<String> {
+pub(crate) fn read_for(data_dir: &Path, profile: &str) -> Result<String> {
     ensure!(
         crate::profiles::exists(data_dir, profile),
         "Save profile {profile} no longer exists. Pick another one on the Play screen."

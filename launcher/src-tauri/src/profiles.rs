@@ -78,13 +78,13 @@ impl Default for Meta {
 
 /// Largest picture accepted, in bytes.
 pub const MAX_PICTURE: u64 = 4 * 1024 * 1024;
-const PICTURE_STEM: &str = "picture";
+pub(crate) const PICTURE_STEM: &str = "picture";
 
 fn title_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(TITLE)
 }
 
-fn profiles_dir(data_dir: &Path) -> PathBuf {
+pub(crate) fn profiles_dir(data_dir: &Path) -> PathBuf {
     title_dir(data_dir).join("profiles")
 }
 
@@ -354,7 +354,7 @@ pub fn read_meta(data_dir: &Path, name: &str) -> Meta {
         .unwrap_or_default()
 }
 
-fn write_meta(data_dir: &Path, name: &str, meta: &Meta) -> Result<()> {
+pub(crate) fn write_meta(data_dir: &Path, name: &str, meta: &Meta) -> Result<()> {
     ensure!(exists(data_dir, name), "That profile no longer exists");
     let dir = meta_dir(data_dir, name);
     fs::create_dir_all(&dir)?;
@@ -366,7 +366,7 @@ fn write_meta(data_dir: &Path, name: &str, meta: &Meta) -> Result<()> {
 }
 
 /// A short lowercase id (`star`, `orange`), or empty for the default.
-fn check_id(id: &str) -> Result<String> {
+pub(crate) fn check_id(id: &str) -> Result<String> {
     let id = id.trim();
     ensure!(
         id.len() <= 16
@@ -399,7 +399,7 @@ pub fn set_shared_mods(data_dir: &Path, name: &str, shared: bool) -> Result<()> 
 
 /// The image type of `bytes` from its first bytes: its file extension and
 /// MIME type, if it is a PNG, JPEG, WebP or GIF.
-fn image_kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn image_kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(("png", "image/png"))
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -413,7 +413,7 @@ fn image_kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn picture_files(data_dir: &Path, name: &str) -> Vec<PathBuf> {
+pub(crate) fn picture_files(data_dir: &Path, name: &str) -> Vec<PathBuf> {
     fs::read_dir(meta_dir(data_dir, name))
         .into_iter()
         .flatten()

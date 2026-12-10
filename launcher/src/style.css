@@ -2965,6 +2965,26 @@ dd {
   margin: 0;
 }
 
+.profile-card .profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.profile-export {
+  grid-column: 1 / -1;
+}
+
+.profile-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
 .profile-head .quick-hint {
   display: block;
   margin-top: 3px;
