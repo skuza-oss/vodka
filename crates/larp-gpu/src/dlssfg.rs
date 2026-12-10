@@ -1676,9 +1676,23 @@ struct StreamlineState {
     /// Window focus state captured in `streamline_before_present` for `after_present`.
     focused: bool,
     focus_regained: bool,
-    /// Tagged input copies and HUD-less textures kept alive across 4 presents.
+    /// Tagged input copies and HUD-less textures kept alive across
+    /// [`SL_KEPT`] presents.
     kept: VecDeque<Box<dyn std::any::Any + Send>>,
 }
+
+/// The presents whose tagged copies are kept alive: Streamline reads a
+/// `VALID_UNTIL_PRESENT` resource when it shows the frame, across its 4
+/// back-buffer flight depth.
+const SL_KEPT: usize = 4;
+
+/// The HUD-less pool's most slots. A slot is busy while a kept present
+/// ([`SL_KEPT`]) or a present copy list not yet retired holds it, so the pool
+/// has to be larger than `SL_KEPT`: with 5 slots it ran dry in a steady
+/// cycle, those presents were tagged without a HUD-less colour, and DLSS-G
+/// dropped the frames generated next to them (48 shown to 30 of the title's
+/// at 2x, not 60).
+const SL_HUDLESS_SLOTS: usize = SL_KEPT + 8;
 
 static SL_STATE: Mutex<Option<StreamlineState>> = Mutex::new(None);
 
@@ -1700,7 +1714,6 @@ pub(crate) fn record_sl_hudless(
     size: [u32; 2],
     format: DXGI_FORMAT,
 ) -> Option<Arc<ID3D12Resource>> {
-    const SLOTS: usize = 5;
     let mut pool = held(&SL_HUDLESS);
     if pool.made_for != (size, format.0) {
         pool.slots.clear();
@@ -1708,7 +1721,7 @@ pub(crate) fn record_sl_hudless(
     }
     let chosen = if let Some(slot) = pool.slots.iter().find(|s| Arc::strong_count(s) == 1) {
         slot.clone()
-    } else if pool.slots.len() < SLOTS {
+    } else if pool.slots.len() < SL_HUDLESS_SLOTS {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: u64::from(size[0]),
@@ -1723,6 +1736,15 @@ pub(crate) fn record_sl_hudless(
         pool.slots.push(tex.clone());
         tex
     } else {
+        // A present without its HUD-less colour next to ones with it is a
+        // frame DLSS-G does not generate to: said, not passed over.
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(
+                slots = SL_HUDLESS_SLOTS,
+                "DLSS frame generation: no idle HUD-less copy for a present; it is tagged without one (said once)"
+            );
+        }
         return None;
     };
     // SAFETY: `list` is open, `source` is in `COPY_SOURCE`, and `chosen` is
@@ -1922,7 +1944,7 @@ pub(crate) fn streamline_before_present(
 
     // Keep tagged copies alive across Streamline's 4 back-buffer flight depth.
     state.kept.push_back(Box::new((inputs.copies.clone(), hudless.clone())));
-    while state.kept.len() > 4 {
+    while state.kept.len() > SL_KEPT {
         state.kept.pop_front();
     }
 
