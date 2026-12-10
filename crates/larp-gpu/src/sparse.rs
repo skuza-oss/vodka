@@ -219,6 +219,17 @@ fn tier(device: &ID3D12Device) -> i32 {
     // capture: a replay builds the structures again in buffers it maps itself, and one of a
     // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
     // Graphics 2026.4 under Proton; whether the mappings are why is not shown).
+    // vkd3d maps reserved buffers through Vulkan sparse binding. Repeated
+    // mappings can exhaust NVIDIA's GPU VA map under Proton.
+    let wine_no_sparse = std::env::var("LARP_WINE_NO_SPARSE").map_or_else(
+        |_| crate::host::on_wine() && larp_shader::emit::host_nvidia(),
+        |value| value != "0",
+    );
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && wine_no_sparse {
+        tracing::info!(tier, "LARP_WINE_NO_SPARSE: using whole buffers");
+        TIER.store(0, Ordering::Relaxed);
+        return 0;
+    }
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("LARP_RT_WHOLE").is_some() {
         tracing::info!(
             tier,

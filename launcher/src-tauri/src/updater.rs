@@ -454,6 +454,12 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
             | "CHANGELOG.md",
             None,
         ) => Some(clean),
+        ("linux", Some(file))
+            if iter.next().is_none()
+                && matches!(file.as_os_str().to_str(), Some("setup.sh" | "run.sh" | "common.sh" | "config.example.env")) =>
+        {
+            Some(clean)
+        }
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
         _ => None,
     }
@@ -744,6 +750,10 @@ mod tests {
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
+            zw.start_file("linux/run.sh", opts).unwrap();
+            zw.write_all(b"LAUNCH").unwrap();
+            zw.start_file("linux/linux.env", opts).unwrap();
+            zw.write_all(b"UNEXPECTED").unwrap();
             // Disallowed entries (traversal and user data) must be ignored.
             zw.start_file("../escape.txt", opts).unwrap();
             zw.write_all(b"NOPE").unwrap();
@@ -761,6 +771,8 @@ mod tests {
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
         );
+        assert_eq!(fs::read(dir.path().join("linux/run.sh")).unwrap(), b"LAUNCH");
+        assert!(!dir.path().join("linux/linux.env").exists());
         // User data untouched!
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());

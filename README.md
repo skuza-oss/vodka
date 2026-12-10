@@ -2,7 +2,7 @@
 
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+VODKA (by **skuza**) is a high-performance standalone x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
 
 **This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
@@ -15,19 +15,34 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 ## Requirements
 
 - **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
-- Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
+- Windows 10/11 x64 or x86-64 Linux with Proton, an NVIDIA Vulkan driver, and an x86-64-v3 CPU with AVX2.
 - A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
+- On Windows, Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
 
 ## Quick start
 
 Download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
-### GUI launcher
+### Linux / Proton
+
+Use the same `vodka-win64.zip`. On Linux, verify it with `sha256sum -c SHA256SUMS.txt` and extract it. If building from a checkout, follow [the Linux build steps](#linux-source-build) first.
+
+Install Steam Proton (GE-Proton 11-16 or newer, or Proton Experimental), `umu-launcher`, `curl`, and `cabextract`. Run these commands from the extracted folder or checkout:
+
+```bash
+bash linux/setup.sh --dlss-dir "/path/to/folder/with/nvngx_dlss.dll"
+bash linux/run.sh "/path/to/game_scarlett_master.exe" -- --console series-s
+```
+
+The Bash launcher runs `vodka.exe` through Proton's vkd3d-proton. Setup creates a prefix and installs the SHA-256-verified 64-bit Microsoft shader compiler for ray tracing. Omit `--dlss-dir` to skip supplying a DLSS model, or place `nvngx_dlss.dll` in the release's `dlss/` folder. The launcher enables DLSS upscaling when it finds the model.
+
+Use `bash linux/setup.sh --check` to inspect the setup. Pass `--dry-run` to `linux/run.sh` to load the game image and check its imports before executing it. Pass `--print-env` to see the chosen Proton, paths and command. Saves, logs (`play.log`), and the prefix default to `~/.local/share/vodka`. Caches default to `~/.cache/vodka`. To save the game path, choose a specific Proton install, or move these directories, copy `linux/config.example.env` to `~/.config/vodka/linux.env` and edit it.
+
+### Windows GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
 
-### Command line
+### Windows command line
 
 Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
 
@@ -146,6 +161,18 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 
 ## Build from source
 
+### Linux source build
+
+Install `rustup`, `cargo-xwin`, Clang/LLVM (including `clang-cl`, `llvm-lib` and `lld-link`), and the Linux DirectX Shader Compiler (`dxc`). With Nix and rustup installed, `nix develop` supplies the cross-build and runtime tools.
+
+```bash
+bash linux/build.sh --install-toolchain
+```
+
+This builds the Windows MSVC CLI with the pinned Rust toolchain and compiles the replacement shaders into `target/shader-replace/`. Continue with [Linux / Proton](#linux--proton). For diagnostics, use `bash linux/build.sh --diag` and `bash linux/run.sh --profile diag`. The build and launch scripts both honor `CARGO_TARGET_DIR`.
+
+### Windows source build
+
 Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
 
 ```powershell
@@ -160,6 +187,7 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 
 VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
+- The Linux build and Proton launcher are adapted from LarpCity's Linux release scripts. [LarpCity](https://github.com/larpcity/larp).
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline. [Darner](https://git.gtahub.st/TrustNo1/Darner).
