@@ -66,11 +66,18 @@ The launcher's **PC Setup** page (opened once on first start) checks the usual c
 
 ### Save profiles
 
-Pick a **Save profile** on the Play screen to keep separate sets of story saves, for example a clean playthrough and a modded one. **New** starts a profile with no saves, **Duplicate** copies the current one, and **Delete** moves a profile to `profiles-deleted` in your data folder instead of erasing it. The default profile is the usual `%LOCALAPPDATA%\larp\data\7952987A\saves` folder; named profiles live in `7952987A\profiles\<name>\saves` beside it. Settings are shared by all profiles. From the command line, set `LARP_SAVE_PROFILE=<name>`; its folder is made on the first save.
+Pick a **Save profile** on the Play screen to keep separate sets of story saves, for example a clean playthrough and a modded one. Each profile is a card; click one to make it active, or **New profile** to add one. The **⋯** button on a card opens its options:
+
+- **Picture**: a built-in icon (palm tree, sunset, sports car, speedboat, cash, badge, money bag, flamingo, skull, controller) and color, or your own PNG, JPEG, WebP or GIF image (up to 4 MB; a copy is kept with the profile).
+- **Graphics settings**: every profile has its own `settings.ini`, so the Quick settings and the Settings page (and the in-game F10 overlay) change only the active profile. A new profile starts with a copy of the active profile's settings; a profile made before this keeps using the default profile's settings until its first change. Console profile and resolution are launcher options and stay the same for every profile.
+- **Mods**: every profile has its own `mods` folder (**Open mods folder**). **Also load the shared mods** decides whether the `mods` folder beside `vodka.exe` loads too; turn it off for an unmodded playthrough. A mod in the profile's folder replaces a shared mod with the same file name.
+- **Duplicate** copies the saves, graphics settings, picture and mods into a new profile; **Rename** and **Delete** work on named profiles. Delete moves a profile to `profiles-deleted` in your data folder instead of erasing it.
+
+The default profile is your usual `7952987A\saves` folder in the data folder, and keeps its picture and mods in `7952987A\default-profile`. Named profiles live in `7952987A\profiles\<name>` (`saves`, `settings.ini`, `mods`, `profile.json`, `picture.*`). Persistent storage and the shader cache are shared by all profiles: they do not depend on the saves or settings, so switching profiles never recompiles shaders. Updates only replace VODKA's own files beside `vodka.exe` and never touch the data folder or either `mods` folder, so profiles, saves and mods carry over. From the command line, set `LARP_SAVE_PROFILE=<name>`; its folder is made on the first save.
 
 ### Mods
 
-`.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
+`.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. The launcher also passes the save profile's own folder (`LARP_PROFILE_MODS_DIR`, loaded first) and `LARP_SHARED_MODS=0` when the profile skips the shared mods. Mods run with full access to your PC: only use ones you trust.
 
 ### Ultrawide (built-in VI-Ultrawide)
 

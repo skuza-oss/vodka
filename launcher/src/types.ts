@@ -200,4 +200,13 @@ export interface SaveProfile {
   name: string
   slots: number
   newest: number
+  /** Built-in icon and color ids; empty for the defaults. */
+  icon: string
+  color: string
+  /** The player's own picture as a `data:` URL. */
+  picture: string | null
+  /** Whether the shared mods load as well as the profile's own. */
+  sharedMods: boolean
+  /** Mods in the profile's own folder. */
+  mods: number
 }

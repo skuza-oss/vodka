@@ -273,6 +273,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         );
     }
     child.env("LARP_SAVE_PROFILE", profile);
+    // The profile's own mods load first; the shared ones (`mods` beside
+    // vodka.exe, `LARP_MODS_DIR`) only when the profile wants them. Both are
+    // always set, so values inherited from the player's environment never
+    // pick another profile's mods.
+    child.env("LARP_PROFILE_MODS_DIR", crate::profiles::mods_dir(&data, profile));
+    let shared_mods = crate::profiles::read_meta(&data, profile).shared_mods;
+    child.env("LARP_SHARED_MODS", if shared_mods { "1" } else { "0" });
+    let data_dir_checked = data.clone();
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
@@ -320,7 +328,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
     let launch = &config.launch;
-    let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
+    let saved_settings =
+        crate::settings::load(&data_dir_checked, config.launch.save_profile.trim()).unwrap_or_default();
     let xess_fg_mult = if saved_settings
         .get("frame_generator")
         .map(String::as_str)
@@ -548,7 +557,8 @@ impl Runner {
         let root = runtime_dir(&config.paths.larp_exe)?;
         let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
-            settings::save(&config.paths.data_dir, &changes)?;
+            let data = config::data_dir(&config.paths.data_dir)?;
+            settings::save(&data, config.launch.save_profile.trim(), &changes)?;
         }
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
@@ -1017,6 +1027,19 @@ mod tests {
         crate::profiles::create(&data, "Modded", None).unwrap();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         assert_eq!(env(&child).as_deref(), Some("Modded"));
+
+        let var = |child: &Command, name: &str| {
+            child
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let mods = crate::profiles::mods_dir(&data, "Modded");
+        assert_eq!(var(&child, "LARP_PROFILE_MODS_DIR"), Some(mods.to_string_lossy().into_owned()));
+        assert_eq!(var(&child, "LARP_SHARED_MODS").as_deref(), Some("1"));
+        crate::profiles::set_shared_mods(&data, "Modded", false).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(var(&child, "LARP_SHARED_MODS").as_deref(), Some("0"));
     }
 
     #[test]

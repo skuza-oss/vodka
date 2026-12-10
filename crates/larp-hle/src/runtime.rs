@@ -94,8 +94,8 @@ pub struct Title {
     pub storage_bytes: u64,
     /// The save profile the launcher picked (`LARP_SAVE_PROFILE`): empty
     /// for the default saves folder, else a name [`valid_save_profile`]
-    /// accepts. Only the saves are per profile; persistent local storage
-    /// and the settings file are shared.
+    /// accepts. The saves and the settings file are per profile; persistent
+    /// local storage is shared.
     pub save_profile: String,
 }
 
@@ -135,10 +135,34 @@ impl Title {
         }
     }
 
-    /// The layer's settings file for the title (`crate::settings`): beside
-    /// the saves.
+    /// The layer's settings file for the title (`crate::settings`): the
+    /// default profile's beside `saves`, a named profile's own in its folder
+    /// (`profiles/<name>/settings.ini`), so each profile keeps its own
+    /// graphics settings and the F10 overlay writes back to the right one.
     pub fn settings_file(&self) -> PathBuf {
-        self.storage.with_file_name("settings.ini")
+        let default = self.storage.with_file_name("settings.ini");
+        if self.save_profile.is_empty() {
+            default
+        } else {
+            self.storage.with_file_name("profiles").join(&self.save_profile).join("settings.ini")
+        }
+    }
+
+    /// For a named profile without its own settings file yet (one made
+    /// before profiles had their own settings, or run without the launcher),
+    /// starts it as a copy of the default profile's, which it used until now.
+    pub fn seed_settings_file(&self) {
+        let own = self.settings_file();
+        let default = self.storage.with_file_name("settings.ini");
+        if self.save_profile.is_empty() || own.exists() || !default.is_file() {
+            return;
+        }
+        if let Some(dir) = own.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::copy(&default, &own) {
+            tracing::warn!(%error, path = %own.display(), "could not start the save profile's settings file");
+        }
     }
 }
 
@@ -289,11 +313,37 @@ mod save_profile_tests {
     }
 
     #[test]
+    fn a_profile_settings_file_starts_as_a_copy_of_the_default() {
+        let temp = std::env::temp_dir().join(format!("larp-profile-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let storage = temp.join("7952987A").join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.with_file_name("settings.ini"), "frame_rate = 30
+").unwrap();
+        let mut title = Title { storage, save_profile: "Modded".into(), ..Title::default() };
+        title.seed_settings_file();
+        assert_eq!(std::fs::read_to_string(title.settings_file()).unwrap(), "frame_rate = 30
+");
+        std::fs::write(title.settings_file(), "frame_rate = 60
+").unwrap();
+        title.seed_settings_file();
+        assert_eq!(std::fs::read_to_string(title.settings_file()).unwrap(), "frame_rate = 60
+", "an existing file is kept");
+        title.save_profile.clear();
+        title.seed_settings_file();
+        assert_eq!(std::fs::read_to_string(title.settings_file()).unwrap(), "frame_rate = 30
+");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn saves_follow_the_profile() {
         let mut title = Title { storage: PathBuf::from("data/7952987A/storage"), ..Title::default() };
         assert_eq!(title.saves(), PathBuf::from("data/7952987A/saves"));
         title.save_profile = "Modded".into();
         assert_eq!(title.saves(), PathBuf::from("data/7952987A/profiles/Modded/saves"));
+        assert_eq!(title.settings_file(), PathBuf::from("data/7952987A/profiles/Modded/settings.ini"));
+        title.save_profile.clear();
         assert_eq!(title.settings_file(), PathBuf::from("data/7952987A/settings.ini"));
     }
 }

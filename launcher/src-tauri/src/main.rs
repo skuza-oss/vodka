@@ -80,15 +80,23 @@ fn save_config(state: State<'_, Launcher>, config: Config) -> Reply<()> {
 }
 
 #[tauri::command]
-fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values> {
+fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf, profile: Option<String>) -> Reply<Values> {
     let _lock = state.settings_io.lock().unwrap();
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir)))
+    reply(config::data_dir(&data_dir).and_then(|dir| settings::load(&dir, profile.as_deref().unwrap_or_default())))
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
+fn save_settings(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    profile: Option<String>,
+    changes: Values,
+) -> Reply<Values> {
     let _lock = state.settings_io.lock().unwrap();
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+    reply(
+        config::data_dir(&data_dir)
+            .and_then(|dir| settings::save(&dir, profile.as_deref().unwrap_or_default(), &changes)),
+    )
 }
 
 #[tauri::command]
@@ -306,9 +314,18 @@ fn create_save_profile(
     data_dir: PathBuf,
     name: String,
     copy_from: Option<String>,
+    settings_from: Option<String>,
 ) -> Reply<String> {
     let _settings = state.settings_io.lock().unwrap();
-    reply(config::data_dir(&data_dir).and_then(|dir| profiles::create(&dir, &name, copy_from.as_deref())))
+    reply(config::data_dir(&data_dir).and_then(|dir| {
+        let name = profiles::create(&dir, &name, copy_from.as_deref())?;
+        // A new profile starts with the graphics settings of the one it was
+        // made from (a copy's source, else the active profile).
+        if let Some(from) = copy_from.as_deref().or(settings_from.as_deref()) {
+            settings::copy(&dir, from, &name)?;
+        }
+        Ok(name)
+    }))
 }
 
 #[tauri::command]
@@ -332,6 +349,62 @@ fn delete_save_profile(state: State<'_, Launcher>, data_dir: PathBuf, name: Stri
         let moved = profiles::delete(&dir, &name)?;
         Ok(format!("Profile {name} was moved to {}", moved.display()))
     }))
+}
+
+#[tauri::command]
+fn set_save_profile_look(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    icon: String,
+    color: String,
+) -> Reply<()> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::set_look(&dir, &name, &icon, &color)))
+}
+
+#[tauri::command]
+fn set_save_profile_picture(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    path: Option<PathBuf>,
+) -> Reply<()> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::set_picture(&dir, &name, path.as_deref())))
+}
+
+#[tauri::command]
+fn set_save_profile_shared_mods(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    shared: bool,
+) -> Reply<()> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(no_game_running(&state).and_then(|()| {
+        config::data_dir(&data_dir).and_then(|dir| profiles::set_shared_mods(&dir, &name, shared))
+    }))
+}
+
+/// Opens profile `name`'s own mods folder in Explorer, making it first.
+#[tauri::command]
+fn open_save_profile_mods(data_dir: PathBuf, name: String) -> Reply<()> {
+    reply((|| {
+        let dir = config::data_dir(&data_dir)?;
+        ensure!(profiles::exists(&dir, &name), "That profile no longer exists");
+        let mods = profiles::mods_dir(&dir, &name);
+        fs::create_dir_all(&mods).context("Creating the mods folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(mods)
+            .spawn()
+            .context("Opening the mods folder")?;
+        Ok(())
+    })())
 }
 
 #[tauri::command]
@@ -446,6 +519,10 @@ fn main() {
             rename_save_profile,
             delete_save_profile,
             free_save_profile_name,
+            set_save_profile_look,
+            set_save_profile_picture,
+            set_save_profile_shared_mods,
+            open_save_profile_mods,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
