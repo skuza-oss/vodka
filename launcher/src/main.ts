@@ -65,6 +65,7 @@ import type {
   ProcessStatus,
   PromptStyle,
   RuntimeProgress,
+  SaveProfile,
   SaveSource,
   SetupCheck,
   SettingsTab,
@@ -1267,6 +1268,8 @@ function renderPlay(): string {
           </dl>
         </div>
 
+      <section class="quick-card profile-card" id="save-profiles-card" aria-label="Save profile">${renderSaveProfilesInner()}</section>
+
       <section class="quick-card" aria-label="Quick graphics settings">
         <div class="section-head">
           <h2 class="section-title">Quick settings</h2>
@@ -1279,6 +1282,180 @@ function renderPlay(): string {
 
       <footer class="facts-bar" id="play-facts">${renderFactsBarInner()}</footer>
     </div>`
+}
+
+/* ============================================================================
+ * SAVE PROFILES (Play screen)
+ * ============================================================================ */
+
+function profileLabel(name: string): string {
+  return name || 'Default'
+}
+
+function describeProfile(p: SaveProfile | undefined): string {
+  if (!p) return 'No saves yet'
+  const saves = p.slots ? `${p.slots} save${p.slots === 1 ? '' : 's'}` : 'No saves yet'
+  return p.newest ? `${saves} · last saved ${new Date(p.newest * 1000).toLocaleString()}` : saves
+}
+
+function renderSaveProfilesInner(): string {
+  const active = config.launch.saveProfile ?? ''
+  const list = saveProfiles ?? []
+  const current = list.find(p => p.name === active)
+  const running = !!process?.active
+  const locked = running || profileBusy || saveProfiles === null
+  const dis = (extra = false): string => (locked || extra ? ' disabled' : '')
+  const missing = saveProfiles !== null && !!active && !current
+
+  const row = (label: string, hint: string, control: string, hintError = false): string => `
+      <div class="quick-item">
+        <div class="quick-copy">
+          <span class="quick-label">${label}</span>
+          <small class="quick-hint${hintError ? ' is-error' : ''}">${hint}</small>
+        </div>
+        <div class="quick-pair">${control}</div>
+      </div>`
+
+  let body: string
+  if (profileEdit) {
+    const verb = profileEdit.mode === 'rename' ? `Rename ${esc(active)}` : profileEdit.mode === 'duplicate' ? `Copy ${esc(profileLabel(active))}` : 'New profile'
+    const hint = profileEdit.error
+      ? esc(profileEdit.error)
+      : profileEdit.mode === 'new'
+        ? 'Starts with no saves. Letters, digits, spaces, - _ and .'
+        : profileEdit.mode === 'duplicate'
+          ? 'A new profile with a copy of these saves.'
+          : 'The saves stay as they are.'
+    body = row(
+      `<label for="profile-name">${verb}</label>`,
+      hint,
+      `<input class="input profile-input" id="profile-name" data-profile-name maxlength="40" spellcheck="false"
+          value="${esc(profileEdit.value)}" placeholder="e.g. Modded run"${profileEdit.error ? ' aria-invalid="true"' : ''}${dis()}>
+        <button type="button" class="btn sm primary" data-action="profile-commit"${dis()}>${icons.check}<span>Save</span></button>
+        <button type="button" class="btn sm" data-action="profile-cancel"${dis()}><span>Cancel</span></button>`,
+      !!profileEdit.error,
+    )
+  } else {
+    const options = list.length
+      ? list
+          .map(p => `<option value="${esc(p.name)}"${p.name === active ? ' selected' : ''}>${esc(profileLabel(p.name))}${p.slots ? ` (${p.slots})` : ''}</option>`)
+          .join('') + (missing ? `<option value="${esc(active)}" selected>${esc(active)} (missing)</option>` : '')
+      : `<option>${saveProfiles === null ? 'Loading…' : 'Default'}</option>`
+    const hint = missing
+      ? `${esc(active)} is no longer in your data folder. Pick another profile before playing.`
+      : running
+        ? 'Stop the game to switch or change profiles.'
+        : `Each profile keeps its own story saves; settings are shared. ${esc(describeProfile(current))}.`
+    body = row(
+      'Save profile',
+      hint,
+      `<div class="select-wrap profile-select">
+          <select id="profile-select" class="select-native" data-save-profile aria-label="Active save profile"${dis()}>${options}</select>
+          <span class="select-chevron">${icons.chevron}</span>
+        </div>
+        <button type="button" class="btn sm" data-action="profile-new"${dis()}><span>New</span></button>
+        <button type="button" class="btn sm" data-action="profile-duplicate"${dis(missing)}><span>Duplicate</span></button>
+        <button type="button" class="btn sm" data-action="profile-rename"${dis(!active || missing)}><span>Rename</span></button>
+        <button type="button" class="btn sm${profileDeleteArmed ? ' danger' : ''}" data-action="profile-delete"${dis(!active || missing)}
+          title="Moves the profile to profiles-deleted in your data folder; nothing is erased">
+          <span>${profileDeleteArmed ? 'Confirm delete' : 'Delete'}</span>
+        </button>
+        ${profileDeleteArmed ? `<button type="button" class="btn sm" data-action="profile-cancel"><span>Keep</span></button>` : ''}`,
+      missing,
+    )
+  }
+
+  const message = profileMessage
+    ? `<p class="profile-note${profileMessage.error ? ' is-error' : ''}">${esc(profileMessage.text)}</p>`
+    : ''
+  return `<div class="quick-grid">${body}</div>${message}`
+}
+
+function drawSaveProfiles(): void {
+  const host = el('save-profiles-card')
+  if (!host) return
+  const focused = document.activeElement?.id === 'profile-name'
+  host.innerHTML = renderSaveProfilesInner()
+  if (focused || profileEdit) {
+    const input = el<HTMLInputElement>('profile-name')
+    if (input) {
+      input.focus()
+      input.setSelectionRange(input.value.length, input.value.length)
+    }
+  }
+}
+
+async function refreshSaveProfiles(): Promise<void> {
+  if (!config.paths.dataDir) return
+  try {
+    saveProfiles = await invoke<SaveProfile[]>('list_save_profiles', { dataDir: config.paths.dataDir })
+  } catch (error) {
+    saveProfiles = []
+    profileMessage = { text: String(error), error: true }
+  }
+  drawSaveProfiles()
+}
+
+async function selectSaveProfile(name: string): Promise<void> {
+  if (name === (config.launch.saveProfile ?? '')) return
+  config.launch.saveProfile = name
+  profileDeleteArmed = false
+  profileMessage = { text: `Next time you press Play, the game loads the saves of ${profileLabel(name)}.`, error: false }
+  drawSaveProfiles()
+  await saveConfig(`Save profile: ${profileLabel(name)}`)
+}
+
+async function commitProfileEdit(): Promise<void> {
+  if (!profileEdit) return
+  const input = el<HTMLInputElement>('profile-name')
+  if (input) profileEdit.value = input.value
+  const dataDir = config.paths.dataDir
+  const active = config.launch.saveProfile ?? ''
+  profileBusy = true
+  drawSaveProfiles()
+  try {
+    let name: string
+    if (profileEdit.mode === 'rename') {
+      name = await invoke<string>('rename_save_profile', { dataDir, from: active, to: profileEdit.value })
+      profileMessage = { text: `Renamed ${active} to ${name}.`, error: false }
+    } else {
+      const copyFrom = profileEdit.mode === 'duplicate' ? active : null
+      name = await invoke<string>('create_save_profile', { dataDir, name: profileEdit.value, copyFrom })
+      profileMessage = {
+        text: copyFrom !== null ? `Made ${name} with a copy of ${profileLabel(active)}'s saves.` : `Made ${name}. The game starts it with no saves.`,
+        error: false,
+      }
+    }
+    profileEdit = null
+    config.launch.saveProfile = name
+    await saveConfig(`Save profile: ${name}`)
+    await refreshSaveProfiles()
+  } catch (error) {
+    if (profileEdit) profileEdit.error = String(error)
+  } finally {
+    profileBusy = false
+    drawSaveProfiles()
+  }
+}
+
+async function deleteActiveProfile(): Promise<void> {
+  const name = config.launch.saveProfile ?? ''
+  if (!name) return
+  profileBusy = true
+  drawSaveProfiles()
+  try {
+    const text = await invoke<string>('delete_save_profile', { dataDir: config.paths.dataDir, name })
+    profileMessage = { text: `${text}. Switched to Default.`, error: false }
+    config.launch.saveProfile = ''
+    await saveConfig('Save profile: Default')
+    await refreshSaveProfiles()
+  } catch (error) {
+    profileMessage = { text: String(error), error: true }
+  } finally {
+    profileDeleteArmed = false
+    profileBusy = false
+    drawSaveProfiles()
+  }
 }
 
 /* ============================================================================
@@ -2894,6 +3071,8 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       settingsRequest++
       values = {}
       await refreshSettings()
+      saveProfiles = null
+      void refreshSaveProfiles()
       if (previous) {
         setNotice(`Data folder changed. Existing saves in "${previous}" were not moved — use PC Setup → Import Saves if you want to copy them here.`)
       }
@@ -3252,6 +3431,12 @@ let setupLoading = false
 let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
+/* Save profiles (Play screen) */
+let saveProfiles: SaveProfile[] | null = null
+let profileEdit: { mode: 'new' | 'duplicate' | 'rename'; value: string; error?: string } | null = null
+let profileDeleteArmed = false
+let profileBusy = false
+let profileMessage: { text: string; error: boolean } | null = null
 let savesExtra: string | null = null
 
 /** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
@@ -3389,8 +3574,12 @@ function renderSaves(): string {
                 ${setupResults['saves:' + src.dataDir] ? `<p class="runtime-files-note">${esc(setupResults['saves:' + src.dataDir])}</p>` : ''}
               </div>
               <div class="runtime-actions">
-                <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}>
-                  ${icons.download}<span>Import saves</span>
+                <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}
+                  title="Into the save profile picked on the Play screen (${esc(profileLabel(config.launch.saveProfile ?? ''))})">
+                  ${icons.download}<span>Import into ${esc(profileLabel(config.launch.saveProfile ?? ''))}</span>
+                </button>
+                <button type="button" class="btn sm" data-action="saves-import-new" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}>
+                  <span>Import as new profile</span>
                 </button>
               </div>
             </article>`
@@ -3403,7 +3592,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">Coming from LarpCity?</span>
         </div>
-        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current VODKA saves are backed up first, never deleted.</span></div>
+        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over, into the current save profile or a new one. Saves already in that profile are backed up first, never deleted.</span></div>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
@@ -3452,6 +3641,7 @@ function selectTab(next: Tab, focus = false): void {
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
     if (tab === 'Settings' || tab === 'Play') void refreshSettings()
+    if (tab === 'Play') void refreshSaveProfiles()
     if (tab === 'Runtimes' && !runtimeBusy) void refreshRuntimes()
     if (tab === 'Setup') void refreshSetup()
   }
@@ -3464,6 +3654,43 @@ function selectTab(next: Tab, focus = false): void {
 
 async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   switch (name) {
+    case 'profile-new':
+    case 'profile-duplicate':
+    case 'profile-rename': {
+      const active = config.launch.saveProfile ?? ''
+      const mode = name === 'profile-new' ? 'new' : name === 'profile-duplicate' ? 'duplicate' : 'rename'
+      const value =
+        mode === 'rename'
+          ? active
+          : mode === 'duplicate'
+            ? await invoke<string>('free_save_profile_name', { dataDir: config.paths.dataDir, base: `${profileLabel(active)} copy` })
+            : ''
+      profileEdit = { mode, value }
+      profileDeleteArmed = false
+      profileMessage = null
+      drawSaveProfiles()
+      break
+    }
+    case 'profile-cancel':
+      profileEdit = null
+      profileDeleteArmed = false
+      drawSaveProfiles()
+      break
+    case 'profile-commit':
+      await commitProfileEdit()
+      break
+    case 'profile-delete':
+      if (profileDeleteArmed) {
+        await deleteActiveProfile()
+      } else {
+        profileDeleteArmed = true
+        profileMessage = {
+          text: `Click again to delete ${config.launch.saveProfile}. Its saves move to the profiles-deleted folder in your data folder, so you can still get them back.`,
+          error: false,
+        }
+        drawSaveProfiles()
+      }
+      break
     case 'dismiss-notice':
       setNotice()
       break
@@ -3643,7 +3870,33 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         setupBusy = 'saves'
         renderPane()
         try {
-          setupResults['saves:' + source] = await invoke<string>('import_saves', { source, dataDir: config.paths.dataDir })
+          setupResults['saves:' + source] = await invoke<string>('import_saves', {
+            source,
+            dataDir: config.paths.dataDir,
+            profile: config.launch.saveProfile ?? '',
+          })
+          void refreshSaveProfiles()
+        } catch (error) {
+          setupResults['saves:' + source] = String(error)
+        } finally {
+          setupBusy = null
+          renderPane()
+        }
+      }
+      break
+    }
+    case 'saves-import-new': {
+      const source = triggerBtn?.dataset.source ?? ''
+      const dataDir = config.paths.dataDir
+      if (source && dataDir) {
+        setupBusy = 'saves'
+        renderPane()
+        try {
+          const base = await invoke<string>('free_save_profile_name', { dataDir, base: 'LarpCity' })
+          const name = await invoke<string>('create_save_profile', { dataDir, name: base, copyFrom: null })
+          const text = await invoke<string>('import_saves', { source, dataDir, profile: name })
+          setupResults['saves:' + source] = `${text} Pick ${name} on the Play screen to play it.`
+          void refreshSaveProfiles()
         } catch (error) {
           setupResults['saves:' + source] = String(error)
         } finally {
@@ -3918,7 +4171,9 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
-    if (target.dataset.path) {
+    if (target.dataset.saveProfile !== undefined && target instanceof HTMLSelectElement) {
+      void selectSaveProfile(target.value)
+    } else if (target.dataset.path) {
       void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
@@ -4062,6 +4317,20 @@ function wireEvents(): void {
         const token = domKeyToToken(event)
         if (token) commitCapturedKey(token)
         return
+      }
+      const typing = event.target as HTMLElement | null
+      if (typing?.dataset?.profileName !== undefined && profileEdit) {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          void commitProfileEdit()
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          profileEdit = null
+          drawSaveProfiles()
+          return
+        }
       }
       if (event.key === 'Escape' && paletteOpen) {
         event.preventDefault()
@@ -4361,8 +4630,12 @@ async function main(): Promise<void> {
         } else {
           setNotice(process.message, process.failed)
         }
-        if (process.kind === 'play') void refreshSettings()
+        if (process.kind === 'play') {
+          void refreshSettings()
+          void refreshSaveProfiles()
+        }
       }
+      if (process.active !== wasActive) drawSaveProfiles()
       updateChrome()
     }),
     listen<LogLine[]>('process-log', ({ payload }) => {
@@ -4413,6 +4686,7 @@ async function main(): Promise<void> {
 
   void refreshReady()
   void refreshSettings()
+  void refreshSaveProfiles()
   void refreshBindings()
   if (config.paths.larpExe) {
     void refreshRuntimes(false)

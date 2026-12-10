@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Save profiles** ([#160](https://github.com/skuza-oss/vodka/issues/160)): keep separate sets of story saves (e.g. "Main story", "Modded") and pick one on the Play screen before pressing **Play**. Profiles can be created empty, duplicated from the current one, renamed and deleted; deleting only moves the profile to `profiles-deleted` in the data folder. The default profile is the existing `saves` folder, so current saves are untouched. Settings are shared by every profile. PC Setup can import LarpCity saves into the current profile or as a new one. The launcher passes the choice to the game as `LARP_SAVE_PROFILE`.
+
 ## 0.5.1 — Audio Crackling & Frame-Pacing Hotfix (No Shader Recompile)
 
 Drop-in hotfix over `v0.5.0` with **zero shader-cache or PSO-cache invalidation** (all `v0.5.0` compiled shaders stay intact):

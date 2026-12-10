@@ -64,6 +64,10 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 
 The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
 
+### Save profiles
+
+Pick a **Save profile** on the Play screen to keep separate sets of story saves, for example a clean playthrough and a modded one. **New** starts a profile with no saves, **Duplicate** copies the current one, and **Delete** moves a profile to `profiles-deleted` in your data folder instead of erasing it. The default profile is the usual `%LOCALAPPDATA%\larp\data\7952987A\saves` folder; named profiles live in `7952987A\profiles\<name>\saves` beside it. Settings are shared by all profiles. From the command line, set `LARP_SAVE_PROFILE=<name>`; its folder is made on the first save.
+
 ### Mods
 
 `.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.

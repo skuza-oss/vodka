@@ -77,7 +77,17 @@ pub fn run(
     larp_hle::modules::files::mount_at('G', title_dir);
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
-    larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
+    // A save profile from the launcher keeps its saves apart from the
+    // default ones; a name that cannot be a folder stops the run rather
+    // than silently using (and overwriting) the default saves.
+    let save_profile = std::env::var("LARP_SAVE_PROFILE").unwrap_or_default();
+    let save_profile = save_profile.trim().to_owned();
+    if !save_profile.is_empty() && !larp_hle::runtime::valid_save_profile(&save_profile) {
+        anyhow::bail!("LARP_SAVE_PROFILE {save_profile:?} is not a valid save profile name");
+    }
+    let title = larp_hle::runtime::Title { storage, save_profile, ..title };
+    println!("saves          {}", title.saves().display());
+    larp_hle::runtime::set_title(title);
     larp_hle::console::set(match console {
         Console::SeriesX => larp_hle::console::Console::SeriesX,
         Console::SeriesS => larp_hle::console::Console::SeriesS,

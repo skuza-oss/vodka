@@ -92,6 +92,11 @@ pub struct Title {
     /// Game saves live beside it ([`Title::saves`]).
     pub storage: PathBuf,
     pub storage_bytes: u64,
+    /// The save profile the launcher picked (`LARP_SAVE_PROFILE`): empty
+    /// for the default saves folder, else a name [`valid_save_profile`]
+    /// accepts. Only the saves are per profile; persistent local storage
+    /// and the settings file are shared.
+    pub save_profile: String,
 }
 
 impl Title {
@@ -112,13 +117,22 @@ impl Title {
             store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
             storage: PathBuf::new(),
             storage_bytes: storage_mb.unwrap_or(0) << 20,
+            save_profile: String::new(),
         }
     }
 
     /// Where game saves live: next to persistent local storage, under the
-    /// data directory, never the cache.
+    /// data directory, never the cache. The default profile keeps them in
+    /// `saves`, a named one in `profiles/<name>/saves`.
     pub fn saves(&self) -> PathBuf {
-        self.storage.with_file_name("saves")
+        if self.save_profile.is_empty() {
+            self.storage.with_file_name("saves")
+        } else {
+            self.storage
+                .with_file_name("profiles")
+                .join(&self.save_profile)
+                .join("saves")
+        }
     }
 
     /// The layer's settings file for the title (`crate::settings`): beside
@@ -126,6 +140,29 @@ impl Title {
     pub fn settings_file(&self) -> PathBuf {
         self.storage.with_file_name("settings.ini")
     }
+}
+
+/// Whether `name` can name a save profile's folder: 1 to 40 letters,
+/// digits, spaces, `-`, `_` or `.`, not starting or ending with a space or
+/// `.`, and not a name Windows reserves (`CON`, `COM1`, ...) or `default`
+/// (the folder-less default profile). The launcher applies the same rule.
+pub fn valid_save_profile(name: &str) -> bool {
+    let chars = name.chars().count();
+    if chars == 0 || chars > 40 {
+        return false;
+    }
+    if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')) {
+        return false;
+    }
+    if name.starts_with([' ', '.']) || name.ends_with([' ', '.']) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    !reserved && !name.eq_ignore_ascii_case("default")
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
@@ -232,5 +269,31 @@ pub fn use_console_timers() {
     // SAFETY: process-wide timer resolution request.
     unsafe {
         timeBeginPeriod(1);
+    }
+}
+
+#[cfg(test)]
+mod save_profile_tests {
+    use super::*;
+
+    #[test]
+    fn profile_names_that_can_be_folders() {
+        for good in ["Main story", "100 run", "Modded-2", "v1.0_run", "Ünïcode"] {
+            assert!(valid_save_profile(good), "{good}");
+        }
+        for bad in ["", " lead", "trail ", ".hidden", "dot.", "..", "a/b", "a\\b", "c:", "CON", "nul.txt", "com1", "LPT9", "Default", &"x".repeat(41)] {
+            assert!(!valid_save_profile(bad), "{bad}");
+        }
+        assert!(valid_save_profile("COM10"));
+        assert!(valid_save_profile("Console"));
+    }
+
+    #[test]
+    fn saves_follow_the_profile() {
+        let mut title = Title { storage: PathBuf::from("data/7952987A/storage"), ..Title::default() };
+        assert_eq!(title.saves(), PathBuf::from("data/7952987A/saves"));
+        title.save_profile = "Modded".into();
+        assert_eq!(title.saves(), PathBuf::from("data/7952987A/profiles/Modded/saves"));
+        assert_eq!(title.settings_file(), PathBuf::from("data/7952987A/settings.ini"));
     }
 }

@@ -5,6 +5,7 @@ mod config;
 mod hardware;
 mod pcsetup;
 mod process;
+mod profiles;
 mod runtimes;
 mod settings;
 mod updater;
@@ -276,9 +277,66 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 }
 
 #[tauri::command]
-fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
+fn import_saves(
+    state: State<'_, Launcher>,
+    source: PathBuf,
+    data_dir: PathBuf,
+    profile: Option<String>,
+) -> Reply<String> {
     let _settings = state.settings_io.lock().unwrap();
-    reply(pcsetup::import_saves(&source, &data_dir))
+    reply(no_game_running(&state).and_then(|()| {
+        pcsetup::import_saves(&source, &data_dir, profile.as_deref().unwrap_or_default())
+    }))
+}
+
+/// Saves must not move under a running game.
+fn no_game_running(state: &Launcher) -> Result<()> {
+    ensure!(!state.runner.busy(), "Stop the game before changing save profiles");
+    Ok(())
+}
+
+#[tauri::command]
+fn list_save_profiles(data_dir: PathBuf) -> Reply<Vec<profiles::Profile>> {
+    reply(config::data_dir(&data_dir).map(|dir| profiles::list(&dir)))
+}
+
+#[tauri::command]
+fn create_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    copy_from: Option<String>,
+) -> Reply<String> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::create(&dir, &name, copy_from.as_deref())))
+}
+
+#[tauri::command]
+fn rename_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    from: String,
+    to: String,
+) -> Reply<String> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(no_game_running(&state).and_then(|()| {
+        config::data_dir(&data_dir).and_then(|dir| profiles::rename(&dir, &from, &to))
+    }))
+}
+
+#[tauri::command]
+fn delete_save_profile(state: State<'_, Launcher>, data_dir: PathBuf, name: String) -> Reply<String> {
+    let _settings = state.settings_io.lock().unwrap();
+    reply(no_game_running(&state).and_then(|()| {
+        let dir = config::data_dir(&data_dir)?;
+        let moved = profiles::delete(&dir, &name)?;
+        Ok(format!("Profile {name} was moved to {}", moved.display()))
+    }))
+}
+
+#[tauri::command]
+fn free_save_profile_name(data_dir: PathBuf, base: String) -> Reply<String> {
+    reply(config::data_dir(&data_dir).map(|dir| profiles::free_name(&dir, &base)))
 }
 
 #[tauri::command]
@@ -383,6 +441,11 @@ fn main() {
             pc_fix,
             find_saves,
             import_saves,
+            list_save_profiles,
+            create_save_profile,
+            rename_save_profile,
+            delete_save_profile,
+            free_save_profile_name,
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");

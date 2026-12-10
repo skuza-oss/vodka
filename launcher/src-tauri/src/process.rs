@@ -265,6 +265,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     config::validate_path("bindings", &paths.bindings)?;
     let data = config::data_dir(&paths.data_dir)?;
+    let profile = config.launch.save_profile.trim();
+    if !profile.is_empty() {
+        anyhow::ensure!(
+            crate::profiles::exists(&data, profile),
+            "Save profile {profile} no longer exists. Pick another one on the Play screen."
+        );
+    }
+    child.env("LARP_SAVE_PROFILE", profile);
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
         .unwrap_or_else(|| root.join("dlss"));
@@ -972,6 +980,43 @@ mod tests {
         );
         assert_eq!(progress("PROGRESS 0/0"), None);
         assert_eq!(progress("containers   10 (1 duplicates skipped)"), None);
+    }
+
+    #[test]
+    fn play_passes_the_save_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let data = temp.path().join("data");
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: data.clone(),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let env = |child: &Command| {
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "LARP_SAVE_PROFILE")
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(env(&child).as_deref(), Some(""), "the default profile clears any inherited one");
+
+        config.launch.save_profile = "Modded".into();
+        let error = prepare_command(&config, &root, Kind::Play).unwrap_err();
+        assert!(error.to_string().contains("no longer exists"), "{error}");
+
+        crate::profiles::create(&data, "Modded", None).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(env(&child).as_deref(), Some("Modded"));
     }
 
     #[test]
