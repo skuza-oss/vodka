@@ -407,10 +407,14 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
-        // larpcity #4650: On tight VRAM budgets (<10 GiB, e.g. 8 GB GPUs), do not pin
-        // alias-pool heaps at HIGH residency priority, which forces WDDM to evict active
-        // render targets and streamed textures instead.
-        if !crate::cardmem::tight_budget()
+        // larpcity #3789 / #4650: the pool's members are the title's render targets and
+        // depth buffers. Left at WDDM's default priority on cards under 10 GiB, this heap
+        // (about 0.5 GiB) is the first thing the system moves to PC memory when a new heap
+        // needs room, and the wait for the card then stays at ~100 ms a frame (#4650:
+        // 25.9 -> 7.7 fps without it, 26.5 -> 18-20 fps with it). Keep it at HIGH, as
+        // LarpCity does since v1.3.1-rc.2 (`LARP_RESIDENCY_ALIAS_POOL`, default on, `0`
+        // turns it off).
+        if alias_pool_high()
             && let Ok(dev1) = host.device.cast::<ID3D12Device1>()
             && let Ok(pageable) = heap.cast::<ID3D12Pageable>()
         {
@@ -500,4 +504,16 @@ pub(crate) fn report() {
         c[BUSY],
         c[NO_HEAP],
     );
+}
+
+/// Whether the alias pool's heaps are kept at `D3D12_RESIDENCY_PRIORITY_HIGH`
+/// (`LARP_RESIDENCY_ALIAS_POOL`: unset or anything but `0` is on), on every card.
+fn alias_pool_high() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_RESIDENCY_ALIAS_POOL")
+            .is_none_or(|v| v.to_str().map(str::trim) != Some("0"));
+        tracing::info!(on, "alias pool: heaps at HIGH residency priority (LARP_RESIDENCY_ALIAS_POOL)");
+        on
+    })
 }
