@@ -110,6 +110,8 @@ const TITLE_CASE: Values = {
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
+  '5x': '5×',
+  '6x': '6×',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
@@ -255,13 +257,18 @@ function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
   const xessNonIntel = gen === 'xess' && !isIntelGpu()
   const fsrOnly2x = gen === 'fsr'
-  if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
-  const reason = fsrOnly2x
-    ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
-  return segmentedTitleControls.frame_generation.map(opt =>
-    opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
-  )
+  return segmentedTitleControls.frame_generation.map(opt => {
+    if (['5x', '6x', 'dynamic'].includes(opt.value)) {
+      const title = 'Requires DLSS Frame Generation on GeForce RTX 50 Series and a compatible driver.'
+      const incompatibleGpu = Boolean(hardware?.gpu && !/\bRTX\s+50\d{2}\b/i.test(hardware.gpu))
+      return { ...opt, title, disabled: fsrOnly2x || gen === 'xess' || incompatibleGpu }
+    }
+    if ((opt.value === '3x' || opt.value === '4x') && (fsrOnly2x || xessNonIntel)) {
+      const title = fsrOnly2x ? 'FSR Frame Generation supports 2× only.' : 'XeSS 3× and 4× require Intel Arc.'
+      return { ...opt, title, disabled: true }
+    }
+    return opt
+  })
 }
 
 function larpRootDir(): string {
@@ -342,9 +349,20 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'frame_generator') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS, FSR, or XeSS.' }
   }
+  if (key === 'dynamicMfgTarget' || key === 'dynamicMfgTargetFps') {
+    if (fg !== 'dynamic' || gen === 'fsr' || gen === 'xess') {
+      return { disabled: true, offHint: 'Select Dynamic Frame Generation with DLSS to use this setting.' }
+    }
+    if (key === 'dynamicMfgTargetFps' && config.launch.dynamicMfgTarget !== 'custom') {
+      return { disabled: true, offHint: 'Select Custom above to set an output FPS target.' }
+    }
+  }
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to use MFG-Unlocker.' }
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: 'Only used with DLSS Frame Generation.' }
+    if (['5x', '6x', 'dynamic'].includes(fg)) {
+      return { disabled: true, offHint: '5×, 6× and Dynamic use native RTX 50 Series support.' }
+    }
   }
   return { disabled: false }
 }
@@ -546,12 +564,13 @@ function saveTitleSetting(key: string, nextValue: string, label?: string, deboun
   else values[key] = nextValue
   pendingSettingWrites[key] = nextValue
 
-  // Clamp 3x/4x down to 2x when switching to a generator that caps this GPU at 2x.
-  if (key === 'frame_generator' && (nextValue === 'fsr' || (nextValue === 'xess' && !isIntelGpu()))) {
+  // Keep the selected multiplier valid when switching away from DLSS.
+  if (key === 'frame_generator' && (nextValue === 'fsr' || nextValue === 'xess')) {
     const fg = settingValue('frame_generation')
-    if (fg === '3x' || fg === '4x') {
-      values.frame_generation = '2x'
-      pendingSettingWrites.frame_generation = '2x'
+    const cap = nextValue === 'xess' && isIntelGpu() ? '4x' : '2x'
+    if (['5x', '6x', 'dynamic'].includes(fg) || (cap === '2x' && ['3x', '4x'].includes(fg))) {
+      values.frame_generation = cap
+      pendingSettingWrites.frame_generation = cap
     }
   }
 
@@ -1197,7 +1216,7 @@ function renderQuickGraphicsInner(): string {
           ? 'Intel XeSS runs at 2× on NVIDIA/AMD (3×/4× require Intel Arc).'
           : !fgOff && gen === 'fsr'
             ? 'AMD FSR inserts 1 generated frame (2×) on any GPU.'
-            : 'Inserts generated frames between rendered ones.',
+            : '5×, 6× and Dynamic require GeForce RTX 50 Series. Set the Dynamic target under Upscaling & Frame Gen.',
         renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) +
           renderSegmentedHtml('setting', 'frame_generator', gen, segmentedTitleControls.frame_generator, fgOff),
       )}
@@ -1473,7 +1492,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           ${field.min != null ? `min="${field.min}"` : ''}
           ${field.max != null ? `max="${field.max}"` : ''}
           step="${field.control === 'integer' ? '1' : 'any'}"
-          placeholder="${esc(field.placeholder ?? '')}"${dim.disabled ? ' disabled' : ''}>
+          placeholder="${esc(field.placeholder ?? '')}"${field.key === 'dynamicMfgTargetFps' ? ' required' : ''}${dim.disabled ? ' disabled' : ''}>
         ${field.unit ? `<span class="num-unit">${esc(field.unit)}</span>` : ''}
       </div>`
   }

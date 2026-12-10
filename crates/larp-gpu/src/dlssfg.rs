@@ -2,7 +2,7 @@
 //! generators: NVIDIA's DLSS frame generation, through NVIDIA Streamline
 //! ([`crate::streamline`]), or AMD's FSR frame generation
 //! ([`crate::fsrfg`]). How many frames are generated to each of
-//! the title's (none, or one, two or three: 2x to 4x) and by which
+//! the title's (fixed 2x through 6x, or Dynamic MFG with DLSS) and by which
 //! generator are asked for at any time ([`ask`], [`ask_generator`], from the
 //! layer's settings: at the start and from its menu), within what the
 //! generator offers ([`offered`]: DLSS up to three, FSR one); off until
@@ -94,8 +94,10 @@ use windows::core::Interface;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
-/// The most frames generated to one of the title's (a 4x rate).
-const MOST_GENERATED: u32 = 3;
+/// The most frames generated to one of the title's (a 6x rate).
+const MOST_GENERATED: u32 = 5;
+/// The Dynamic request is distinct from any fixed count.
+const DYNAMIC: u32 = MOST_GENERATED + 1;
 
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -147,8 +149,8 @@ impl Generator {
 /// The count last given to [`ask`].
 static ASKED: AtomicU32 = AtomicU32::new(0);
 
-/// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 0 the
-/// default.
+/// The generator last given to [`ask_generator`]: 1 DLSS, 2 FSR, 3 XeSS
+/// (whose swap chain is set up at startup), 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
 /// [`prepare`]'s findings by generator: the most frames it generates to one
@@ -234,7 +236,7 @@ fn chosen() -> Generator {
 }
 
 /// The generator that generates when frames are asked for, and the most
-/// frames it can generate to one of the title's (DLSS 1 to 3, FSR 1); or
+/// frames it can generate to one of the title's (DLSS 1 to 5, FSR 1); or
 /// why there is no frame generation in this run (no upscaler of the
 /// layer's, no camera hook, no Streamline, no AMD runtime, given up after
 /// failures, ...).
@@ -258,13 +260,28 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
+/// Asks DLSS-G to select the multiplier for its presentation target.
+pub fn ask_dynamic() {
+    ASKED.store(DYNAMIC, Relaxed);
+}
+
+fn dynamic_target_fps() -> u32 {
+    static TARGET: OnceLock<u32> = OnceLock::new();
+    *TARGET.get_or_init(|| {
+        std::env::var("LARP_DLSS_DYNAMIC_TARGET_FPS").ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|fps| (30..=1000).contains(fps))
+            .unwrap_or(0)
+    })
+}
+
 /// Asks for a generator (1 DLSS, 2 FSR; `None`: the default, DLSS where it
 /// can generate, else FSR), from any thread at any time; taken at the
 /// title's next present.
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
-            Some(n @ (1..=2)) => n,
+            Some(n @ (1..=3)) => n,
             _ => 0,
         },
         Relaxed,
@@ -290,6 +307,9 @@ pub fn status() -> String {
     if asked == 0 {
         return String::new();
     }
+    if asked == DYNAMIC && !uses_dlss_for_dynamic(chosen(), ASKED_GENERATOR.load(Relaxed)) {
+        return "Dynamic MFG requires the DLSS frame generator and a GeForce RTX 50 Series GPU.".to_owned();
+    }
     let (generator, most) = match offered() {
         Ok(found) => found,
         Err(why) => return format!("Not there: {why}."),
@@ -298,6 +318,17 @@ pub fn status() -> String {
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
         return "Needs the layer's upscaler (DLSS or FSR) on.".to_owned();
+    }
+    if asked == DYNAMIC {
+        if crate::streamline::dynamic_mfg_available() == Some(false) {
+            return "Dynamic MFG unavailable. Requires a GeForce RTX 50 Series GPU and compatible NVIDIA driver.".to_owned();
+        }
+        let target = dynamic_target_fps();
+        let monitor = target == 0 || (crate::host::vsync_requested()
+            && crate::streamline::dlssg_vsync_supported() != Some(false));
+        let target = if monitor { "monitor refresh rate".to_owned() } else { format!("{target} FPS") };
+        let state = if dynamic_running() { "running" } else { "waiting for a supported gameplay present" };
+        return format!("DLSS Dynamic MFG targeting {target}: {state}.");
     }
     let count = asked.min(most);
     let mut said = if (running(), generated_each()) != (Some(generator), count) {
@@ -331,10 +362,20 @@ fn asked() -> u32 {
 /// The generator asked for, and the count asked for within what it offers.
 fn wanted() -> (Generator, u32) {
     let generator = chosen();
+    let request = asked();
+    if request == DYNAMIC {
+        let on = uses_dlss_for_dynamic(generator, ASKED_GENERATOR.load(Relaxed)) && can(generator)
+            && crate::streamline::dynamic_mfg_available() != Some(false);
+        return (generator, if on { DYNAMIC } else { 0 });
+    }
     match OFFERED[generator.index()].get() {
-        Some(Ok(most)) if can(generator) => (generator, asked().min(most_now(generator, *most))),
+        Some(Ok(most)) if can(generator) => (generator, request.min(most_now(generator, *most))),
         _ => (generator, 0),
     }
+}
+
+fn uses_dlss_for_dynamic(generator: Generator, selected: u32) -> bool {
+    generator == Generator::Dlss && selected != 3
 }
 
 /// Whether DLSS Frame Generation through Streamline is currently requested.
@@ -360,6 +401,10 @@ pub fn generated_each() -> u32 {
 /// The generator that generates now.
 pub fn running() -> Option<Generator> {
     Generator::BOTH.into_iter().find(|g| g.index() as u32 + 1 == RUNNING.load(Relaxed))
+}
+
+pub(crate) fn dynamic_running() -> bool {
+    SL_EACH.load(Relaxed) == DYNAMIC && running() == Some(Generator::Dlss)
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -419,6 +464,7 @@ pub fn prepare() -> Vec<String> {
         "frame generation {}; changed in the layer's menu, made at the first present it is on for",
         match start {
             0 => "off at the start".to_owned(),
+            DYNAMIC => format!("by DLSS in Dynamic mode at the start (target FPS {}; 0 targets the monitor)", dynamic_target_fps()),
             n if n < asked => format!("by {name} at the start, {n} generated to each frame ({}x; asked {}x)", n + 1, asked + 1),
             n => format!("by {name} at the start, {n} generated to each frame ({}x)", n + 1),
         },
@@ -437,7 +483,7 @@ fn available_dlss() -> Result<u32, String> {
         return Err(NO_CAMERA_HOOK.to_owned());
     }
     // One until Streamline says more ([`DLSS_MOST`]).
-    Ok(crate::streamline::dlssg_state().map_or(1, |(_, _, most)| most.clamp(1, MOST_GENERATED)))
+    Ok(crate::streamline::dlssg_state().map_or(1, |(_, _, most, _)| most.clamp(1, MOST_GENERATED)))
 }
 
 /// The most frames FSR generates to one of the title's, or why it is not
@@ -625,7 +671,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    if generated_each() == 0 && !crate::xefg::presents() {
+    if generated_each() == 0 && SL_EACH.load(Relaxed) != DYNAMIC && !crate::xefg::presents() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1628,20 +1674,25 @@ fn streamline_frame(
     count: u32,
 ) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
+    let dynamic = count == DYNAMIC;
     if count != SL_EACH.load(Relaxed) {
         if count == 0 {
             streamline_off();
             return false;
         }
         SL_EACH.store(count, Relaxed);
-        GENERATED_EACH.store(count, Relaxed);
-        RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
-        tracing::info!(
-            generated_each = count,
-            "DLSS frame generation: on, {count} generated to each frame of the title ({}x); Streamline presents \
-             and paces",
-            count + 1
-        );
+        if dynamic {
+            GENERATED_EACH.store(0, Relaxed);
+            RUNNING.store(0, Relaxed);
+        } else {
+            GENERATED_EACH.store(count, Relaxed);
+            RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
+            tracing::info!(
+                generated_each = count,
+                "DLSS frame generation: on, {count} generated to each frame of the title ({}x); Streamline presents and paces",
+                count + 1
+            );
+        }
     }
     if count == 0 {
         return false;
@@ -1657,7 +1708,7 @@ fn streamline_frame(
     let off = |earlier: &mut Option<View>, counter: &AtomicU64| {
         counter.fetch_add(1, Relaxed);
         *earlier = None;
-        crate::streamline::dlssg(false, count);
+        crate::streamline::dlssg(false, 1);
         false
     };
     if plain {
@@ -1667,6 +1718,9 @@ fn streamline_frame(
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         return off(&mut earlier, &NO_CAMERA);
     };
+    if dynamic && !crate::streamline::probe_dynamic_mfg() {
+        return off(&mut earlier, &STEPPED_ASIDE);
+    }
     if frame == 0 {
         // No Reflex marker carries this present: its constants would
         // match none.
@@ -1790,7 +1844,15 @@ fn streamline_frame(
     }
     static REARM_GRACE: AtomicU32 = AtomicU32::new(0);
     const POST_REARM_GRACE: u32 = 5;
-    let active_count = if focus_regained {
+    let active_count = if dynamic {
+        if focus_regained {
+            crate::streamline::dlssg(false, 1);
+        }
+        crate::streamline::dlssg_dynamic(dynamic_target_fps()).then(|| {
+            RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
+            0
+        })
+    } else if focus_regained {
         REARM_GRACE.store(POST_REARM_GRACE, Relaxed);
         let res = crate::streamline::dlssg_rearm(count);
         tracing::info!(
@@ -1804,19 +1866,21 @@ fn streamline_frame(
     let Some(active_count) = active_count else {
         return off(&mut earlier, &FAILED[Generator::Dlss.index()]);
     };
-    if active_count != count {
+    if !dynamic && active_count != count {
         SL_EACH.store(active_count, Relaxed);
         GENERATED_EACH.store(active_count, Relaxed);
     }
     *earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
-    GENERATED[Generator::Dlss.index()].fetch_add(u64::from(active_count), Relaxed);
+    if !dynamic {
+        GENERATED[Generator::Dlss.index()].fetch_add(u64::from(active_count), Relaxed);
+    }
     // How DLSS-G stands (as of the last present), each frame: a change of
     // status is said at once, the rest every ten seconds or so. As Darner
     // does: on, asked for 2 or more, yet showing one frame a present for
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
     // next frame), at most SL_STUCK_TRIES times until it shows more again.
-    if let Some((status, presented, most)) = crate::streamline::dlssg_state() {
+    if let Some((status, presented, most, _)) = crate::streamline::dlssg_state() {
         // The panel's shown rate (F9) counts only the frames Streamline actually
         // generated. Allow a brief post-rearm grace window (5 presents) so
         // Alt-Tab recovery does not flicker to 1x, but never fabricate generated
@@ -1831,6 +1895,10 @@ fn streamline_frame(
             0
         };
         crate::overlay::perf::presented_more(u64::from(extra));
+        if dynamic {
+            GENERATED_EACH.store(extra, Relaxed);
+            GENERATED[Generator::Dlss.index()].fetch_add(u64::from(extra), Relaxed);
+        }
         // What the menu offers and a count asked for is held to (monotonic: a
         // transient 1 on resume never downgrades an offered 4x).
         raise_most(&DLSS_MOST, most);
@@ -1848,7 +1916,9 @@ fn streamline_frame(
         const SL_STUCK_AFTER: u32 = 90;
         const SL_STUCK_TRIES: u32 = 3;
         const SL_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
-        if focus_regained || presented >= 2 {
+        // Dynamic MFG can legitimately present only the rendered frame when
+        // it reaches the target rate. Do not run fixed-mode stall recovery.
+        if dynamic || focus_regained || presented >= 2 {
             STUCK.store(0, Relaxed);
             TRIES.store(0, Relaxed);
             *held(&LAST_RETRY) = None;
@@ -1898,6 +1968,7 @@ fn streamline_frame(
                 status = format_args!("{status:#x}"),
                 presented_each = presented,
                 most_generated = most,
+                dynamic,
                 hudless = hudless.is_some(),
                 "DLSS frame generation: running"
             );
@@ -1999,7 +2070,23 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
+    use super::{Arc, COPY_SLOTS, CopySlot, Generator, copy_slot, most_for, uses_dlss_for_dynamic};
+
+    #[test]
+    fn six_x_is_bounded_by_streamline_and_fsr_stays_at_two_x() {
+        assert_eq!(most_for(Generator::Dlss, 1, 0), 1);
+        assert_eq!(most_for(Generator::Dlss, 1, 5), 5);
+        assert_eq!(most_for(Generator::Dlss, 5, 1), 5);
+        assert_eq!(most_for(Generator::Dlss, 8, 8), 5);
+        assert_eq!(most_for(Generator::Fsr, 1, 5), 1);
+    }
+
+    #[test]
+    fn dynamic_is_never_routed_to_fsr_or_xess() {
+        assert!(uses_dlss_for_dynamic(Generator::Dlss, 0));
+        assert!(!uses_dlss_for_dynamic(Generator::Fsr, 0));
+        assert!(!uses_dlss_for_dynamic(Generator::Dlss, 3));
+    }
 
     #[test]
     fn input_copy_pool_uses_only_idle_slots() {

@@ -30,7 +30,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{BLOCK_SIZE, DYNAMIC_FRAME_GENERATION, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
@@ -200,12 +200,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // One of the option's own values, by its text.
         Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
-        // to each frame, 3 two, 4 three.
+        // to each frame, 3 through 6 name the fixed multiplier.
         Target::FrameGeneration => match text.trim() {
             "0" => Some(0.0),
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
+            "5" => Some(4.0),
+            "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`).
@@ -255,7 +257,12 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::FrameGeneration => {
-            larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
+            let count = value.unwrap_or(0.0) as u32;
+            if count == DYNAMIC_FRAME_GENERATION {
+                larp_gpu::dlssfg::ask_dynamic();
+            } else {
+                larp_gpu::dlssfg::ask(count);
+            }
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),

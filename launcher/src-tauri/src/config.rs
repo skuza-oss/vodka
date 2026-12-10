@@ -49,6 +49,8 @@ pub struct LaunchOptions {
     pub vice_city_pack: bool,
     pub dlss_preset: String,
     pub dlss_int8: String,
+    pub dynamic_mfg_target: DynamicMfgTarget,
+    pub dynamic_mfg_target_fps: u32,
     pub rt: String,
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
@@ -67,6 +69,14 @@ pub struct LaunchOptions {
     pub mfg_unlocker: PathBuf,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DynamicMfgTarget {
+    #[default]
+    Monitor,
+    Custom,
+}
+
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
@@ -79,6 +89,8 @@ impl Default for LaunchOptions {
             vice_city_pack: false,
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
+            dynamic_mfg_target: DynamicMfgTarget::Monitor,
+            dynamic_mfg_target_fps: 120,
             rt: "hardware".into(),
             mip_bias: None,
             subrender_workers: 8,
@@ -261,6 +273,12 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            (settings::DYNAMIC_MFG_MIN_FPS..=settings::DYNAMIC_MFG_MAX_FPS).contains(&options.dynamic_mfg_target_fps),
+            "Dynamic MFG target must be between {} and {} FPS",
+            settings::DYNAMIC_MFG_MIN_FPS,
+            settings::DYNAMIC_MFG_MAX_FPS,
         );
         ensure!(
             options.mip_bias.is_none_or(f32::is_finite),

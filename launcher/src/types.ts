@@ -28,6 +28,8 @@ export interface LaunchOptions {
   viceCityPack: boolean
   dlssPreset: string
   dlssInt8: string
+  dynamicMfgTarget: 'monitor' | 'custom'
+  dynamicMfgTargetFps: number
   rt: string
   mipBias: number | null
   subrenderWorkers: number

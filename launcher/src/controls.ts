@@ -72,6 +72,22 @@ const pairChoices = (...values: string[]): [string, string][] => values.map(v =>
 
 export const launchFields: LaunchFieldMeta[] = [
   {
+    key: 'dynamicMfgTarget',
+    label: 'Dynamic MFG Target',
+    description: 'Match the monitor hosting the game, or set a custom output FPS. With VSync, Streamline uses monitor refresh. Applies on next launch.',
+    control: 'segmented',
+    choices: [['monitor', 'Monitor Refresh Rate'], ['custom', 'Custom']],
+  },
+  {
+    key: 'dynamicMfgTargetFps',
+    label: 'Dynamic MFG Target FPS',
+    description: 'Target output frame rate including generated frames. Applies on next launch.',
+    control: 'integer',
+    unit: 'FPS',
+    min: 30,
+    max: 1000,
+  },
+  {
     key: 'console',
     label: 'Console Profile',
     description: 'Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.',
@@ -403,6 +419,8 @@ export const upscalingTabFields: string[] = [
   'upscaler_sharpener',
   'frame_generation',
   'frame_generator',
+  'dynamicMfgTarget',
+  'dynamicMfgTargetFps',
   'useMfgUnlocker',
   'reflex',
 ]
@@ -439,7 +457,7 @@ export const friendlyDescriptions: Record<string, string> = {
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
   upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
   upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
-  frame_generation: 'Inserts generated frames between rendered frames for smoother motion (FSR is 2×; XeSS is 2× on NVIDIA/AMD and up to 4× on Intel Arc).',
+  frame_generation: 'Inserts generated frames. DLSS 5×, 6× and Dynamic require a GeForce RTX 50 Series GPU and compatible NVIDIA driver. FSR is 2×; XeSS is up to 4× on Intel Arc.',
   frame_generator: 'DLSS uses NVIDIA Streamline (2×–4×); FSR works on any GPU (2×); XeSS runs at 2× on NVIDIA/AMD and 2×–4× on Intel Arc.',
   reflex: 'Reduces input latency, especially helpful with DLSS Frame Generation.',
   texture_detail: 'Lowering texture detail saves VRAM on 8 GB GPUs.',
@@ -499,6 +517,9 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
+    { value: '5x', label: '5×' },
+    { value: '6x', label: '6×' },
+    { value: 'dynamic', label: 'Dynamic' },
   ],
   frame_generator: [
     { value: 'default', label: 'Auto' },

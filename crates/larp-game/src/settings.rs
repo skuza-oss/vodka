@@ -12,6 +12,12 @@
 /// The size of a settings block.
 pub const BLOCK_SIZE: usize = 0x6F8;
 
+/// A Frame Generation setting value distinct from every fixed multiplier.
+pub const DYNAMIC_FRAME_GENERATION: u32 = u32::MAX;
+
+pub const DYNAMIC_MFG_MIN_FPS: u32 = 30;
+pub const DYNAMIC_MFG_MAX_FPS: u32 = 1000;
+
 /// How a field is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -45,7 +51,7 @@ pub enum Target {
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     /// The pictures frame generation makes to each of the title's frames
-    /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
+    /// (`larp_gpu::dlssfg`): 0 none, 1 to 5 fixed, or [`DYNAMIC_FRAME_GENERATION`].
     FrameGeneration,
     /// What generates them (`larp_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
@@ -420,9 +426,12 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.",
+        about: "Pictures generated between rendered frames. DLSS 5x, 6x and Dynamic require a GeForce RTX 50 Series GPU and compatible NVIDIA driver. Set the Dynamic target in the launcher. FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc.",
         target: Target::FrameGeneration,
-        choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0)],
+        choices: &[
+            c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0),
+            c("5x", 4.0), c("6x", 5.0), c("dynamic", DYNAMIC_FRAME_GENERATION as f64),
+        ],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATION"),
     },

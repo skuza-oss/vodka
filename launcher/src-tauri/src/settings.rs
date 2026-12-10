@@ -10,7 +10,7 @@ use serde::Serialize;
 #[allow(dead_code)]
 #[path = "../../../crates/larp-game/src/settings.rs"]
 mod title;
-pub use title::{Page, SETTINGS};
+pub use title::{DYNAMIC_MFG_MAX_FPS, DYNAMIC_MFG_MIN_FPS, Page, SETTINGS};
 
 pub type Values = BTreeMap<String, String>;
 pub const DEFAULT: &str = "default";

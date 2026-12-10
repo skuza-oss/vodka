@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -903,13 +903,76 @@ pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vect
     result == 0
 }
 
-/// The DLSS-G options last given: 0 for none yet, else 1 + mode * 8 +
-/// frames generated.
+/// The DLSS-G options last given: 0 for none yet. Fixed and off use
+/// 1 + mode * 8 + frames generated; Dynamic uses 16 + the target FPS.
 static GIVEN: AtomicU32 = AtomicU32::new(0);
 /// If Streamline rejected a higher requested `num_frames_to_generate` (e.g.
 /// 3x/4x on a card whose driver caps DLSS-G at 2x), remember the stepped-down
 /// maximum so we don't churn `slDLSSGSetOptions` on every present.
 static STEPPED_DOWN_MAX: AtomicU32 = AtomicU32::new(0);
+/// Queried on the presentation path, after a proxy swap chain exists.
+static DYNAMIC_SUPPORTED: OnceLock<bool> = OnceLock::new();
+static DYNAMIC_REFUSED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn dynamic_mfg_available() -> Option<bool> {
+    if DYNAMIC_REFUSED.load(Relaxed) { Some(false) } else { DYNAMIC_SUPPORTED.get().copied() }
+}
+
+pub(crate) fn probe_dynamic_mfg() -> bool {
+    if let Some(available) = dynamic_mfg_available() {
+        return available;
+    }
+    let Some((_, _, _, supported)) = dlssg_state() else { return false };
+    let _ = DYNAMIC_SUPPORTED.set(supported);
+    tracing::info!(supported, "Streamline: Dynamic MFG support reported");
+    supported
+}
+
+fn dlssg_options(mode: u32, count: u32, target_fps: u32) -> DlssgOptions {
+    DlssgOptions {
+        base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
+        mode,
+        num_frames_to_generate: count,
+        flags: RETAIN_RESOURCES_WHEN_OFF,
+        dynamic_res_width: 0,
+        dynamic_res_height: 0,
+        num_back_buffers: 0,
+        mvec_depth_width: 0,
+        mvec_depth_height: 0,
+        color_width: 0,
+        color_height: 0,
+        color_buffer_format: 0,
+        mvec_buffer_format: 0,
+        depth_buffer_format: 0,
+        hudless_buffer_format: 0,
+        ui_buffer_format: 0,
+        on_error_callback: std::ptr::null(),
+        reserved15: 2,
+        queue_parallelism_mode: 0,
+        enable_user_interface_recomposition: 0,
+        dynamic_target_frame_rate: target_fps as f32,
+    }
+}
+
+/// Streamline eDynamic. Zero targets the monitor hosting the game window.
+pub(crate) fn dlssg_dynamic(target_fps: u32) -> bool {
+    let Some(api) = api() else { return false };
+    let key = 16 + target_fps;
+    if GIVEN.load(Relaxed) == key {
+        return true;
+    }
+    let options = dlssg_options(3, 1, target_fps);
+    // SAFETY: options of the SDK's layout, alive for the call.
+    let result = unsafe { (api.dlssg_set_options)(&viewport(), &options) };
+    if result == RESULT_OK || result == RESULT_WARN_OUT_OF_VRAM {
+        GIVEN.store(key, Relaxed);
+        tracing::info!(target_fps, "Streamline: Dynamic MFG enabled (0 targets the monitor refresh rate)");
+        return true;
+    }
+    DYNAMIC_REFUSED.store(true, Relaxed);
+    said("slDLSSGSetOptions (Dynamic MFG)", result);
+    false
+}
 
 /// Hard ceiling recorded if `slDLSSGSetOptions` explicitly refused a higher
 /// requested frame count on this card/driver.
@@ -939,29 +1002,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
     let viewport = viewport();
     let mut try_count = effective;
     loop {
-        let options = DlssgOptions {
-            base: Base::new(Guid(0xfac5f1cb, 0x2dfd, 0x4f36, [0xa1, 0xe6, 0x3a, 0x9e, 0x86, 0x52, 0x56, 0xc5]), 5),
-            mode: u32::from(on),
-            num_frames_to_generate: try_count,
-            flags: RETAIN_RESOURCES_WHEN_OFF,
-            dynamic_res_width: 0,
-            dynamic_res_height: 0,
-            num_back_buffers: 0,
-            mvec_depth_width: 0,
-            mvec_depth_height: 0,
-            color_width: 0,
-            color_height: 0,
-            color_buffer_format: 0,
-            mvec_buffer_format: 0,
-            depth_buffer_format: 0,
-            hudless_buffer_format: 0,
-            ui_buffer_format: 0,
-            on_error_callback: std::ptr::null(),
-            reserved15: 2,
-            queue_parallelism_mode: 0,
-            enable_user_interface_recomposition: 0,
-            dynamic_target_frame_rate: 0.0,
-        };
+        let options = dlssg_options(u32::from(on), try_count, 0);
         // SAFETY: options of the SDK's layout, alive for the call.
         let result = unsafe { (api.dlssg_set_options)(&viewport, &options) };
         if result == RESULT_OK || result == RESULT_WARN_OUT_OF_VRAM {
@@ -1021,8 +1062,8 @@ pub(crate) fn dlssg_vsync_supported() -> Option<bool> {
 
 /// DLSS-G's state: its status bits (`DLSSGStatus`, 0 fine), the frames it
 /// presented to each of the title's since the last ask, and the most it
-/// can generate to one.
-pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
+/// can generate to one, and whether Dynamic MFG is supported.
+pub(crate) fn dlssg_state() -> Option<(u32, u32, u32, bool)> {
     let api = api()?;
     let mut state = DlssgState {
         base: Base::new(Guid(0xcc8ac8e1, 0xa179, 0x44f5, [0x97, 0xfa, 0xe7, 0x41, 0x12, 0xf9, 0xbc, 0x61]), 4),
@@ -1051,7 +1092,12 @@ pub(crate) fn dlssg_state() -> Option<(u32, u32, u32)> {
                 "Streamline: DLSS-G VSync support reported"
             );
         }
-        Some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
+        Some((
+            state.status,
+            state.num_frames_actually_presented,
+            state.num_frames_to_generate_max,
+            state.is_dynamic_mfg_supported == 1,
+        ))
     } else {
         None
     }

@@ -241,6 +241,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
+    "LARP_DLSS_DYNAMIC_TARGET_FPS",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
     "LARP_XESS_FG",
@@ -384,7 +385,14 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
 
     let launch = &config.launch;
+    if launch.dynamic_mfg_target == config::DynamicMfgTarget::Custom {
+        child.env("LARP_DLSS_DYNAMIC_TARGET_FPS", launch.dynamic_mfg_target_fps.to_string());
+    }
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
+    let native_mfg = matches!(
+        saved_settings.get("frame_generation").map(String::as_str),
+        Some("5x" | "6x" | "dynamic")
+    ) && matches!(saved_settings.get("frame_generator").map(String::as_str), None | Some("dlss"));
     let xess_fg_mult = if saved_settings
         .get("frame_generator")
         .map(String::as_str)
@@ -401,7 +409,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
+    } else if !native_mfg && let Some(mfg) =
         resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
@@ -1089,6 +1097,37 @@ mod tests {
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_DLSS_INT8_DIR")],
             Some(runtime.as_os_str())
+        );
+    }
+
+    #[test]
+    fn play_only_sets_a_custom_dynamic_mfg_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: root.to_owned(),
+                larp_exe: root.join("vodka.exe"),
+                data_dir: root.join("data"),
+                cache_dir: root.join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        fs::create_dir(root.join("shader-replace")).unwrap();
+        fs::write(root.join(GAME_EXE), b"exe").unwrap();
+
+        let key = "LARP_DLSS_DYNAMIC_TARGET_FPS";
+        assert!(is_managed_larp_env(key));
+        let child = prepare_command(&config, root, Kind::Play).unwrap();
+        assert!(child.get_envs().all(|(name, value)| name != key || value.is_none()));
+
+        config.launch.dynamic_mfg_target = config::DynamicMfgTarget::Custom;
+        config.launch.dynamic_mfg_target_fps = 237;
+        let child = prepare_command(&config, root, Kind::Play).unwrap();
+        assert_eq!(
+            child.get_envs().find_map(|(name, value)| (name == key).then_some(value)).flatten(),
+            Some(std::ffi::OsStr::new("237"))
         );
     }
 
