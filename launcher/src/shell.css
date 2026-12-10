@@ -54,6 +54,12 @@
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
+:root[lang="zh-CN"] {
+  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace;
+}
+
 html,
 body {
   font: 500 14px/1.45 var(--font-sans);

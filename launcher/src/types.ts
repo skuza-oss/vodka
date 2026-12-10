@@ -1,4 +1,5 @@
 export type Values = Record<string, string>
+export type Language = 'en' | 'zh-CN'
 export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
@@ -52,6 +53,7 @@ export interface Config {
   paths: Paths
   launch: LaunchOptions
   theme: Theme
+  language: Language
 }
 
 export interface Definition {

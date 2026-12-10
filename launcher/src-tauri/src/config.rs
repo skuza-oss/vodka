@@ -109,12 +109,22 @@ impl Default for Theme {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub enum Language {
+    #[serde(rename = "zh-CN")]
+    SimplifiedChinese,
+    #[default]
+    #[serde(rename = "en", other)]
+    English,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub paths: Paths,
     pub launch: LaunchOptions,
     pub theme: Theme,
+    pub language: Language,
 }
 
 impl Config {
@@ -457,12 +467,21 @@ mod tests {
     }
 
     #[test]
-    fn config_round_trips_paths_launch_and_palette() {
+    fn missing_or_unsupported_language_uses_english() {
+        for json in [r#"{}"#, r#"{"language":"en"}"#, r#"{"language":"zh-TW"}"#] {
+            let config: Config = serde_json::from_str(json).unwrap();
+            assert_eq!(config.language, Language::English);
+        }
+    }
+
+    #[test]
+    fn config_round_trips_paths_launch_palette_and_language() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::initial(dir.path());
         config.launch.resolution = "2560x1440".into();
         config.launch.card_budget = Some(6144);
         config.theme.preset = "paper".into();
+        config.language = Language::SimplifiedChinese;
         config
             .theme
             .colors
