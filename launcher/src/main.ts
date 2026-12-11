@@ -3431,6 +3431,7 @@ function renderSetupRow(check: SetupCheck): string {
 
 function renderSaves(): string {
   if (!config.paths.dataDir) return ''
+  const destination = config.paths.dataDir.replace(/[\\/]+$/, '') + '\\7952987A\\saves'
   const list = saveSources ?? []
   const rows = list.length
     ? list
@@ -3455,14 +3456,15 @@ function renderSaves(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${saveSources === null ? 'Looking for LarpCity saves…' : 'No LarpCity saves found automatically. Pick the LarpCity folder (the one with larp.exe or its data folder).'}</div>`
+    : `<div class="empty-state">${saveSources === null ? 'Looking for LarpCity saves…' : 'No story saves found. Pick the LarpCity folder, its data folder, 7952987A or the saves folder inside it.'}</div>`
   return `
     <section class="runtimes-header-bar">
       <div class="runtimes-summary">
         <div class="runtimes-summary-top">
           <span class="card-title">Coming from LarpCity?</span>
         </div>
-        <div class="runtimes-dir"><span class="runtimes-dir-text">Bring your story saves over. Your current VODKA saves are backed up first, never deleted.</span></div>
+        <div class="runtimes-dir">Your current VODKA saves are backed up before import.</div>
+        <div class="runtimes-dir"><span class="saves-destination">Import to ${esc(destination)}</span></div>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>Pick folder</span></button>
@@ -3688,11 +3690,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await applyAllSetupFixes()
       break
     case 'saves-browse': {
-      const chosen = await open({ title: 'Select your LarpCity folder', directory: true, multiple: false })
+      const chosen = await open({ title: 'Select your LarpCity, data, 7952987A or saves folder', directory: true, multiple: false })
       if (typeof chosen === 'string') {
         savesExtra = chosen
         await refreshSetup()
-        if (!(saveSources ?? []).length) setNotice('No saves found in that folder (looked for data\\7952987A\\saves).', true)
+        if (!(saveSources ?? []).length) setNotice('No story saves to import. Choose a folder separate from your current VODKA saves.', true)
       }
       break
     }

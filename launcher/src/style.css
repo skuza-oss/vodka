@@ -2022,6 +2022,11 @@ dd {
   user-select: text;
 }
 
+.saves-destination {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .runtimes-top-actions {
   display: flex;
   align-items: center;

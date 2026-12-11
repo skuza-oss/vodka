@@ -806,6 +806,16 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
     }
     if let Some(extra) = extra {
         let label = "Chosen folder".to_owned();
+        let title = if extra.file_name().is_some_and(|name| name.eq_ignore_ascii_case("saves")) {
+            extra.parent()
+        } else {
+            Some(extra)
+        };
+        if let Some(title) = title.filter(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(TITLE))) {
+            if let Some(data) = title.parent() {
+                candidates.push((data.to_owned(), label.clone()));
+            }
+        }
         candidates.push((extra.to_owned(), label.clone()));
         candidates.push((extra.join("data"), label));
     }
@@ -915,6 +925,27 @@ mod tests {
         assert_eq!(nvidia_version(umd), (572, 16));
         // 32.0.16.2147 → 621.47
         assert_eq!(nvidia_version((32u64 << 48) | (16 << 16) | 2147), (621, 47));
+    }
+
+    #[test]
+    fn chosen_save_folders_resolve_to_the_data_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let title = data.join(TITLE);
+        let saves = title.join("saves");
+        let other = data.join("other");
+        let slot = saves.join("profile/game/SARC0001");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("save"), b"story").unwrap();
+        fs::create_dir(&other).unwrap();
+        let matches = |current: &Path, picked: &Path| {
+            find_saves(current, Some(picked)).iter().filter(|s| s.data_dir == data).count()
+        };
+        for picked in [temp.path(), &data, &title, &saves] {
+            assert_eq!(matches(&other, picked), 1, "{picked:?}");
+            assert_eq!(matches(&data, picked), 0);
+        }
+        assert_eq!(matches(&other, &other), 0);
     }
 
     #[test]
