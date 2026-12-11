@@ -195,7 +195,20 @@ pub fn install_dualsense_triggers() {
     {
         playstation::install_hook();
         haptics::install();
+        // larpcity/larp #3116: look for PlayStation pads from the start,
+        // whoever reads the input (SDL included, `LARP_DS_SDL=1`), so that
+        // a pad plugged in later turns the effects, light bar, haptics and
+        // pad speaker on, and the speaker path is switched.
+        if playstation::mode() != playstation::Mode::Off {
+            playstation::watch();
+        }
     }
+}
+
+/// Whether a PlayStation pad is open now (no device listing: cheap enough
+/// for every file the title opens).
+pub fn playstation_pad_open() -> bool {
+    playstation::connected_now()
 }
 
 /// Stops rumble and releases DualSense adaptive triggers on all open

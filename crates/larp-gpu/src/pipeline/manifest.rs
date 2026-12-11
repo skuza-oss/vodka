@@ -114,6 +114,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_LIGHTBAR",
     "LARP_DS_TOUCHPAD",
     "LARP_DS_SDL",
+    // DualSense pad speaker, police radio, PS5 haptics layers and motor
+    // power (larpcity/larp #3116): audio and HID output only.
+    "LARP_DS_SPEAKER",
+    "LARP_DS_SPEAKER_GAIN_DB",
+    "LARP_DS_POLICE_RADIO",
+    "LARP_DS_FULL_POWER",
+    "LARP_HAPTICS_PS5_LAYERS",
+    "LARP_HAPTICS_LEVEL_DB",
     // Store entitlements, the DirectStorage cap and queue/thread layout.
     "LARP_OWNED",
     "LARP_DSTORAGE_CACHE_GB",
