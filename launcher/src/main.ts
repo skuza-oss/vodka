@@ -1531,6 +1531,7 @@ function renderPathSettingRow(key: keyof Paths): string {
         <input class="input" id="path-${field.key}" data-path="${field.key}" spellcheck="false"
           value="${esc(val)}" placeholder="${esc(field.help)}" title="${esc(val)}">
         ${clearBtn}
+        ${key === 'cacheDir' ? '<button type="button" class="btn sm" data-action="open-cache">Open cache</button>' : ''}
         <button type="button" class="btn sm" data-pick="${field.key}">${icons.folder}<span>Browse</span></button>
       </div>
     </div>`
@@ -3665,6 +3666,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       updateConsoleFilterCounts()
       appendConsoleLines([], true)
       setNotice()
+      break
+    case 'open-cache':
+      await invoke<void>('open_cache', { path: config.paths.cacheDir })
       break
     case 'open-logs':
       await invoke<void>('open_logs')

@@ -301,21 +301,40 @@ fn open_link(name: String) -> Reply<()> {
     })())
 }
 
+fn open_directory(path: &Path) -> Result<()> {
+    let explorer = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .context("The Windows folder could not be located")?
+        .join("explorer.exe");
+    process::command(explorer)
+        .arg(path)
+        .spawn()
+        .with_context(|| format!("Opening {}", path.display()))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
+    let logs = state.base.join("logs");
+    reply(fs::create_dir_all(&logs).context("Creating the logs folder").and_then(|_| open_directory(&logs)))
+}
+
+#[tauri::command]
+fn open_cache(path: PathBuf) -> Reply<()> {
     reply((|| {
-        let logs = state.base.join("logs");
-        fs::create_dir_all(&logs).context("Creating the logs folder")?;
-        let explorer = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .context("The Windows folder could not be located")?
-            .join("explorer.exe");
-        process::command(explorer)
-            .arg(logs)
-            .spawn()
-            .context("Opening the logs folder")?;
-        Ok(())
+        validate_path("cacheDir", &path)?;
+        ensure!(path.is_dir(), "The cache folder does not exist yet. Prepare shaders first.");
+        open_directory(&path)
     })())
+}
+
+#[test]
+fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = temp.path().join("missing");
+    assert!(open_cache(missing.clone()).is_err());
+    assert!(!missing.exists());
+    assert!(open_cache(PathBuf::from(".")).is_err());
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -378,6 +397,7 @@ fn main() {
             check_update,
             install_update,
             open_logs,
+            open_cache,
             open_link,
             pc_checks,
             pc_fix,
