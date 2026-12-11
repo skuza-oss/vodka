@@ -70,6 +70,9 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    /// The save profile the game uses (`crate::profiles`); empty for the
+    /// default one.
+    pub save_profile: String,
 }
 
 impl Default for LaunchOptions {
@@ -105,6 +108,7 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            save_profile: String::new(),
         }
     }
 }
