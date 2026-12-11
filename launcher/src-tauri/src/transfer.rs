@@ -315,10 +315,10 @@ fn plan(entries: &[(usize, Vec<String>)], kind: Kind, root: &[String]) -> Vec<(u
     for (index, parts) in entries {
         if kind == Kind::Saves && root.is_empty() {
             // Saves zipped by the player: from the user folder on.
-            if let Some(at) = parts.iter().position(|p| is_user_folder(p)) {
-                if at + 1 < parts.len() {
-                    out.push((*index, Target::Saves(parts[at..].to_vec())));
-                }
+            if let Some(at) = parts.iter().position(|p| is_user_folder(p))
+                && at + 1 < parts.len()
+            {
+                out.push((*index, Target::Saves(parts[at..].to_vec())));
             }
             continue;
         }

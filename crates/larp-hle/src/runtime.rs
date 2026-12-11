@@ -181,10 +181,11 @@ impl Title {
         }
         let default_storage = self.data.join("storage");
         let own_storage = self.in_profile("storage");
-        if default_storage.is_dir() && !own_storage.exists() {
-            if let Err(error) = copy_tree(&default_storage, &own_storage) {
-                tracing::warn!(%error, path = %own_storage.display(), "could not start the save profile's storage");
-            }
+        if default_storage.is_dir()
+            && !own_storage.exists()
+            && let Err(error) = copy_tree(&default_storage, &own_storage)
+        {
+            tracing::warn!(%error, path = %own_storage.display(), "could not start the save profile's storage");
         }
     }
 }
