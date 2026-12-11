@@ -17,4 +17,9 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("larp_d3d12ma");
+    // `D3D12MemAlloc.cpp` compares against `IID_IUnknown`. MSVC takes it from uuid.lib, one of
+    // its default libraries; MinGW keeps it in libuuid.a, which is linked only when asked for.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        println!("cargo:rustc-link-lib=uuid");
+    }
 }
