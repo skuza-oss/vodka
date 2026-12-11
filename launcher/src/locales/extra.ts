@@ -29,10 +29,16 @@ export const zhCNExtra: Record<string, string> = {
   'VODKA community': 'VODKA 社区',
   'Support VODKA': '支持 VODKA',
   'Buy me a Ko-fi': '请作者喝杯咖啡',
+  'CPU-mapped VRAM (NVAPI CVV)': 'CPU 可映射显存 (NVAPI CVV)',
+  'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': '适用于NVIDIA 16/20系显卡使用NvStrapsReBar等，配备扩展的ReBAR&BAR1场景。如果你不是NVIDIA 16/20系显卡或未配备扩展的ReBAR&BAR1，请保持关闭。',
+  'GPU Memory': '显存',
 }
 
 export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
   'zh-TW': {
+    'CPU-mapped VRAM (NVAPI CVV)': 'CPU 可對映視訊記憶體 (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': '適用於NVIDIA 16/20系顯卡使用NvStrapsReBar等，配備擴展的ReBAR&BAR1場景。如果你不是NVIDIA 16/20系顯卡或未配備擴展的ReBAR&BAR1，請保持關閉。',
+    'GPU Memory': '視訊記憶體',
     Play: '啟動遊戲',
     'PC Setup': '電腦設定',
     Settings: '設定',
@@ -85,6 +91,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Buy me a Ko-fi': '贊助 Ko-fi',
   },
   es: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM mapeada por la CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Para tarjetas NVIDIA de las series 16/20 con ReBAR/BAR1 ampliado (NvStrapsReBar y similares): mantiene en la memoria de la tarjeta los búferes que escribe la CPU, mediante NVAPI, cuando el controlador no ofrece un heap de subida D3D12. Si tu tarjeta no es una NVIDIA de las series 16/20 o no tiene ReBAR/BAR1 ampliado, déjalo desactivado. Se aplica en el siguiente inicio.',
+    'GPU Memory': 'Memoria de la GPU',
     Play: 'Jugar',
     'PC Setup': 'Configuración PC',
     Settings: 'Ajustes',
@@ -135,6 +144,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Apoyar a VODKA',
   },
   'pt-BR': {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM mapeada pela CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Para placas NVIDIA das séries 16/20 com ReBAR/BAR1 expandido (NvStrapsReBar e afins): mantém na memória da placa os buffers que a CPU escreve, via NVAPI, quando o driver não oferece heap de upload D3D12. Se sua placa não for uma NVIDIA das séries 16/20 ou não tiver ReBAR/BAR1 expandido, deixe desativado. Vale a partir da próxima inicialização.',
+    'GPU Memory': 'Memória da GPU',
     Play: 'Jogar',
     'PC Setup': 'Configurar PC',
     Settings: 'Configurações',
@@ -185,6 +197,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Apoiar o VODKA',
   },
   fr: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM mappée par le CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Pour les cartes NVIDIA des séries 16/20 avec ReBAR/BAR1 étendu (NvStrapsReBar et équivalents) : garde dans la mémoire de la carte les tampons écrits par le CPU, via NVAPI, quand le pilote n\'expose pas de tas d\'upload D3D12. Si votre carte n\'est pas une NVIDIA des séries 16/20 ou n\'a pas de ReBAR/BAR1 étendu, laissez désactivé. Prend effet au prochain démarrage.',
+    'GPU Memory': 'Mémoire GPU',
     Play: 'Jouer',
     'PC Setup': 'Configuration PC',
     Settings: 'Paramètres',
@@ -234,6 +249,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Soutenir VODKA',
   },
   de: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'CPU-gemappter VRAM (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Für NVIDIA-Karten der Serien 16/20 mit erweitertem ReBAR/BAR1 (NvStrapsReBar und Ähnliches): hält die vom CPU geschriebenen Puffer über NVAPI im Speicher der Karte, wenn der Treiber keinen D3D12-Upload-Heap anbietet. Ist deine Karte keine NVIDIA der Serien 16/20 oder hat keinen erweiterten ReBAR/BAR1, lass es aus. Wirkt ab dem nächsten Start.',
+    'GPU Memory': 'GPU-Speicher',
     Play: 'Spielen',
     'PC Setup': 'PC-Einrichtung',
     Settings: 'Einstellungen',
@@ -283,6 +301,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'VODKA unterstützen',
   },
   ru: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM с доступом CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Для карт NVIDIA серий 16/20 с расширенным ReBAR/BAR1 (NvStrapsReBar и подобные): держит буферы, которые пишет CPU, в памяти карты через NVAPI, когда драйвер не даёт heap загрузки D3D12. Если у вас не NVIDIA серии 16/20 или нет расширенного ReBAR/BAR1, оставьте выключенным. Действует со следующего запуска.',
+    'GPU Memory': 'Память GPU',
     Play: 'Играть',
     'PC Setup': 'Настройка ПК',
     Settings: 'Настройки',
@@ -332,6 +353,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Поддержать VODKA',
   },
   it: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM mappata dalla CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Per schede NVIDIA delle serie 16/20 con ReBAR/BAR1 esteso (NvStrapsReBar e simili): tiene nella memoria della scheda i buffer scritti dalla CPU, tramite NVAPI, quando il driver non offre heap di upload D3D12. Se la tua scheda non è una NVIDIA delle serie 16/20 o non ha ReBAR/BAR1 esteso, lascia disattivato. Ha effetto al prossimo avvio.',
+    'GPU Memory': 'Memoria GPU',
     Play: 'Gioca',
     'PC Setup': 'Configurazione PC',
     Settings: 'Impostazioni',
@@ -366,6 +390,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Auto',
   },
   pl: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'VRAM mapowany przez CPU (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Dla kart NVIDIA serii 16/20 z rozszerzonym ReBAR/BAR1 (NvStrapsReBar i podobne): trzyma w pamięci karty bufory zapisywane przez CPU, przez NVAPI, gdy sterownik nie udostępnia sterty upload D3D12. Jeśli Twoja karta nie jest NVIDIA serii 16/20 lub nie ma rozszerzonego ReBAR/BAR1, zostaw wyłączone. Działa od następnego uruchomienia.',
+    'GPU Memory': 'Pamięć GPU',
     Play: 'Graj',
     'PC Setup': 'Konfiguracja PC',
     Settings: 'Ustawienia',
@@ -400,6 +427,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Auto',
   },
   tr: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'CPU\'nun eşlediği VRAM (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': 'Genişletilmiş ReBAR/BAR1 (NvStrapsReBar ve benzeri) olan NVIDIA 16/20 serisi kartlar için: sürücü D3D12 yükleme heap\'i sunmadığında CPU\'nun yazdığı tamponları NVAPI üzerinden kartın belleğinde tutar. Kartınız NVIDIA 16/20 serisi değilse veya genişletilmiş ReBAR/BAR1 yoksa kapalı bırakın. Bir sonraki başlatmada etkili olur.',
+    'GPU Memory': 'GPU Belleği',
     Play: 'Oyna',
     'PC Setup': 'PC Kurulumu',
     Settings: 'Ayarlar',
@@ -434,6 +464,9 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Otomatik',
   },
   ko: {
+    'CPU-mapped VRAM (NVAPI CVV)': 'CPU가 매핑한 VRAM (NVAPI CVV)',
+    'For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card\'s memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.': '확장된 ReBAR/BAR1(NvStrapsReBar 등)이 있는 NVIDIA 16/20 시리즈 카드용: 드라이버가 D3D12 업로드 힙을 제공하지 않을 때 CPU가 쓰는 버퍼를 NVAPI를 통해 카드 메모리에 유지합니다. NVIDIA 16/20 시리즈가 아니거나 확장된 ReBAR/BAR1이 없다면 꺼 두세요. 다음 시작부터 적용됩니다.',
+    'GPU Memory': 'GPU 메모리',
     Play: '플레이',
     'PC Setup': 'PC 설정',
     Settings: '설정',

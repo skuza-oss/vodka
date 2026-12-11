@@ -480,6 +480,10 @@ export const advancedEngineFields: string[] = [
 
 export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
 
+/** settings.ini options shown in Advanced even though the F10 menu lists them
+ * on another page (their own section, "GPU Memory"). */
+export const advancedGpuMemoryFields: string[] = ['nvapi_cvv']
+
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
   display_mode: 'Borderless fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed uses a standard movable frame. Alt+Enter toggles anytime.',

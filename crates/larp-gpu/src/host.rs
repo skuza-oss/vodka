@@ -2648,6 +2648,11 @@ pub(crate) fn heap_kind(resource: &ID3D12Resource) -> String {
         2 => "upload (PC memory)".into(),
         3 => "readback (PC memory)".into(),
         5 => "gpu-upload (card memory)".into(),
+        // A buffer placed in an NVAPI CVV heap: `L0` names the pool, not
+        // where the memory lies, which is the card's (`crate::nvapi`).
+        4 if heap.CPUPageProperty.0 == 2 && heap.MemoryPoolPreference.0 == 1 => {
+            "custom L0 (card memory, write-combine by NVAPI CVV)".into()
+        }
         4 => format!(
             "custom {} cpu-page {}",
             match heap.MemoryPoolPreference.0 {
@@ -2798,17 +2803,26 @@ const SPARE_MOST: u64 = 128 << 20;
 /// Scratch chunks made in the card's memory, and their bytes.
 pub(crate) static SCRATCH_ON_CARD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// How the host maps card memory for the CPU to write: `GPU_UPLOAD` heaps
+/// where the host advertises them, else NVAPI CVV (`crate::nvapi`).
+#[derive(Clone, Copy)]
+enum MappedKind {
+    GpuUpload,
+    Cvv,
+}
+
 /// A buffer of `size` bytes for scratch memory: in the card's memory
-/// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory.
+/// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory. The flag says
+/// the CPU writes it in the card's memory.
 #[track_caller]
-fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
-    if let Some(made) = host.card_mapped_buffer(Pool::Bind, size) {
+fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bool)> {
+    if let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size) {
         crate::made::at("card-mapped buffer", size);
         SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
         SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
-        return Some(made);
+        return Some((buffer, data, true));
     }
-    host.upload_buffer(Pool::Bind, size)
+    host.upload_buffer(Pool::Bind, size).map(|(buffer, data)| (buffer, data, false))
 }
 
 /// Things of some sizes that nothing holds now, kept for whoever next asks
@@ -2854,15 +2868,10 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data) = scratch_buffer(host, size)?;
+    let (buffer, data, card) = scratch_buffer(host, size)?;
     name(&buffer, || "list scratch".into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    // SAFETY: as above; a plain query.
-    let card = unsafe {
-        let mut heap = D3D12_HEAP_PROPERTIES::default();
-        buffer.GetHeapProperties(Some(&mut heap), None).is_ok() && heap.Type.0 == 5 // GPU_UPLOAD
-    };
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
     Some(Chunk {
@@ -12292,7 +12301,7 @@ impl HostList {
         let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let len = len.max(1).next_multiple_of(align);
         if len > SCRATCH_CHUNK {
-            let (buffer, data) = scratch_buffer(host, len.next_multiple_of(256))?;
+            let (buffer, data, _) = scratch_buffer(host, len.next_multiple_of(256))?;
             name(&buffer, || format!("list scratch {len:#x}"));
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -14921,6 +14930,15 @@ impl Host {
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
+    /// Whether the host's adapter is a discrete NVIDIA card: NVAPI's heaps
+    /// are its driver's alone.
+    pub(crate) fn is_discrete_nvidia(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
+    }
+
     /// Both of the system's memory groups for this process, in bytes: for
     /// the card's own memory and then for the PC's memory shared with the
     /// card, the budget, the use, what could still be reserved and what
@@ -15053,15 +15071,26 @@ impl Host {
 
     /// A buffer in the card's memory that the CPU maps (write-combined, over
     /// the bus: the CPU should write it and not read it) and shaders read,
-    /// if the host has such heaps (`GPUUploadHeapSupported`; a large BAR).
+    /// if the host has such heaps (`GPUUploadHeapSupported`, or NVIDIA's CVV
+    /// with `nvapi_cvv` on: [`MappedKind`]).
     /// Starts in the common state. Counted in `pool` (`crate::hostmem`).
     pub(crate) fn card_mapped_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         self.card_mapped_buffer_as(pool, size, false)
     }
 
     pub(crate) fn card_mapped_supported(&self) -> bool {
-        static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        *SUPPORTED.get_or_init(|| {
+        self.card_mapped_kind().is_some()
+    }
+
+    /// Which way the host maps card memory for the CPU, asked once: a
+    /// `GPU_UPLOAD` heap where the host advertises those, else NVAPI CVV
+    /// (`crate::nvapi`, opt-in with `nvapi_cvv = on` / `VODKA_CVV=1`) on a
+    /// discrete NVIDIA card whose BAR1 is wider than 256 MiB (RTX 20 Turing
+    /// with an expanded BAR1, or Windows 10 / pre-24H2 RTX 30/40/50 with
+    /// Resizable BAR).
+    fn card_mapped_kind(&self) -> Option<MappedKind> {
+        static KIND: OnceLock<Option<MappedKind>> = OnceLock::new();
+        *KIND.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -15071,7 +15100,39 @@ impl Host {
                     size_of_val(&options) as u32,
                 )
             };
-            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+            if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
+                tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
+                crate::nvapi::note_status("D3D12 GPU_UPLOAD is already there (CVV is not needed)");
+                return Some(MappedKind::GpuUpload);
+            }
+            if !self.is_discrete_nvidia() {
+                tracing::info!(supported = false, "card memory the CPU maps");
+                crate::nvapi::note_status("off, or the card is not NVIDIA's");
+                return None;
+            }
+            match crate::nvapi::cpu_visible_vidmem(&self.device) {
+                Some(total) if crate::nvapi::has_expanded_bar(total) => {
+                    let mib = total >> 20;
+                    tracing::info!(supported = true, way = "NVAPI CVV", cvv_mib = mib, "card memory the CPU maps");
+                    crate::nvapi::note_status(format!("active: NVAPI CVV ({mib} MiB of BAR1)"));
+                    Some(MappedKind::Cvv)
+                }
+                Some(total) => {
+                    let mib = total >> 20;
+                    tracing::info!(
+                        supported = false,
+                        cvv_mib = mib,
+                        "card memory the CPU maps (NVAPI CVV is no wider than 256 MiB)"
+                    );
+                    crate::nvapi::note_status(format!("inactive: BAR1 is {mib} MiB only (needs more than 256)"));
+                    None
+                }
+                None => {
+                    tracing::info!(supported = false, "card memory the CPU maps");
+                    crate::nvapi::note_status("off or not there");
+                    None
+                }
+            }
         })
     }
 
@@ -15083,10 +15144,11 @@ impl Host {
         size: u64,
         uav: bool,
     ) -> Option<(ID3D12Resource, *mut u8)> {
-        if !self.card_mapped_supported() {
-            return None;
-        }
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
+        let kind = self.card_mapped_kind()?;
+        // What the buffer is counted as, and what the resource's own heap
+        // says where it is placed in a CVV heap (whose properties name the
+        // PC's pool: its memory is the card's all the same).
+        let reported_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: size.max(1),
@@ -15098,21 +15160,46 @@ impl Host {
             Flags: if uav { D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS } else { D3D12_RESOURCE_FLAG_NONE },
             ..Default::default()
         };
+        // Declared before `buffer` so that on any error path `buffer` drops
+        // (and lets the heap go) first.
+        let mut placed_heap: Option<ID3D12Heap> = None;
         let mut buffer: Option<ID3D12Resource> = None;
         let mut data = std::ptr::null_mut();
         // SAFETY: plain creation and mapping of a CPU-visible buffer.
         let made = unsafe {
-            self.device
-                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
-                .and_then(|()| {
-                    let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    b.Map(0, None, Some(&mut data))
-                })
+            let created = match kind {
+                MappedKind::GpuUpload => self.device.CreateCommittedResource(
+                    &reported_heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut buffer,
+                ),
+                MappedKind::Cvv => match crate::nvapi::create_cpu_visible_heap(&self.device, size) {
+                    Ok(heap) => {
+                        let made =
+                            self.device.CreatePlacedResource(&heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer);
+                        placed_heap = Some(heap);
+                        made
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            created.and_then(|()| {
+                let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
+                if let Some(heap) = &placed_heap
+                    && !crate::poolheap::hold(b, heap)
+                {
+                    return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+                }
+                b.Map(0, None, Some(&mut data))
+            })
         };
         match made {
             Ok(()) => Some((
                 buffer.inspect(|b| {
-                    crate::hostmem::committed(pool, &heap, b);
+                    crate::hostmem::committed(pool, &reported_heap, b);
                     note_buffer("mapped in the card's memory", b, size);
                 })?,
                 data.cast(),

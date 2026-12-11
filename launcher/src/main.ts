@@ -7,6 +7,7 @@ import {
   advancedEngineFields,
   advancedGroup,
   advancedGroups,
+  advancedGpuMemoryFields,
   advancedOverrideFields,
   autoCenterOptions,
   friendlyDescriptions,
@@ -2257,6 +2258,14 @@ function drawSettingsTabContent(): void {
       .join('')
 
   const engineHtml = filterKeys(advancedEngineFields, 'engine performance tuning')
+  const gpuMemoryHtml = advancedGpuMemoryFields
+    .map(key => definitions.get(key))
+    .filter((def): def is Definition => !!def)
+    .filter(def =>
+      matches('gpu memory rebar bar1 nvapi cvv', def.key, def.label, def.description, ...def.choices),
+    )
+    .map(renderTitleSettingRow)
+    .join('')
   const overridesHtml =
     filterKeys(advancedOverrideFields, 'overrides entitlements mfg unlocker') +
     (matches('shader replacements folder override', 'shaderReplace') ? renderPathSettingRow('shaderReplace') : '')
@@ -2283,6 +2292,13 @@ function drawSettingsTabContent(): void {
       <div class="adv-section">
         <h3 class="adv-section-title">Engine &amp; Performance Tuning</h3>
         <div class="flat-rows">${engineHtml}</div>
+      </div>`
+  }
+  if (gpuMemoryHtml) {
+    sections += `
+      <div class="adv-section">
+        <h3 class="adv-section-title">${esc(t('GPU Memory'))}</h3>
+        <div class="flat-rows">${gpuMemoryHtml}</div>
       </div>`
   }
   if (overridesHtml) {
