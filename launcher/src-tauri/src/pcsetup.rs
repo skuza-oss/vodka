@@ -42,11 +42,14 @@ pub struct Check {
     pub admin: bool,
     /// The fix takes effect after a restart of Windows.
     pub reboot: bool,
+    /// The id to pass to [`apply`] when it is not the check's own id (a
+    /// check whose button does different things in different states).
+    pub action: Option<&'static str>,
 }
 
 impl Check {
     fn new(id: &'static str, title: &'static str, status: Status, detail: impl Into<String>) -> Self {
-        Self { id, title, status, detail: detail.into(), fix: None, admin: false, reboot: false }
+        Self { id, title, status, detail: detail.into(), fix: None, admin: false, reboot: false, action: None }
     }
     fn fix(mut self, label: &'static str, admin: bool, reboot: bool) -> Self {
         if self.status != Status::Ok {
@@ -111,11 +114,33 @@ fn processes() -> Vec<String> {
         .collect()
 }
 
+/// Standard base64 of `bytes`.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// A PowerShell expression for the string `text`, carried as base64 data so
+/// no character of it (quotes, typographic quotes, `$`) is read as script.
+fn ps_string(text: &str) -> String {
+    format!("[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{}'))", base64(text.as_bytes()))
+}
+
 /// Runs `script` in an elevated PowerShell (one UAC prompt) and waits for it.
+/// The script travels as `-EncodedCommand` (base64 of UTF-16LE), so nothing
+/// in it can close the quoted argument list around it.
 fn elevated_powershell(script: &str) -> Result<()> {
-    let inner = script.replace('\'', "''");
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let encoded = base64(&utf16);
     let outer = format!(
-        "$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-Command','{inner}'; exit $p.ExitCode"
+        "$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'; exit $p.ExitCode"
     );
     let status = command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &outer])
@@ -666,6 +691,260 @@ fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
     Check::new("memory", title, status, notes.join(" "))
 }
 
+/// What Windows Defender says about the shader cache folder.
+#[derive(Debug, PartialEq, Eq)]
+enum Defender {
+    /// Real-time protection is off, or another antivirus is in charge.
+    Inactive,
+    /// The cache folder is in Defender's exclusions.
+    Excluded,
+    /// Defender scans it.
+    Scanned,
+    /// Defender is on, but only administrators may list exclusions.
+    Unknown,
+}
+
+/// Reads Defender's state with one unelevated PowerShell: `rtp=`/`mode=`
+/// lines from `Get-MpComputerStatus`, then one `excl=` line per excluded path
+/// (`excl=N/A: Must be an administrator…` when not elevated, `excl=N/A` when
+/// the preferences cannot be read at all).
+fn defender_state(cache_dir: &Path) -> Defender {
+    // UTF-8 output: `run` decodes it as UTF-8, and the console code page would
+    // garble paths with non-ASCII user names. No double quotes: they would
+    // need escaping on the command line.
+    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                  try { $s = Get-MpComputerStatus -ErrorAction Stop; 'rtp=' + $s.RealTimeProtectionEnabled; 'mode=' + $s.AMRunningMode } catch { 'rtp=none' }; \
+                  try { (Get-MpPreference -ErrorAction Stop).ExclusionPath | ForEach-Object { 'excl=' + $_ } } catch { 'excl=N/A' }";
+    let text = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script]).unwrap_or_default();
+    parse_defender(&text, cache_dir)
+}
+
+/// `p` as one canonical Windows spelling, case kept: backslashes, no device
+/// prefix (`\\?\`, `\\.\`), no empty or `.` components, no trailing dots or
+/// spaces on a component (Windows ignores them) and no trailing slash, except
+/// a drive root's (`D:\`). `None` when it is no full path (relative, `..`).
+fn clean_dir(p: &str) -> Option<String> {
+    let p = p.trim().replace('/', "\\");
+    let upper = p.to_ascii_uppercase();
+    let (unc, rest) = if upper.starts_with(r"\\?\UNC\") {
+        (true, &p[8..])
+    } else if upper.starts_with(r"\\?\") || upper.starts_with(r"\\.\") {
+        (false, &p[4..])
+    } else if let Some(rest) = p.strip_prefix(r"\\") {
+        (true, rest)
+    } else {
+        (false, p.as_str())
+    };
+    let mut parts = Vec::new();
+    for part in rest.split('\\').filter(|s| !s.is_empty()) {
+        match part {
+            "." => continue,
+            ".." => return None,
+            _ => {}
+        }
+        let part = part.trim_end_matches(['.', ' ']);
+        if part.is_empty() {
+            return None;
+        }
+        parts.push(part);
+    }
+    if unc {
+        return (!parts.is_empty()).then(|| format!(r"\\{}", parts.join("\\")));
+    }
+    let drive = parts.first()?;
+    if !(drive.len() == 2 && drive.as_bytes()[0].is_ascii_alphabetic() && drive.as_bytes()[1] == b':') {
+        return None;
+    }
+    Some(if parts.len() == 1 { format!(r"{drive}\") } else { parts.join("\\") })
+}
+
+/// The key two Windows paths compare by: cleaned (or just trimmed when
+/// unclean), without case and without a trailing slash.
+fn dir_key(p: &str) -> String {
+    clean_dir(p).unwrap_or_else(|| p.trim().replace('/', "\\")).trim_end_matches('\\').to_lowercase()
+}
+
+/// Windows paths compare without case and with any spelling of the slashes.
+fn same_dir(a: &str, b: &str) -> bool {
+    dir_key(a) == dir_key(b)
+}
+
+/// Folders a Defender exclusion must never cover, from the environment:
+/// profile, AppData, Windows, Program Files and where downloads land, each
+/// also resolved (junctions, short names) when it exists.
+fn protected_dirs() -> Vec<String> {
+    let mut dirs: Vec<String> = ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "PUBLIC", "TEMP", "OneDrive"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .collect();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        dirs.extend(["Desktop", "Documents", "Downloads"].map(|d| format!("{home}\\{d}")));
+    }
+    dirs.extend(known_folders());
+    let resolved: Vec<String> = dirs.iter().filter_map(|d| fs::canonicalize(d).ok()).map(|c| c.to_string_lossy().into_owned()).collect();
+    dirs.extend(resolved);
+    dirs
+}
+
+/// Folders nothing below may be excluded either: Windows and Program Files
+/// hold programs (unlike AppData and ProgramData, where per-app caches live).
+fn system_dirs() -> Vec<String> {
+    let mut dirs: Vec<String> = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .collect();
+    let resolved: Vec<String> = dirs.iter().filter_map(|d| fs::canonicalize(d).ok()).map(|c| c.to_string_lossy().into_owned()).collect();
+    dirs.extend(resolved);
+    dirs
+}
+
+/// Where Windows keeps the user's Desktop, Documents, Pictures, Music,
+/// Videos and Downloads now: each can be moved (e.g. to `D:\Downloads`)
+/// without a link at its old place. Asked of Windows itself (the shell's
+/// known folders), one per line.
+fn known_folders() -> Vec<String> {
+    // No double quotes: they would need escaping on the command line.
+    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                  foreach ($f in 'Desktop','MyDocuments','MyPictures','MyMusic','MyVideos') { [Environment]::GetFolderPath($f) }; \
+                  try { (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path } catch {}";
+    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script])
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Characters Defender reads as wildcards (`*`, `?`) or variables (`%`) in
+/// an exclusion path, and others no folder name has.
+const NOT_IN_EXCLUSION: &[char] = &['*', '?', '%', '<', '>', '|', '"'];
+
+/// Why the cleaned path `dir` is no folder to exclude from Defender: a
+/// drive or share root, a folder holding (or being) one of `protected`, or
+/// one inside `system`.
+fn too_broad_for_exclusion(dir: &str, protected: &[String], system: &[String]) -> Option<&'static str> {
+    let d = dir_key(dir);
+    let unc = d.starts_with(r"\\");
+    let is_drive = d.len() == 2 && d.ends_with(':');
+    if is_drive || (unc && d[2..].split('\\').count() <= 2) {
+        return Some("it is a whole drive");
+    }
+    let covers = |p: &String| {
+        let p = dir_key(p);
+        !p.is_empty() && (p == d || p.starts_with(&format!("{d}\\")))
+    };
+    if protected.iter().any(covers) {
+        return Some("it is (or contains) a Windows, profile or download folder");
+    }
+    let inside = |p: &String| {
+        let p = dir_key(p);
+        !p.is_empty() && (p == d || d.starts_with(&format!("{p}\\")))
+    };
+    system.iter().any(inside).then_some("it is inside the Windows or Program Files folder")
+}
+
+/// The folder to exclude for the cache folder `dir`, as Windows resolves it
+/// (junctions, short names) when it exists, or the reason not to: the cache
+/// folder is user-editable, and an exclusion covers everything below it.
+/// Both the spelling given and the resolved folder must pass.
+fn exclusion_target(dir: &Path, protected: &[String], system: &[String]) -> Result<String, &'static str> {
+    const WILD: &str = "it contains wildcard or variable characters (* ? %)";
+    // Checked after cleaning: the `\\?\` device prefix has a `?` of its own.
+    let raw = dir.to_string_lossy();
+    let given = match clean_dir(&raw) {
+        Some(given) if given.contains(NOT_IN_EXCLUSION) => return Err(WILD),
+        Some(given) => given,
+        None if raw.contains(NOT_IN_EXCLUSION) => return Err(WILD),
+        None => return Err("it is not a full folder path"),
+    };
+    let resolved = fs::canonicalize(dir).ok().and_then(|c| clean_dir(&c.to_string_lossy())).unwrap_or_else(|| given.clone());
+    if resolved.contains(NOT_IN_EXCLUSION) {
+        return Err(WILD);
+    }
+    for path in [&given, &resolved] {
+        if let Some(reason) = too_broad_for_exclusion(path, protected, system) {
+            return Err(reason);
+        }
+    }
+    Ok(resolved)
+}
+
+fn parse_defender(text: &str, cache_dir: &Path) -> Defender {
+    let field = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key).map(str::trim));
+    let active = field("rtp=").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+        && field("mode=").is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case("normal"));
+    if !active {
+        return Defender::Inactive;
+    }
+    let dir = cache_dir.to_string_lossy();
+    let excluded: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("excl=")).collect();
+    if excluded.iter().any(|e| e.starts_with("N/A")) {
+        Defender::Unknown
+    } else if excluded.iter().any(|e| same_dir(e, &dir)) {
+        Defender::Excluded
+    } else {
+        Defender::Scanned
+    }
+}
+
+/// Optional: excluding the compiled pipeline cache from real-time scanning,
+/// which saves a few percent of CPU while the first start writes ~75,000
+/// files. Never part of "apply all": the user decides.
+fn check_defender(cache_dir: &Path) -> Option<Check> {
+    if cache_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let title = "Defender exclusion (optional)";
+    let shown = match exclusion_target(cache_dir, &protected_dirs(), &system_dirs()) {
+        Ok(target) => target,
+        Err(reason) => {
+            return Some(Check::new(
+                "defender",
+                title,
+                Status::Info,
+                format!(
+                    "Not offered for the shader cache folder {}: {reason}. Set the cache to a folder of its own to use it.",
+                    cache_dir.display()
+                ),
+            ));
+        }
+    };
+    let why = format!(
+        "The first start writes about 75,000 small shader files (2.5 GB); Defender scans each one, costing a few percent of CPU while it compiles. Only this folder would be excluded: {shown} (compiled shader data, no programs)."
+    );
+    match defender_state(Path::new(&shown)) {
+        Defender::Inactive => None,
+        Defender::Excluded => {
+            let mut check = Check::new(
+                "defender",
+                title,
+                Status::Ok,
+                format!("Windows Defender skips the shader cache folder ({shown})."),
+            );
+            check.fix = Some("Remove Defender exclusion");
+            check.admin = true;
+            check.action = Some("defender-remove");
+            Some(check)
+        }
+        Defender::Scanned => Some(Check {
+            action: Some("defender-add"),
+            ..Check::new("defender", title, Status::Info, format!("Windows Defender scans the shader cache folder. {why}"))
+                .fix("Add Defender exclusion", true, false)
+        }),
+        Defender::Unknown => Some(Check {
+            action: Some("defender-add"),
+            ..Check::new(
+                "defender",
+                title,
+                Status::Info,
+                format!("{why} (Windows shows exclusions only to administrators, so it may already be added.)"),
+            )
+            .fix("Add Defender exclusion", true, false)
+        }),
+    }
+}
+
 /// Every check, for the launcher's config and the settings it read.
 pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
@@ -683,6 +962,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks.push(check_controllers(&procs));
     checks.extend(check_overlays(&procs));
     checks.push(check_memory(&facts, &config.paths.cache_dir));
+    checks.extend(check_defender(&config.paths.cache_dir));
     checks
 }
 
@@ -735,6 +1015,28 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
                 Ok(format!(
                     "Removed {removed} foreign file(s) from shader-replace. Run Prepare Shaders once if needed."
                 ))
+            }
+        }
+        // The button names the operation: the state may have changed since it
+        // was shown, and both operations are harmless to repeat.
+        "defender-add" | "defender-remove" => {
+            let dir = &config.paths.cache_dir;
+            if dir.as_os_str().is_empty() {
+                bail!("No shader cache folder is set.");
+            }
+            // The checked, resolved folder is the one changed.
+            let target = match exclusion_target(dir, &protected_dirs(), &system_dirs()) {
+                Ok(target) => target,
+                Err(reason) => bail!("Not changing a Defender exclusion for {}: {reason}.", dir.display()),
+            };
+            // The folder travels as data, never as script source.
+            let path = ps_string(&target);
+            if id == "defender-remove" {
+                elevated_powershell(&format!("Remove-MpPreference -ExclusionPath ({path})"))?;
+                Ok("Defender exclusion removed: Windows Defender scans the shader cache again.".into())
+            } else {
+                elevated_powershell(&format!("Add-MpPreference -ExclusionPath ({path})"))?;
+                Ok("Defender exclusion added for the shader cache folder.".into())
             }
         }
         other => bail!("Nothing to apply for {other}"),
@@ -906,6 +1208,100 @@ mod tests {
         assert_eq!(dword("0x2"), Some(2));
         let text = "    F:\\Games\\vodka.exe    REG_SZ    GpuPreference=2;\r\n";
         assert_eq!(parse_reg_value(text, "F:\\Games\\vodka.exe").as_deref(), Some("GpuPreference=2;"));
+    }
+
+    #[test]
+    fn defender_output_is_read() {
+        let dir = Path::new(r"C:\Users\a\AppData\Roaming\app.skuza.vodka\cache");
+        assert_eq!(parse_defender("rtp=none\r\n", dir), Defender::Inactive);
+        assert_eq!(parse_defender("rtp=True\r\nmode=Passive Mode\r\n", dir), Defender::Inactive);
+        assert_eq!(parse_defender("rtp=False\r\nmode=Normal\r\n", dir), Defender::Inactive);
+        assert_eq!(parse_defender("rtp=True\r\nmode=Normal\r\n", dir), Defender::Scanned);
+        assert_eq!(
+            parse_defender("rtp=True\r\nmode=Normal\r\nexcl=N/A: Must be an administrator to view exclusions\r\n", dir),
+            Defender::Unknown
+        );
+        assert_eq!(
+            parse_defender("rtp=True\r\nmode=\r\nexcl=D:\\x\r\nexcl=c:\\users\\A\\AppData\\Roaming\\app.skuza.vodka\\cache\\\r\n", dir),
+            Defender::Excluded
+        );
+        // Get-MpPreference failed: unknown, not "scanned".
+        assert_eq!(parse_defender("rtp=True\r\nmode=Normal\r\nexcl=N/A\r\n", dir), Defender::Unknown);
+        // Either slash, and non-ASCII user names in any case.
+        assert_eq!(parse_defender("rtp=True\r\nmode=Normal\r\nexcl=C:/Users/a/AppData/Roaming/app.skuza.vodka/cache/\r\n", dir), Defender::Excluded);
+        let jorg = Path::new(r"C:\Users\Jörg\cache");
+        assert_eq!(parse_defender("rtp=True\r\nmode=Normal\r\nexcl=c:\\users\\JÖRG\\cache\r\n", jorg), Defender::Excluded);
+        assert_eq!(parse_defender("rtp=True\r\nmode=Normal\r\nexcl=C:\\Users\\Jorg\\cache\r\n", jorg), Defender::Scanned);
+    }
+
+    #[test]
+    fn paths_are_cleaned_to_one_spelling() {
+        assert_eq!(clean_dir(r"C:\Users\\a\.\cache\").as_deref(), Some(r"C:\Users\a\cache"));
+        assert_eq!(clean_dir(r"C:/Users/a. /cache").as_deref(), Some(r"C:\Users\a\cache"));
+        assert_eq!(clean_dir(r"\\?\D:\x").as_deref(), Some(r"D:\x"));
+        assert_eq!(clean_dir(r"\\?\UNC\nas\share\x").as_deref(), Some(r"\\nas\share\x"));
+        assert_eq!(clean_dir("d:").as_deref(), Some(r"d:\"));
+        assert_eq!(clean_dir(r"D:\\").as_deref(), Some(r"D:\"));
+        assert_eq!(clean_dir("cache"), None);
+        assert_eq!(clean_dir(r"D:\Games\..\x"), None);
+        assert_eq!(clean_dir(r"D:\..."), None);
+        assert_eq!(clean_dir(""), None);
+    }
+
+    #[test]
+    fn broad_folders_are_never_excluded() {
+        let protected = [r"C:\Users\a".to_owned(), r"C:\Users\a\AppData\Roaming".to_owned(), r"C:\Users\a\Downloads".to_owned(), r"C:\Windows".to_owned()];
+        let system = [r"C:\Windows".to_owned(), r"C:\Program Files".to_owned()];
+        let target = |d: &str| exclusion_target(Path::new(d), &protected, &system);
+        assert_eq!(target(r"C:\Users\a\AppData\Roaming\app.skuza.vodka\cache").as_deref(), Ok(r"C:\Users\a\AppData\Roaming\app.skuza.vodka\cache"));
+        assert_eq!(target(r"D:\Games\\vodka-cache\").as_deref(), Ok(r"D:\Games\vodka-cache"));
+        // Shares: string checks only, resolving would touch the network.
+        let unc = |d: &str| too_broad_for_exclusion(&clean_dir(d).unwrap(), &protected, &system);
+        assert_eq!(unc(r"\\nas\share\cache"), None);
+        assert_eq!(unc(r"\\nas\share"), Some("it is a whole drive"));
+        assert_eq!(unc(r"\\?\UNC\nas\share\"), Some("it is a whole drive"));
+        for whole in [r"D:\", "d:", "D:/", r"D:\\", r"\\?\D:\"] {
+            assert_eq!(target(whole), Err("it is a whole drive"), "{whole}");
+        }
+        for p in [r"C:\Users", r"c:\users\A\", r"C:\Users\\a", r"C:\Users\a.", r"C:\Users\.\a", r"C:\Users\a\AppData\Roaming", r"C:\Users\a\Downloads", r"C:\Windows", r"\\?\C:\Windows"] {
+            assert!(target(p).is_err(), "{p}");
+        }
+        for inside in [r"C:\Windows\System32", r"C:\Program Files\Windows Defender", r"c:\program files\vodka\cache"] {
+            assert_eq!(target(inside), Err("it is inside the Windows or Program Files folder"), "{inside}");
+        }
+        // Per-app caches under AppData and ProgramData stay allowed.
+        assert!(target(r"C:\ProgramData\vodka\cache").is_ok());
+        assert!(target(r"C:\Program Files Cache\vodka").is_ok(), "only a prefix of the name");
+        for wild in [r"C:\*", r"C:\Win*", r"C:\Window?", r"%windir%", r"C:\Users\%USERNAME%"] {
+            assert_eq!(target(wild), Err("it contains wildcard or variable characters (* ? %)"), "{wild}");
+        }
+        for not_full in ["cache", r"D:\Games\..\", ""] {
+            assert_eq!(target(not_full), Err("it is not a full folder path"), "{not_full}");
+        }
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64("O\u{2019}Connor".as_bytes()), "T+KAmUNvbm5vcg==");
+        // Only base64 characters reach the script, whatever the path holds.
+        let expr = ps_string("C:\\Users\\O\u{2019}Connor\\it's'; Write-Output pwned");
+        assert!(!expr.contains('\u{2019}') && !expr.contains("pwned"), "{expr}");
+    }
+
+    #[test]
+    fn defender_buttons_name_their_operation() {
+        let mut cfg = Config::default();
+        cfg.paths.cache_dir = PathBuf::new();
+        assert!(apply("defender-add", &cfg, Path::new(".")).is_err());
+        assert!(apply("defender", &cfg, Path::new(".")).is_err());
+        cfg.paths.cache_dir = PathBuf::from(r"D:\");
+        let err = apply("defender-add", &cfg, Path::new(".")).unwrap_err().to_string();
+        assert!(err.contains("whole drive"), "{err}");
     }
 
     #[test]
