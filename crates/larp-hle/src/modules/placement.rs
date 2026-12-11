@@ -205,12 +205,48 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where cache
-/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
-/// span multiple CCDs; otherwise all of that class. `None` where the host
-/// does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
+/// Secondary symmetric L3 domain for the layer's own frame threads (`dlssfg`,
+/// GPU relay/submit, mip detile, shadow, texevents) on multi-CCD CPUs such as
+/// Ryzen 9 8945HX / 7950X / 9950X: keeps all title threads inside CCD0's L3
+/// while moving layer frame work off CCD0 onto CCD1 so neither side starves
+/// the other on SMT or concentrates all thermal load onto one die.
+///
+/// Asymmetric L3 CPUs (X3D) have only one domain at `largest` and return `None`.
+fn split_layer_cache_mask(caches: &[(u64, u64)], fast: u64, title_mask: u64) -> Option<u64> {
+    let largest = caches
+        .iter()
+        .filter(|(_, mask)| *mask & fast != 0)
+        .map(|(size, _)| *size)
+        .max()?;
+    let mut masks: Vec<u64> = caches
+        .iter()
+        .filter(|(size, mask)| *size == largest && *mask & fast != 0)
+        .map(|(_, mask)| *mask & fast)
+        .collect();
+    masks.sort_unstable();
+    masks.dedup();
+    masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
+    if masks.len() < 2 {
+        return None;
+    }
+    masks
+        .into_iter()
+        .find(|&mask| mask != title_mask && (mask & title_mask) == 0 && mask.count_ones() >= 8)
+}
+
+/// Whether symmetric multi-CCD splitting (`title` on CCD0, `layer` frame
+/// threads on CCD1) is enabled: on by default; `LARP_CCD_SPLIT=0` disables it.
+fn ccd_split_enabled() -> bool {
+    !std::env::var("LARP_CCD_SPLIT")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+}
+
+/// The host's better cores, as `(title_mask, optional_second_ccd_layer_mask)`:
+/// of its cores of the fastest class, those under the largest third-level cache
+/// where cache sizes differ, or CCD0 + CCD1 when equal-sized L3 caches span
+/// multiple CCDs; otherwise all of that class. `None` where the host does not
+/// describe its cores or has several processor groups.
+fn better_pair() -> Option<(u64, Option<u64>)> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
@@ -226,7 +262,13 @@ fn better() -> Option<u64> {
         .filter(|cache| cache.1 & fast != 0)
         .collect();
     let under = largest_cache_mask(&caches, fast);
-    Some(if under & fast != 0 { under & fast } else { fast })
+    let title = if under & fast != 0 { under & fast } else { fast };
+    let layer = if ccd_split_enabled() {
+        split_layer_cache_mask(&caches, fast, title)
+    } else {
+        None
+    };
+    Some((title, layer))
 }
 
 /// What `LARP_CORES` asks for (the module's text).
@@ -268,16 +310,26 @@ pub fn start() {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BoundMasks {
+    title: usize,
+    layer: usize,
+}
+
 /// The processors the title's threads and the layer's frame threads are
 /// bound to (the module's text): in [`Mode::Fast`] the host's better cores
 /// within the process's processors, where they are fewer than those;
 /// otherwise none, and nothing is bound.
-fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
+fn bound_masks() -> Option<BoundMasks> {
+    static BOUND: OnceLock<Option<BoundMasks>> = OnceLock::new();
     *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
 }
 
-fn chosen() -> Option<usize> {
+fn bound_to() -> Option<usize> {
+    bound_masks().map(|m| m.title)
+}
+
+fn chosen() -> Option<BoundMasks> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
@@ -285,27 +337,44 @@ fn chosen() -> Option<usize> {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return None;
     }
-    let Some(better) = better() else {
+    let Some((better_title, better_layer)) = better_pair() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;
     };
     // (Inside what the process was started with.)
-    let wanted = better & allowed as u64;
-    if wanted == 0 || wanted == allowed as u64 {
+    let wanted_title = better_title & allowed as u64;
+    if wanted_title == 0 || wanted_title == allowed as u64 {
         tracing::info!(
             processors = listed(allowed as u64),
             "thread placement: the host's cores are all alike to the process; nothing is bound"
         );
         return None;
     }
-    tracing::info!(
-        bound = listed(wanted),
-        free = listed(allowed as u64),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
-    );
-    Some(wanted as usize)
+    let wanted_layer = better_layer
+        .map(|m| m & allowed as u64)
+        .filter(|&m| m != 0 && m != wanted_title)
+        .unwrap_or(wanted_title);
+    if wanted_layer != wanted_title {
+        tracing::info!(
+            title = listed(wanted_title),
+            layer = listed(wanted_layer),
+            free = listed(allowed as u64),
+            "thread placement: symmetric multi-CCD split active (LARP_CCD_SPLIT=0 disables): title threads on CCD0, \
+             layer frame threads (GPU/DLSS-FG/mips/shadow/queue) on CCD1"
+        );
+    } else {
+        tracing::info!(
+            bound = listed(wanted_title),
+            free = listed(allowed as u64),
+            "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
+             as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
+             libraries' threads) runs on all of the process's processors"
+        );
+    }
+    Some(BoundMasks {
+        title: wanted_title as usize,
+        layer: wanted_layer as usize,
+    })
 }
 
 /// Whose a bound thread is.
@@ -319,9 +388,13 @@ enum Side {
 /// the host refused.
 static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-/// Binds `thread` to [`bound_to`]'s processors, if any.
+/// Binds `thread` to [`bound_masks`]'s processors for `side`, if any.
 fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
+    let Some(masks) = bound_masks() else { return };
+    let mask = match side {
+        Side::Title => masks.title,
+        Side::Layer => masks.layer,
+    };
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
         if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
@@ -676,7 +749,31 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+    use super::{CONSOLE_PROCESSORS, largest_cache_mask, split_layer_cache_mask};
+
+    #[test]
+    fn symmetric_l3_domains_split_layer_onto_second_ccd() {
+        let first = 0xffff;
+        let second = 0xffff_0000;
+        let title = largest_cache_mask(&[(32, second), (32, first)], first | second);
+        assert_eq!(title, first);
+        assert_eq!(
+            split_layer_cache_mask(&[(32, second), (32, first)], first | second, title),
+            Some(second)
+        );
+    }
+
+    #[test]
+    fn unequal_l3_domains_do_not_split_layer_off_vcache_ccd() {
+        let first = 0xffff;
+        let second = 0xffff_0000;
+        let title = largest_cache_mask(&[(32, first), (96, second)], first | second);
+        assert_eq!(title, second);
+        assert_eq!(
+            split_layer_cache_mask(&[(32, first), (96, second)], first | second, title),
+            None
+        );
+    }
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {
