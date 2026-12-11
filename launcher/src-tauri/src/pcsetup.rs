@@ -455,9 +455,23 @@ const GAME_FILES: &[(&str, &str)] = &[
 ];
 
 fn check_game_files(game_dir: &Path) -> Check {
+    use crate::config::GAME_EXE;
+    use std::io::Read;
+
     let title = "Game files";
     if game_dir.as_os_str().is_empty() {
         return Check::new("gamefiles", title, Status::Info, "Choose the game folder in Settings → Game & Paths first.");
+    }
+    let mut header = [0; 64];
+    if fs::File::open(game_dir.join(GAME_EXE)).and_then(|mut f| f.read_exact(&mut header)).is_err()
+        || !header.starts_with(b"MZ")
+    {
+        return Check::new(
+            "gamefiles",
+            title,
+            Status::Bad,
+            format!("Could not read a valid header from {GAME_EXE}. Check the game folder and verify the executable."),
+        );
     }
     let missing: Vec<&str> = GAME_FILES.iter().filter(|(p, _)| !game_dir.join(p).is_file()).map(|(_, l)| *l).collect();
     if missing.is_empty() {
@@ -869,6 +883,26 @@ pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_files_check_requires_a_readable_executable_header() {
+        let temp = tempfile::tempdir().unwrap();
+        for (relative, _) in GAME_FILES {
+            let file = temp.path().join(relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"fixture").unwrap();
+        }
+        let exe = temp.path().join(crate::config::GAME_EXE);
+        assert_eq!(check_game_files(temp.path()).status, Status::Bad);
+        for bad in [b"".as_slice(), b"MZ", &[0; 64]] {
+            fs::write(&exe, bad).unwrap();
+            assert_eq!(check_game_files(temp.path()).status, Status::Bad);
+        }
+        let mut header = [0; 64];
+        header[..2].copy_from_slice(b"MZ");
+        fs::write(exe, header).unwrap();
+        assert_eq!(check_game_files(temp.path()).status, Status::Ok);
+    }
 
     #[test]
     fn presets_follow_vram() {
