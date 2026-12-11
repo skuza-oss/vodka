@@ -973,12 +973,17 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set vodka.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
         }
         0x8000_0003 => {
+            // A caller in the stack can share this offset with a direct breakpoint.
+            let site = lower.lines().rev().find_map(|line| {
+                let line = line.trim();
+                line.strip_prefix("larp: ").unwrap_or(line).strip_prefix("unhandled exception ")
+            });
             if lower.contains("+0x3e42541") {
                 "Game Assertion (0x80000003): Missing data\\ttdb\\graphics\\ttdb_graphics.ttpf in your game folder. Re-verify your game dump.".into()
             } else if lower.contains("+0x2237178") || lower.contains("+0x2237320") {
                 "Game Assertion (0x80000003): Missing or corrupted appdata0.rpf. Ensure game_scarlett_master.exe is in the same folder as your .rpf files.".into()
-            } else if lower.contains("+0x2219650") {
-                "Game Assertion (0x80000003): Series S does not support Native/DLAA upscaler mode. Set Upscaler Mode to Quality or Performance.".into()
+            } else if site.is_some_and(|s| s.starts_with("0x80000003 at larp-image-") && s.ends_with(".dll+0x2219650")) {
+                "Game assertion at +0x2219650 (0x80000003). If you use Native/DLAA on Series S, try Quality or Performance. Otherwise check crashes.log for details.".into()
             } else if lower.contains("+0x1ce6e13") || lower.contains("+0x29defb1") {
                 "Game Assertion (0x80000003): Corrupted or truncated .rpf archive in your game folder. Re-copy your game files.".into()
             } else if lower.contains("+0x2215c35") || lower.contains("+0x23cf683") {
@@ -1039,6 +1044,21 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upscaler_hint_requires_a_matching_breakpoint_site() {
+        let diagnose = |tail: &str| diagnose_exit_code(Kind::Play, Some(0x8000_0003_u32 as i32), tail);
+        let frame = "larp: unhandled exception 0x80000003 at larp-image-test.dll+0x22106e0\n  #1  larp-image-test.dll+0x2219650";
+        let direct = "unhandled exception 0x80000003 at larp-image-test.dll+0x2219650";
+        assert!(!diagnose(frame).contains("DLAA"));
+        assert!(!diagnose(&format!("{direct}\n{frame}")).contains("DLAA"));
+        assert!(!diagnose(&format!("{direct}0")).contains("DLAA"));
+        assert!(!diagnose(&direct.replace("larp-image-test", "other")).contains("DLAA"));
+        for header in [direct.to_owned(), format!("larp: {direct}")] {
+            let message = diagnose(&header);
+            assert!(message.contains("If") && message.contains("DLAA"), "{message}");
+        }
+    }
 
     #[test]
     fn cpp_exceptions_show_what_was_thrown() {
