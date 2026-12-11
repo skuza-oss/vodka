@@ -55,6 +55,7 @@ pub struct LaunchOptions {
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub perf_overlay: bool,
+    pub panel_corner: String,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
     pub game_language: String,
@@ -90,6 +91,7 @@ impl Default for LaunchOptions {
             subrender_workers: 8,
             lazy_pipelines: false,
             perf_overlay: false,
+            panel_corner: "top-left".into(),
             hide_pipeline_banner: false,
             auto_minimize: true,
             game_language: "auto".into(),
@@ -303,6 +305,10 @@ impl Config {
             "Choose a supported DLSS INT8 mode"
         );
         ensure!(
+            matches!(options.panel_corner.as_str(), "top-left" | "top-right" | "bottom-left" | "bottom-right"),
+            "Choose a performance overlay corner"
+        );
+        ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
         );
@@ -484,6 +490,18 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_corner_defaults_and_validates() {
+        let mut config: Config = serde_json::from_str(r#"{"launch":{"perfOverlay":true}}"#).unwrap();
+        assert_eq!(config.launch.panel_corner, "top-left");
+        for corner in ["top-left", "top-right", "bottom-left", "bottom-right"] {
+            config.launch.panel_corner = corner.into();
+            config.validate().unwrap();
+        }
+        config.launch.panel_corner = "elsewhere".into();
+        assert!(config.validate().is_err());
+    }
 
     #[test]
     fn dlss_int8_defaults_to_off_and_validates_modes() {

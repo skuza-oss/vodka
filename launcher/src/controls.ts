@@ -94,6 +94,18 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'panelCorner',
+    label: 'Performance Overlay Corner',
+    description: 'Choose where the F9 panel appears so it stays clear of the game HUD.',
+    control: 'select',
+    choices: [
+      ['top-left', 'Top left'],
+      ['top-right', 'Top right'],
+      ['bottom-left', 'Bottom left'],
+      ['bottom-right', 'Bottom right'],
+    ],
+  },
+  {
     key: 'hidePipelineBanner',
     label: 'Hide Compiling Pipelines Banner',
     description: 'Hides the top-of-screen "Compiling pipelines" progress bar while keeping background pipeline compilation active.',
@@ -423,6 +435,7 @@ export const graphicsTabFields: string[] = [
   'texture_detail',
   'gamma',
   'perfOverlay',
+  'panelCorner',
   'hidePipelineBanner',
 ]
 

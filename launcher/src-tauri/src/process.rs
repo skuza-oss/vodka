@@ -253,6 +253,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
     "LARP_PERF_OVERLAY",
+    "LARP_PANEL_CORNER",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_ULTRAWIDE",
@@ -457,6 +458,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             "LARP_PERF_OVERLAY",
             if launch.perf_overlay { "1" } else { "0" },
         )
+        .env("LARP_PANEL_CORNER", &launch.panel_corner)
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
@@ -1236,7 +1238,11 @@ mod tests {
         launch.mip_bias = Some(-0.5);
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
+        launch.panel_corner = "bottom-right".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(child.get_envs().any(|(key, value)| {
+            key == "LARP_PANEL_CORNER" && value == Some(std::ffi::OsStr::new("bottom-right"))
+        }));
         let set: Vec<String> = child
             .get_envs()
             .filter(|(_, value)| value.is_some())

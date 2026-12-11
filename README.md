@@ -62,6 +62,10 @@ reflex = on
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
+### Performance overlay
+
+Use **Settings → Graphics → Performance Overlay Corner** to move the F9 panel. The default is top left. For command-line launches, set `LARP_PANEL_CORNER` to `top-left`, `top-right`, `bottom-left` or `bottom-right` before starting the game.
+
 ### PC Setup
 
 The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
