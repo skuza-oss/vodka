@@ -387,6 +387,11 @@ impl Raw {
     fn read(api: &Api, gamepad: Gamepad) -> Raw {
         // SAFETY: an open gamepad and SDL's button and axis numbers.
         unsafe {
+            // The guide button (`SDL_GAMEPAD_BUTTON_GUIDE`), which the title
+            // is not given, shows the achievements page.
+            if (api.get_gamepad_button)(gamepad, 5) {
+                crate::achievements::pad_button_held();
+            }
             Raw {
                 buttons: buttons_from(|button| (api.get_gamepad_button)(gamepad, button)),
                 axes: std::array::from_fn(|axis| (api.get_gamepad_axis)(gamepad, axis as c_int)),

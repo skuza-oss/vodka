@@ -463,7 +463,7 @@ struct Bindings {
     right_stick_mouse: u8,
 }
 
-fn key(name: &str) -> Option<u8> {
+pub(crate) fn key(name: &str) -> Option<u8> {
     let name = name.trim().to_ascii_uppercase();
     if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() {
         return Some(name.as_bytes()[0]);
@@ -1763,6 +1763,10 @@ static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    // The achievements page, while it shows, has the mouse.
+    if let Some(r) = crate::achievements::window_message(hwnd, message, wparam, lparam) {
+        return Some(r);
+    }
     if !enabled() {
         return None;
     }

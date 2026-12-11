@@ -68,6 +68,22 @@ The launcher's **PC Setup** page (opened once on first start) checks the usual c
 
 `.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
 
+### Achievements (local)
+
+The game still reports achievement progress while it runs offline; VODKA keeps it on your PC and shows it. When one unlocks, a notice slides in with the achievement's picture (or a trophy), `Achievement unlocked!`, its name (or number), its points, `12/55 (22%)` and a bar of how many are unlocked, with a chime and a light running around its edge. The last one (every achievement unlocked) is a platinum notice, with two lights and its own longer sound. Loading a save credits what it has already earned, because the game reports those again; several at once show one after another, the sound with the first only (past eight, the rest share one notice).
+
+**F4** or the pad's own button (Xbox / PS) shows the list, laid out like Steam's: unlocked (newest first, with date and time), locked (those in progress first, with a bar), and hidden ones folded into one card; chosen, it lists them masked, and each one chosen reveals just its own name and description (chosen again, it is masked again). Tabs over it show all, unlocked or locked ones (LB / RB, L1 / R1, Tab, or a click), and typing searches names and descriptions (Esc clears it; hidden ones match only once revealed); on a pad Y / △ opens an on-screen keyboard laid out as the console's (the d-pad picks a key, A / ✕ presses it; LB / RB move the cursor, LT symbols, RT accents, the left stick capitals, X / □ erases, Y / △ types a space, Menu / Options or B / ○ closes it). A click in the search box only types from the keyboard. While the list shows it has the input, like the F10 menu: d-pad, stick, arrows or the wheel choose a card, the triggers or Page Up / Down a page, A / Enter / click acts on the chosen card, B / Esc / F4 closes it. Button prompts follow what you used last (keyboard and mouse, Xbox or PlayStation) and are the game's own button pictures, as VODKA's prompts show them, once the game has loaded them.
+
+Everything stays beside the title's `settings.ini` in VODKA's data folder (`data\<TITLE ID>\`):
+
+- `achievements.txt`: the progress (id, percent, unlock time).
+- `achievements.ini`: settings, written on the first start: `total` achievements (for the percentage; `0` takes it from the built-in list), `language = auto|en|pl` (`auto` follows the game's language), `popup`, `sound`, `popup_seconds`, `popup_position`, `accent`, `key = F4|off`, `pad_button`, `reveal_key` (off by default).
+- `achievements-names.txt`: for GTA VI the names, descriptions and points are built in (English and Polish); a number you name here replaces its built-in one. Your own names, one per line: `12=Name | Description | 20 | /100 | secret` (only the name is needed; `20` points, `/100` shows progress as a count such as 59/100, `secret` keeps it among the hidden ones). `achievements-names-en.txt` / `-pl.txt` take its place for that language.
+- `achievements-icons\12.png`: your own pictures (PNG, JPEG, BMP or GIF); locked ones show grey.
+- `achievement.wav` / `achievement-platinum.wav`: replace the chime / the platinum sound (both synthesised for VODKA, no samples).
+
+VODKA ships no achievement pictures (without them a trophy or a padlock shows), sends nothing anywhere and uses no account; the game's own save files are never opened. Ported from LarpCity ([#3313](https://git.larpcity.xyz/larpcity/larp/pulls/3313) by zorde23, [#4686](https://git.larpcity.xyz/larpcity/larp/pulls/4686) by Lucy).
+
 ### Ultrawide (built-in VI-Ultrawide)
 
 Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
