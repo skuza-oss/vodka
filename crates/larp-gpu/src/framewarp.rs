@@ -192,7 +192,7 @@ pub fn status() -> String {
         return String::new();
     }
     if ACTIVE_BACKEND.load(Ordering::Relaxed) == 0 && latewarp_dll_path().is_none() {
-        return "nvngx_latewarp.dll not found (place in dlss/ or streamline/)".to_owned();
+        return "nvngx_latewarp.dll not found (bundled third-party folder or dlss/)".to_owned();
     }
     if !TRUSTED_NOW.load(Ordering::Relaxed) {
         return "NVIDIA Reflex 2 (calibrating camera...)".to_owned();
@@ -907,7 +907,17 @@ pub fn latewarp_dll_path() -> Option<PathBuf> {
                 candidates.push(dir.to_path_buf());
                 candidates.push(dir.join("dlss"));
                 candidates.push(dir.join("streamline"));
+                candidates.push(dir.join("third-party"));
+                if let Some(parent) = dir.parent() {
+                    candidates.push(parent.join("third-party"));
+                }
             }
+            candidates.push(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("..")
+                    .join("..")
+                    .join("third-party"),
+            );
             for dir in &candidates {
                 let dll = dir.join("nvngx_latewarp.dll");
                 if dll.is_file() {

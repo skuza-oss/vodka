@@ -267,6 +267,8 @@ $rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANG
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
+    'dlss' = '^nvngx_(dlss|dlssd|latewarp)\.dll$|^nvngx_(dlss|dlssd)\.license\.txt$'
+    'streamline' = '^nvngx_latewarp\.dll$|^sl\.[A-Za-z0-9_.-]+\.dll$'
     'shader-replace' = '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface)$'
 }
 $copies = [ordered]@{
@@ -313,6 +315,10 @@ try {
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
+    $latewarpDll = Join-Path $repo 'third-party\nvngx_latewarp.dll'
+    if (Test-Path -LiteralPath $latewarpDll -PathType Leaf) {
+        Copy-Item -LiteralPath $latewarpDll -Destination (Join-Path $payload 'dlss\nvngx_latewarp.dll')
+    }
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
@@ -322,6 +328,9 @@ try {
     $zip = Join-Path $stage $zipName
     $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
         @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
+    if (Test-Path -LiteralPath $latewarpDll -PathType Leaf) {
+        $entryNames += 'dlss/nvngx_latewarp.dll'
+    }
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entryName in $entryNames) {
