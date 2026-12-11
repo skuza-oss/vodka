@@ -204,6 +204,27 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
     Ok(())
 }
 
+/// Why save profile `name` cannot be used for a title with id `id`, if it
+/// cannot. A named profile needs a valid name and the title's id: the
+/// launcher keeps profiles under the id's folder (`7952987A`), so a run
+/// without `MicrosoftGame.config` (id 0) would put the profile's saves in
+/// `00000000`, where the launcher never looks. The default profile (empty
+/// name) always works and keeps the folders it always had.
+pub fn save_profile_problem(id: u32, name: &str) -> Option<String> {
+    if name.is_empty() {
+        None
+    } else if !valid_save_profile(name) {
+        Some(format!("LARP_SAVE_PROFILE {name:?} is not a valid save profile name"))
+    } else if id == 0 {
+        Some(format!(
+            "save profile {name:?} needs the title id from MicrosoftGame.config, which was not found or not read: \
+             check the game folder, or pick the Default profile"
+        ))
+    } else {
+        None
+    }
+}
+
 /// Whether `name` can name a save profile's folder: 1 to 40 letters,
 /// digits, spaces, `-`, `_` or `.`, not starting or ending with a space or
 /// `.`, and not a name Windows reserves (`CON`, `COM1`, ...) or `default`
@@ -383,6 +404,15 @@ mod save_profile_tests {
         title.seed_profile();
         assert_eq!(std::fs::read_to_string(title.settings_file()).unwrap(), "frame_rate = 30\n");
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn named_profiles_need_the_title_id() {
+        assert_eq!(save_profile_problem(0, ""), None, "default always works");
+        assert_eq!(save_profile_problem(0x7952987A, ""), None);
+        assert_eq!(save_profile_problem(0x7952987A, "Modded"), None);
+        assert!(save_profile_problem(0, "Modded").unwrap().contains("MicrosoftGame.config"));
+        assert!(save_profile_problem(0x7952987A, "a/b").unwrap().contains("not a valid"));
     }
 
     #[test]

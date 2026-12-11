@@ -3,6 +3,7 @@
 mod bindings;
 mod config;
 mod hardware;
+mod job;
 mod pcsetup;
 mod process;
 mod profiles;

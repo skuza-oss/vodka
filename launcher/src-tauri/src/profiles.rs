@@ -333,7 +333,8 @@ pub fn delete(data_dir: &Path, name: &str) -> Result<PathBuf> {
 /// A free profile name starting with `base`: `base`, `base 2`, `base 3`...
 pub fn free_name(data_dir: &Path, base: &str) -> String {
     let base: String = base.chars().take(MAX_NAME - 4).collect();
-    let base = base.trim();
+    // Cutting can leave a trailing dot, which a name cannot end with.
+    let base = base.trim().trim_end_matches(['.', ' ']);
     (1..)
         .map(|n| {
             if n == 1 {
@@ -731,6 +732,15 @@ mod tests {
                 .join("settings.xml")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn a_cut_name_never_ends_in_a_dot() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = format!("{}.{}", "a".repeat(35), "b".repeat(10));
+        let name = free_name(dir.path(), &long);
+        assert_eq!(name, "a".repeat(35));
+        assert!(check_name(&name).is_ok());
     }
 
     #[test]

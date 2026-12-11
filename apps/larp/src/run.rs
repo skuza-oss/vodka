@@ -67,13 +67,14 @@ pub fn run(
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
     // A save profile from the launcher keeps its saves, settings and storage
-    // (the title's own options) apart from the default ones; a name that
-    // cannot be a folder stops the run rather than silently using (and
-    // overwriting) the default ones.
+    // (the title's own options) apart from the default ones. A name that
+    // cannot be a folder, or a named profile without the title id (whose
+    // saves would land in a folder the launcher does not manage), stops the
+    // run rather than silently using the wrong saves.
     let save_profile = std::env::var("LARP_SAVE_PROFILE").unwrap_or_default();
     let save_profile = save_profile.trim().to_owned();
-    if !save_profile.is_empty() && !larp_hle::runtime::valid_save_profile(&save_profile) {
-        anyhow::bail!("LARP_SAVE_PROFILE {save_profile:?} is not a valid save profile name");
+    if let Some(problem) = larp_hle::runtime::save_profile_problem(title.id, &save_profile) {
+        anyhow::bail!("{problem}");
     }
     let data = cfg.data_subdir(&format!("{:08X}", title.id))?;
     let title = larp_hle::runtime::Title { data, save_profile, ..title };

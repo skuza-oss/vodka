@@ -56,6 +56,8 @@ pub struct Line {
 struct Active {
     kind: Option<Kind>,
     child: Option<Child>,
+    /// The job holding `child` and anything it starts (an in-game relaunch).
+    job: Option<crate::job::Job>,
     cancelled: bool,
 }
 
@@ -237,6 +239,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_CACHE_DIR",
     "LARP_SHADER_REPLACE",
     "LARP_DATA_DIR",
+    "LARP_SAVE_PROFILE",
+    "LARP_PROFILE_MODS_DIR",
+    "LARP_SHARED_MODS",
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
@@ -628,6 +633,10 @@ impl Runner {
         let mut active = self.active.lock().unwrap();
         if active.kind.is_some() {
             active.cancelled = true;
+            // A relaunched game is no longer `child`: end the whole job.
+            if let Some(job) = &active.job {
+                job.terminate();
+            }
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
@@ -675,6 +684,7 @@ impl Runner {
         *active = Active {
             kind: Some(kind),
             child: None,
+            job: None,
             cancelled: false,
         };
         drop(active);
@@ -794,6 +804,7 @@ impl Runner {
         let mut child = command.spawn().context("Starting vodka.exe")?;
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
+        active.job = crate::job::Job::holding(&child);
         active.child = Some(child);
         drop(active);
 
@@ -819,7 +830,7 @@ impl Runner {
         let mut exit = None;
         let mut disconnected = false;
         let mut exited_at = None;
-        while exit.is_none() || !disconnected {
+        loop {
             let mut lines = Vec::new();
             match receive.recv_timeout(Duration::from_millis(60)) {
                 Ok(line) => lines.push(line),
@@ -879,18 +890,27 @@ impl Runner {
                     .as_mut()
                     .unwrap()
                     .try_wait()?;
-                if exit.is_some() {
-                    exited_at = Some(Instant::now());
-                }
             }
-            if exited_at.is_some_and(|time| time.elapsed() > Duration::from_secs(1)) {
+            // Over once vodka.exe has ended and nothing it started (a game
+            // that relaunched itself) still runs.
+            if exit.is_some()
+                && exited_at.is_none()
+                && self.active.lock().unwrap().job.as_ref().is_none_or(|job| job.running() == 0)
+            {
+                exited_at = Some(Instant::now());
+            }
+            if exited_at.is_some_and(|time| disconnected || time.elapsed() > Duration::from_secs(1)) {
                 break;
             }
-            if disconnected && exit.is_none() {
+            if disconnected && exited_at.is_none() {
                 thread::sleep(Duration::from_millis(60));
             }
         }
-        self.active.lock().unwrap().child = None;
+        {
+            let mut active = self.active.lock().unwrap();
+            active.child = None;
+            active.job = None;
+        }
         Ok(RunReport {
             exit: exit.unwrap(),
             unknown_prepare,

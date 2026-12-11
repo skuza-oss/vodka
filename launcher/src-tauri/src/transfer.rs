@@ -163,10 +163,21 @@ pub fn export(
         "That profile no longer exists"
     );
     let with_mods = with_mods && kind == Kind::Full;
-    let staged = to.with_extension("zip.part");
-    let written = (|| -> Result<(u64, u64)> {
-        let file =
-            File::create(&staged).with_context(|| format!("Creating {}", staged.display()))?;
+    // Written beside the destination, then swapped in as one step (as
+    // `settings::atomic_write` does), so an export that fails or is cut
+    // short leaves any earlier ZIP at `to` as it was. A staged file left
+    // behind by a failure is removed when `staged` drops.
+    let dir = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staged = tempfile::Builder::new()
+        .prefix(".vodka-export-")
+        .suffix(".zip.part")
+        .tempfile_in(dir)
+        .with_context(|| format!("Creating a file in {}", dir.display()))?;
+    let (saves, files) = {
+        let file = staged.reopen().context("Opening the new ZIP file")?;
         let mut out = Writer {
             zip: ZipWriter::new(file),
             options: SimpleFileOptions::default()
@@ -216,20 +227,17 @@ pub fn export(
             }
         }
         let files = out.files;
-        out.zip.finish().context("Finishing the ZIP file")?;
-        Ok((saves, files))
-    })();
-    let (saves, files) = match written {
-        Ok(counts) => counts,
-        Err(error) => {
-            let _ = fs::remove_file(&staged);
-            return Err(error);
-        }
+        out.zip
+            .finish()
+            .context("Finishing the ZIP file")?
+            .sync_all()
+            .context("Writing the ZIP file")?;
+        (saves, files)
     };
-    if to.exists() {
-        fs::remove_file(to).with_context(|| format!("Replacing {}", to.display()))?;
-    }
-    fs::rename(&staged, to).with_context(|| format!("Saving {}", to.display()))?;
+    staged
+        .persist(to)
+        .map_err(|e| e.error)
+        .with_context(|| format!("Saving {}", to.display()))?;
     let what = match kind {
         Kind::Saves => format!("{saves} save files"),
         Kind::Full if with_mods => format!("the full profile with mods ({files} files)"),
@@ -245,12 +253,42 @@ fn parts(name: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for part in path.components() {
         match part {
-            Component::Normal(part) => out.push(part.to_str()?.to_owned()),
+            Component::Normal(part) => {
+                let part = part.to_str()?;
+                if !plain_file_name(part) {
+                    return None;
+                }
+                out.push(part.to_owned());
+            }
             Component::CurDir => {}
             _ => return None,
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Whether Windows takes `part` as an ordinary file or folder name: no
+/// characters it reserves (`:` would open an alternate data stream), no
+/// trailing dot or space, and not a device name (`CON`, `COM1`, `NUL.txt`).
+fn plain_file_name(part: &str) -> bool {
+    const DEVICES: &[&str] = &["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && stem.as_bytes()[3].is_ascii_digit()
+        && stem.as_bytes()[3] != b'0';
+    !part.is_empty()
+        && !part.ends_with(['.', ' '])
+        && !part
+            .chars()
+            .any(|c| matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') || c < ' ')
+        && !DEVICES.contains(&stem.as_str())
+        && !numbered
 }
 
 /// The game's first saves folder level: a 16-digit hex user id.
@@ -318,7 +356,7 @@ fn read_entry(archive: &mut ZipArchive<File>, index: usize, limit: u64) -> Resul
     let mut entry = archive.by_index(index).context("Reading the ZIP file")?;
     let name = entry.name().to_owned();
     ensure!(entry.size() <= limit, "{name} in the ZIP file is too large");
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    let mut bytes = Vec::with_capacity(entry.size().min(limit) as usize);
     entry
         .by_ref()
         .take(limit + 1)
@@ -331,14 +369,29 @@ fn read_entry(archive: &mut ZipArchive<File>, index: usize, limit: u64) -> Resul
     Ok(bytes)
 }
 
-fn write_under(dir: &Path, parts: &[String], bytes: &[u8]) -> Result<()> {
+/// Unpacks entry `index` to `parts` under `dir`, streaming it to the file
+/// (saves, storage and mods can be large) and stopping at the size the ZIP
+/// declares, so an entry that unpacks to more is refused, not followed.
+fn unpack_under(
+    archive: &mut ZipArchive<File>,
+    index: usize,
+    dir: &Path,
+    parts: &[String],
+) -> Result<()> {
     let path = parts
         .iter()
         .fold(dir.to_owned(), |path, part| path.join(part));
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, bytes).with_context(|| format!("Writing {}", path.display()))
+    let entry = archive.by_index(index).context("Reading the ZIP file")?;
+    let name = entry.name().to_owned();
+    let size = entry.size();
+    let mut file = File::create(&path).with_context(|| format!("Writing {}", path.display()))?;
+    let written = std::io::copy(&mut entry.take(size + 1), &mut file)
+        .with_context(|| format!("Unpacking {name}"))?;
+    ensure!(written == size, "{name} in the ZIP file is damaged");
+    Ok(())
 }
 
 /// Reads the ZIP file `from` into a new profile. Its name is the exported
@@ -421,25 +474,46 @@ pub fn import(data_dir: &Path, from: &Path) -> Result<Imported> {
     let unpacked = (|| -> Result<(u64, u64)> {
         let (mut saves, mut mods) = (0, 0);
         let mut meta = None;
+        let mut picture = false;
         for (index, target) in planned {
             let limit = match target {
-                Target::Settings | Target::Meta => MAX_SMALL,
+                Target::Saves(parts) => {
+                    unpack_under(
+                        &mut archive,
+                        index,
+                        &profiles::saves_dir(data_dir, &name),
+                        &parts,
+                    )?;
+                    saves += 1;
+                    continue;
+                }
+                Target::Storage(parts) => {
+                    unpack_under(
+                        &mut archive,
+                        index,
+                        &profiles::storage_dir(data_dir, &name),
+                        &parts,
+                    )?;
+                    continue;
+                }
+                Target::Mods(parts) => {
+                    unpack_under(
+                        &mut archive,
+                        index,
+                        &profiles::mods_dir(data_dir, &name),
+                        &parts,
+                    )?;
+                    mods += 1;
+                    continue;
+                }
+                // One picture is kept, as `profiles::set_picture` does.
+                Target::Picture if picture => continue,
                 Target::Picture => profiles::MAX_PICTURE,
-                _ => MAX_TOTAL,
+                Target::Settings | Target::Meta => MAX_SMALL,
             };
             let bytes = read_entry(&mut archive, index, limit)?;
             match target {
-                Target::Saves(parts) => {
-                    write_under(&profiles::saves_dir(data_dir, &name), &parts, &bytes)?;
-                    saves += 1;
-                }
-                Target::Storage(parts) => {
-                    write_under(&profiles::storage_dir(data_dir, &name), &parts, &bytes)?
-                }
-                Target::Mods(parts) => {
-                    write_under(&profiles::mods_dir(data_dir, &name), &parts, &bytes)?;
-                    mods += 1;
-                }
+                Target::Saves(_) | Target::Storage(_) | Target::Mods(_) => unreachable!(),
                 Target::Settings => {
                     // Only text: the game reads it as an `.ini` file.
                     if let Ok(text) = String::from_utf8(bytes) {
@@ -458,6 +532,7 @@ pub fn import(data_dir: &Path, from: &Path) -> Result<Imported> {
                 }
                 Target::Picture => {
                     if let Some((ext, _)) = profiles::image_kind(&bytes) {
+                        picture = true;
                         let dir = profiles::meta_dir(data_dir, &name);
                         fs::create_dir_all(&dir)?;
                         fs::write(
@@ -699,6 +774,9 @@ mod tests {
                 ("/abs.txt", b"x"),
                 ("mods/../../../vodka.exe", b"x"),
                 ("run.bat", b"x"),
+                ("saves/0009000000000001/a/COM1", b"x"),
+                ("saves/0009000000000001/a/x:stream", b"x"),
+                ("mods/NUL.asi", b"x"),
                 ("picture.png", b"not an image"),
                 ("profile.json", br#"{"icon":"../x","color":"pink"}"#),
                 ("saves/0009000000000001/a/SARC0003~cc/v2/0", b"ok"),
@@ -712,6 +790,75 @@ mod tests {
         let meta = profiles::read_meta(&data, "Evil");
         assert_eq!((meta.icon.as_str(), meta.color.as_str()), ("", "pink"));
         assert_eq!(profiles::list(&data).len(), 2, "only Default and Evil");
+    }
+
+    #[test]
+    fn only_one_imported_picture_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let zip = dir.path().join("two.zip");
+        let manifest = br#"{"format":"vodka-profile","version":1,"kind":"full","name":"Two"}"#;
+        let jpeg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+        zip_with(
+            &zip,
+            &[
+                (MANIFEST, manifest.as_slice()),
+                ("picture.png", PNG),
+                ("picture.jpg", jpeg),
+            ],
+        );
+        let imported = import(&data, &zip).unwrap();
+        assert_eq!(profiles::picture_files(&data, &imported.name).len(), 1);
+    }
+
+    #[test]
+    fn windows_special_names_are_not_plain_files() {
+        for bad in [
+            "CON", "nul.asi", "COM1", "lpt9.txt", "a:b", "dot.", "space ", "q?", "CONIN$",
+        ] {
+            assert!(!plain_file_name(bad), "{bad}");
+        }
+        for good in [
+            "COM10",
+            "Console",
+            "SARC0015~f3ad35e1a05a7da0",
+            "v2",
+            "0",
+            "trainer.asi",
+            "COM0",
+        ] {
+            assert!(plain_file_name(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_failed_export_keeps_the_earlier_zip() {
+        let (dir, data) = sample();
+        let zip = dir.path().join("backup.zip");
+        fs::write(&zip, b"earlier backup").unwrap();
+
+        // A save the export cannot read (held open with no sharing).
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(save_file(&data, "Main", "SARC0001~aa"))
+                .unwrap();
+            assert!(export(&data, "Main", Kind::Saves, false, &zip).is_err());
+            assert_eq!(fs::read(&zip).unwrap(), b"earlier backup");
+            let left: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().contains(".zip.part"))
+                .collect();
+            assert!(left.is_empty(), "no staged file is left behind");
+        }
+
+        // Once it can, the export replaces the earlier ZIP.
+        export(&data, "Main", Kind::Saves, false, &zip).unwrap();
+        assert!(ZipArchive::new(File::open(&zip).unwrap()).is_ok());
     }
 
     #[test]
