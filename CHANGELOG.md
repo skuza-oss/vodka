@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Added experimental DLSS 5 Neural Rendering (ported from `larpcity/larp` PR #3157):**
-  - Opt-in NGX Feature 18 (`nvngx_dlssnr.dll` `310.9.16.0`, never shipped or downloaded): official driver NGX on RTX 50, a local SHA-256-pinned openNR build on RTX 20/30/40. Off by default, with no DLL load or VRAM cost while off.
+  - Opt-in NGX Feature 18 (`nvngx_dlssnr.dll` `310.9.16.0`, never shipped or downloaded): official driver NGX on RTX 50, a local SHA-256-pinned openNR build on RTX 20/30/40. Off by default; startup probes availability, but NR features and render targets are allocated only after enabling it.
   - Runs once per title frame at its present, on its own list ahead of frame generation, guided by the frame's engine depth and motion vectors (which DLSS, FSR and XeSS frame generation still get that present), so generated frames carry it; it also runs with frame generation off.
   - `F10` → Picture has its options (on/off, preset, style, intensity, local tone, local structure, character mask, skin structure, mask blend, passes, resolve blend, mix amount, split compare, and depth and motion-vector guides for testing), live and saved in `settings.ini` as `dlss_nr_*` with the same keys and values as LarpCity's, so a LarpCity `settings.ini` reads the same.
   - `LARP_DLSS_NR=1`, `dlss_nr = on` or `enabled = on` in `dlss5.ini` (beside `settings.ini`, hot-reloaded, for the options the menu does not have) turns it on; `F11` toggles it live, `Ctrl+F11` shows a split-screen comparison, and the `F9` HUD gains a `DLSS 5` row.
