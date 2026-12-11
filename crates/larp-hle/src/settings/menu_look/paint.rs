@@ -695,7 +695,14 @@ pub(crate) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
         c.shape(
             (x0 - s, ty0, x1 + s, ty1),
             if active { theme.tab_active } else { theme.tab },
-            if active { 1.0 } else { 0.16 },
+            // Inactive tabs fade back in as `see` clears the ground:
+            // 0.16 over a solid menu, ~0.85 at full see-through, so the
+            // strip stays readable instead of dissolving into the game.
+            if active {
+                1.0
+            } else {
+                0.16 + 0.69 * f32::from(v.see) / 100.0
+            },
             !active,
             |px, py| {
                 let off = s * ((py - ty0) / hh - 0.5);

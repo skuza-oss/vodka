@@ -873,6 +873,28 @@ fn painted_tab(s: &State) -> usize {
     }
 }
 
+/// A tab's row position the way the spec flattens it: rows keep list
+/// order inside first-appearance sections, so a section whose name
+/// repeats non-contiguously pulls its later rows ahead of an earlier
+/// section's — the cursor's index is the flattened position, not the
+/// count of same-group rows before it in the list.
+fn spec_index(names: &[&'static str], at: usize) -> usize {
+    let mut order: Vec<&'static str> = Vec::new();
+    for &n in names {
+        if !order.contains(&n) {
+            order.push(n);
+        }
+    }
+    let Some(cursor_sec) = order.iter().position(|&t| t == names[at]) else {
+        return at;
+    };
+    let before_sections: usize = order[..cursor_sec]
+        .iter()
+        .map(|t| names.iter().filter(|&&n| n == *t).count())
+        .sum();
+    before_sections + names[..at].iter().filter(|&&n| n == names[at]).count()
+}
+
 /// The cursor's row index inside the painted tab (headings excluded):
 /// only the rows of the cursor's own tab count.
 fn look_cursor(s: &State) -> usize {
@@ -890,10 +912,17 @@ fn look_cursor(s: &State) -> usize {
                 own + (at - list.len())
             } else {
                 let g = picture_tab(s.opts[list[at]].def.key);
-                list.iter()
+                let names: Vec<&'static str> = list
+                    .iter()
+                    .filter(|&&o| picture_tab(s.opts[o].def.key) == g)
+                    .map(|&o| picture_sub(g, s.opts[o].def.key))
+                    .collect();
+                let at_in = list
+                    .iter()
                     .take(at)
                     .filter(|&&o| picture_tab(s.opts[o].def.key) == g)
-                    .count()
+                    .count();
+                spec_index(&names, at_in)
             }
         }
         _ => {
@@ -901,10 +930,17 @@ fn look_cursor(s: &State) -> usize {
             let at = s.menu.cursor[1].min(list.len().saturating_sub(1));
             let Some(&o) = list.get(at) else { return 0 };
             let g = menu_look::layout::untested_tab(s.opts[o].def.key);
-            list.iter()
+            let names: Vec<&'static str> = list
+                .iter()
+                .filter(|&&oo| menu_look::layout::untested_tab(s.opts[oo].def.key) == g)
+                .map(|&oo| untested_sub(g, s.opts[oo].def.key))
+                .collect();
+            let at_in = list
+                .iter()
                 .take(at)
                 .filter(|&&oo| menu_look::layout::untested_tab(s.opts[oo].def.key) == g)
-                .count()
+                .count();
+            spec_index(&names, at_in)
         }
     }
 }
@@ -1413,7 +1449,7 @@ fn act_on_look(s: &mut State, act: u32) {
     let at = s.menu.cursor[page].min(total - 1);
     // The painted tab shows only the cursor's own tab's rows: UP/DOWN
     // step within them (the Display tab's two look rows count too).
-    let members: Vec<usize> = match page {
+    let mut members: Vec<usize> = match page {
         0 => {
             let g = if at >= list.len() {
                 0
@@ -1444,6 +1480,49 @@ fn act_on_look(s: &mut State, act: u32) {
         }
         _ => Vec::new(),
     };
+    // UP/DOWN follows the spec's row order, not the list's: first-
+    // appearance sections can pull a repeated section's later rows
+    // ahead of an earlier section's, so rank each member by where it
+    // lands in the tab (the look's own rows stay last on Display).
+    if page != CONTROLS_PAGE && members.len() > 1 {
+        let g = if page == 0 {
+            if at >= list.len() {
+                0
+            } else {
+                picture_tab(s.opts[list[at]].def.key)
+            }
+        } else {
+            menu_look::layout::untested_tab(s.opts[list[at]].def.key)
+        };
+        let in_group = |o: usize| {
+            if page == 0 {
+                picture_tab(s.opts[o].def.key) == g
+            } else {
+                menu_look::layout::untested_tab(s.opts[o].def.key) == g
+            }
+        };
+        let names: Vec<&'static str> = list
+            .iter()
+            .copied()
+            .filter(|&o| in_group(o))
+            .map(|o| {
+                if page == 0 {
+                    picture_sub(g, s.opts[o].def.key)
+                } else {
+                    untested_sub(g, s.opts[o].def.key)
+                }
+            })
+            .collect();
+        let total = names.len();
+        members.sort_by_key(|&p| {
+            if p >= list.len() {
+                total + (p - list.len())
+            } else {
+                let j = list.iter().take(p).filter(|&&o| in_group(o)).count();
+                spec_index(&names, j)
+            }
+        });
+    }
     s.menu.note = None;
 
     if let Some(e) = s.menu.edit {
@@ -1491,8 +1570,15 @@ fn act_on_look(s: &mut State, act: u32) {
     } else if act & NEXT_PAGE != 0 {
         look_page(s, 1);
     } else if at >= list.len() {
-        if act & (LEFT | RIGHT | CONFIRM) != 0 {
-            look_row_activated(s, at - list.len());
+        let which = at - list.len();
+        if act & LEFT != 0 && which == 0 {
+            // "Background transparency" steps back on LEFT: the module's
+            // row hook only cycles forward, so two cycles = one back.
+            menu_look::row_activated(menu_look::BACKGROUND_ROW_LABEL);
+            menu_look::row_activated(menu_look::BACKGROUND_ROW_LABEL);
+            let _ = menu_look::save(&look_ini(s));
+        } else if act & (LEFT | RIGHT | CONFIRM) != 0 {
+            look_row_activated(s, which);
         } else if act & BACK != 0 {
             close(s);
             return;
