@@ -130,6 +130,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HAPTICS_RUMBLE_MIX",
     "LARP_DS_RUMBLE_V2",
     "LARP_DS_BT_HAPTICS",
+    // The Bluetooth stream's link check and test switches: the HID reader
+    // and writer only.
+    "LARP_DS_BT_MIN_RATE",
+    "LARP_DS_BT_GAIN_DB",
+    "LARP_DS_BT_SHORT",
     // Store entitlements, the DirectStorage cap and queue/thread layout.
     "LARP_OWNED",
     "LARP_DSTORAGE_CACHE_GB",

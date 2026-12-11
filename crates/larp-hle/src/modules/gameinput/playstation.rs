@@ -1197,6 +1197,74 @@ pub(super) fn headphones_in(pad: Sony, report: &[u8], bluetooth: bool) -> bool {
     report.get(at).is_some_and(|status| status & 0x01 != 0)
 }
 
+/// VODKA: whether a Bluetooth link can carry the HD haptics stream, from how
+/// often the pad's input reports arrive in the first [`LinkCheck::SPAN`] of a
+/// connection. A DualSense on a good link sends 250 or more a second. A link
+/// far below that (seen: about 33 a second, in steps of ~30 ms, on a USB
+/// adapter that keeps the pad on a power-saving schedule) has no room for the
+/// stream's 47 more reports a second either: they crowd the pad's input out,
+/// and its controls drop every time it vibrates.
+pub(super) struct LinkCheck {
+    first: Option<std::time::Instant>,
+    reports: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LinkVerdict {
+    /// Not long enough yet.
+    Pending,
+    /// Input reports a second, at or above the minimum.
+    Fast(f64),
+    /// Input reports a second, below the minimum.
+    Slow(f64),
+}
+
+impl LinkCheck {
+    pub(super) const SPAN: std::time::Duration = std::time::Duration::from_secs(2);
+    /// The fewest input reports a second the stream is tried on
+    /// (`LARP_DS_BT_MIN_RATE` overrides it).
+    pub(super) const MIN_RATE: f64 = 100.0;
+
+    pub(super) fn new() -> Self {
+        Self {
+            first: None,
+            reports: 0,
+        }
+    }
+
+    /// One more input report at `now`; the verdict once [`Self::SPAN`]
+    /// passed since the first.
+    pub(super) fn report(&mut self, now: std::time::Instant, min_rate: f64) -> LinkVerdict {
+        let first = *self.first.get_or_insert(now);
+        self.reports = self.reports.saturating_add(1);
+        let span = now.saturating_duration_since(first);
+        if span < Self::SPAN {
+            return LinkVerdict::Pending;
+        }
+        // Intervals between reports over the time they took.
+        let rate = f64::from(self.reports - 1) / span.as_secs_f64();
+        if rate >= min_rate {
+            LinkVerdict::Fast(rate)
+        } else {
+            LinkVerdict::Slow(rate)
+        }
+    }
+}
+
+/// VODKA: a DualSense's battery from one of its input reports, as
+/// `(level, charging)`: the low half of byte 53 of report `0x01` over USB,
+/// byte 54 of report `0x31` over Bluetooth, is the level (0 to 10), the high
+/// half the charging state (0 on battery, 1 charging, 2 full). `None` for
+/// anything else.
+pub(super) fn battery(pad: Sony, report: &[u8], bluetooth: bool) -> Option<(u8, u8)> {
+    let at = match (pad, report.first(), bluetooth) {
+        (Sony::DualSense, Some(0x01), false) => 53,
+        (Sony::DualSense, Some(0x31), true) => 54,
+        _ => return None,
+    };
+    report.get(at).map(|status| (status & 0x0F, status >> 4))
+}
+
 #[cfg(windows)]
 pub(super) use host::{hid_paths, pads_into, rumble, stop_rumble, watch};
 #[cfg(test)]
@@ -1334,8 +1402,8 @@ mod host {
         HidD_GetSerialNumberString, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-        INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+        CloseHandle, ERROR_INVALID_PARAMETER, ERROR_INVALID_USER_BUFFER, ERROR_IO_PENDING,
+        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -1348,7 +1416,7 @@ mod host {
 
     use super::{
         AudioPath, CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers,
-        apply_split_click, audio_path, clear_effects, dongle_empty, effect_off, enabled,
+        apply_split_click, audio_path, battery, clear_effects, dongle_empty, effect_off, enabled,
         headphones_in, lightbar, mac, parse, raw_clicks, release_report,
         resolve_trigger_transition, rumble_report_with_lightbar, serial_mac, sync_active_hooks,
         triggers, with_audio_path,
@@ -1367,22 +1435,220 @@ mod host {
     /// gives up on it and reads on.
     const WRITE_MS: u32 = 100;
 
+    /// VODKA: the longest a Bluetooth reader waits for the haptics writer's
+    /// report to go out before its own (`BtShared::try_turn`).
+    const TURN_WAIT: Duration = Duration::from_millis(30);
+
+    /// VODKA: input silent this long while the Bluetooth stream writes: the
+    /// link cannot carry both, and the stream stops for the connection.
+    const STALL_MS: u32 = 150;
+
+    /// VODKA: [`super::LinkCheck::MIN_RATE`], or `LARP_DS_BT_MIN_RATE`.
+    fn min_link_rate() -> f64 {
+        static RATE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+            std::env::var("LARP_DS_BT_MIN_RATE")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|rate| rate.is_finite() && *rate >= 0.0)
+                .unwrap_or(super::LinkCheck::MIN_RATE)
+        });
+        *RATE
+    }
+
     /// What a Bluetooth DualSense's reader and its haptics writer
     /// ([`bt_haptics_writer`]) share.
-    #[derive(Default)]
     struct BtShared {
         /// The 4-bit sequence of the pad's output reports, `0x31` and `0x32`.
         seq: std::sync::atomic::AtomicU8,
+        /// VODKA: held by both threads from taking a sequence number until
+        /// the report that carries it went out (see [`BtShared::turn`]).
+        writing: std::sync::Mutex<()>,
         /// The motor speeds the title wants, low in the high half.
         rumble: std::sync::atomic::AtomicU32,
         stop: std::sync::atomic::AtomicBool,
         /// This connection's id for the stream (`haptics::bt_plays`).
         id: u64,
+        /// VODKA: when the last output report went out, as milliseconds
+        /// since `born` plus one (0: none yet), for the quiet-gap log line.
+        born: Instant,
+        wrote_at: std::sync::atomic::AtomicU64,
+        /// VODKA: the link passed its check ([`LinkCheck`]): the stream may
+        /// play. Until then, and once `gave_up` is set, the pad keeps its own
+        /// rumble in the reader's reports, as before the stream was ported.
+        ready: std::sync::atomic::AtomicBool,
+        /// VODKA: this connection's link could not carry the stream (too
+        /// slow at connect, or input stalled while it played).
+        gave_up: std::sync::atomic::AtomicBool,
     }
 
     impl BtShared {
+        fn new(id: u64) -> Self {
+            Self {
+                seq: Default::default(),
+                writing: std::sync::Mutex::new(()),
+                rumble: Default::default(),
+                stop: Default::default(),
+                id,
+                born: Instant::now(),
+                wrote_at: Default::default(),
+                ready: Default::default(),
+                gave_up: Default::default(),
+            }
+        }
+
+        /// Whether the stream may play on this connection now.
+        fn streams(&self) -> bool {
+            self.ready.load(Ordering::Acquire) && !self.gave_up.load(Ordering::Acquire)
+        }
+
         fn next_seq(&self) -> u8 {
             self.seq.fetch_add(1, Ordering::AcqRel) & 0x0F
+        }
+
+        /// VODKA: the turn to write one output report. The reader (`0x31`)
+        /// and the writer (`0x32`) share the handle and the sequence; taking
+        /// the number and writing the report under one lock sends the pad
+        /// one report at a time, in sequence order (upstream #3351 let the
+        /// two threads interleave, so a `0x31` could overtake a `0x32` with
+        /// a later number).
+        fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+            self.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// [`BtShared::turn`] for the reader: it waits at most [`TURN_WAIT`]
+        /// for a `0x32` in flight and then gives up (`None`; the report
+        /// waits for the next pass), so a slow stream write never holds the
+        /// pad's input reads up for long.
+        fn try_turn(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+            let asked = Instant::now();
+            loop {
+                match self.writing.try_lock() {
+                    Ok(guard) => return Some(guard),
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        return Some(poisoned.into_inner());
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        if asked.elapsed() >= TURN_WAIT {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+        }
+
+        /// Notes that an output report just went out (or gave up).
+        fn wrote(&self) {
+            let ms = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+            self.wrote_at.store(ms + 1, Ordering::Relaxed);
+        }
+
+        /// Milliseconds since the last output report, `None` before the first.
+        fn since_write_ms(&self) -> Option<u64> {
+            let at = self.wrote_at.load(Ordering::Relaxed).checked_sub(1)?;
+            let now = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Some(now.saturating_sub(at))
+        }
+    }
+
+    /// VODKA: the stream's slot after the one at `next`. When `now` is
+    /// already past it (a write that waited), the slot is one period after
+    /// `now` instead, so a late stream goes on at its pace rather than
+    /// catching up with reports back to back (upstream sent up to four in a
+    /// row). `true` when it was late.
+    pub(super) fn next_slot(next: Instant, now: Instant, period: Duration) -> (Instant, bool) {
+        let following = next + period;
+        if now >= following {
+            (now + period, true)
+        } else {
+            (following, false)
+        }
+    }
+
+    /// VODKA: how a Bluetooth pad's input reports arrive, for the log: when
+    /// the last one came, and this window's count, longest gap and the gaps
+    /// a player would feel.
+    struct InputWatch {
+        last: Instant,
+        since: Instant,
+        reports: u32,
+        longest: Duration,
+        over_50ms: u32,
+        over_100ms: u32,
+        battery: Option<(u8, u8)>,
+        /// The reader's own longest output write (its wait for the turn
+        /// included): a gap this long can be the reader's, not the pad's.
+        writing: Duration,
+        /// Output reports the reader put off for a `0x32` in flight.
+        put_off: u32,
+    }
+
+    impl InputWatch {
+        /// How often the window is logged (with `LARP_HAPTICS_LOG`).
+        const WINDOW: Duration = Duration::from_secs(5);
+
+        fn new(now: Instant) -> Self {
+            Self {
+                last: now,
+                since: now,
+                reports: 0,
+                longest: Duration::ZERO,
+                over_50ms: 0,
+                over_100ms: 0,
+                battery: None,
+                writing: Duration::ZERO,
+                put_off: 0,
+            }
+        }
+
+        fn report(&mut self, now: Instant, battery: Option<(u8, u8)>) {
+            let gap = now.saturating_duration_since(self.last);
+            self.last = now;
+            self.reports = self.reports.saturating_add(1);
+            self.longest = self.longest.max(gap);
+            if gap > Duration::from_millis(50) {
+                self.over_50ms = self.over_50ms.saturating_add(1);
+            }
+            if gap > Duration::from_millis(100) {
+                self.over_100ms = self.over_100ms.saturating_add(1);
+            }
+            if battery.is_some() {
+                self.battery = battery;
+            }
+        }
+
+        fn wrote(&mut self, took: Duration) {
+            self.writing = self.writing.max(took);
+        }
+
+        fn put_off(&mut self) {
+            self.put_off = self.put_off.saturating_add(1);
+        }
+
+        /// Logs and restarts the window once it is [`Self::WINDOW`] old.
+        fn log_window(&mut self, now: Instant, stream: Option<&BtShared>) {
+            let span = now.saturating_duration_since(self.since);
+            if span < Self::WINDOW {
+                return;
+            }
+            let (level, charging) = self.battery.unwrap_or((0xFF, 0xFF));
+            tracing::info!(
+                reports_per_s = (f64::from(self.reports) / span.as_secs_f64()).round(),
+                longest_gap_ms = self.longest.as_millis() as u64,
+                gaps_over_50ms = self.over_50ms,
+                gaps_over_100ms = self.over_100ms,
+                reader_longest_write_ms = self.writing.as_millis() as u64,
+                reader_put_off = self.put_off,
+                battery_of_10 = level,
+                charging,
+                output_wrote_ms_ago = stream.and_then(BtShared::since_write_ms),
+                "PlayStation pad over Bluetooth: input in the last 5 s"
+            );
+            *self = Self {
+                last: self.last,
+                battery: self.battery,
+                ..Self::new(now)
+            };
         }
     }
 
@@ -1405,6 +1671,11 @@ mod host {
         let mut mixed = [[0f32; 2]; bt::REPORT_FRAMES];
         let mut frames = [[0i8; 2]; bt::REPORT_FRAMES];
         let mut out = vec![0u8; output_len.max(bt::REPORT_LEN)];
+        // VODKA: `LARP_DS_BT_SHORT=1` writes each 0x32 at its own 142 bytes
+        // instead of padded to the longest output report (547 over
+        // Bluetooth), in case the padding goes over the air; back to padded
+        // if the driver refuses the short write.
+        let mut short = super::env_flag("LARP_DS_BT_SHORT");
         let period = Duration::from_nanos(bt::PERIOD_NS);
         let mut next = Instant::now();
         // Reports since the last sound: the stream starts paused.
@@ -1412,18 +1683,36 @@ mod host {
         let mut counter = 0u8;
         let (mut sent, mut failed) = (0u64, 0u64);
         let mut announced = false;
+        // VODKA: how long writes and the wait for the turn take, and how
+        // often the beat was late, for the stop line and (with
+        // LARP_HAPTICS_LOG) every 5 s.
+        let mut total = StreamStats::new(Instant::now());
+        let mut window = StreamStats::new(Instant::now());
         while !shared.stop.load(Ordering::Acquire) && !RELEASING.load(Ordering::Acquire) {
             let now = Instant::now();
             if next > now {
                 std::thread::sleep(next - now);
             }
-            next += period;
-            let now = Instant::now();
-            if now > next + period * 4 {
-                // Fell behind (a write that waited): start the beat again.
-                next = now;
+            let was_late;
+            (next, was_late) = next_slot(next, Instant::now(), period);
+            if was_late {
+                total.late += 1;
+                window.late += 1;
             }
-            if !haptics::bt_plays(shared.id) {
+            if haptics::log_enabled() && window.since.elapsed() >= Duration::from_secs(5) {
+                if window.reports > 0 {
+                    tracing::info!(
+                        reports = window.reports,
+                        average_write_ms = window.average_write_ms(),
+                        slowest_write_ms = window.slowest_write.as_secs_f64() * 1000.0,
+                        slowest_turn_wait_ms = window.slowest_wait.as_secs_f64() * 1000.0,
+                        late = window.late,
+                        "haptics: Bluetooth stream in the last 5 s"
+                    );
+                }
+                window = StreamStats::new(Instant::now());
+            }
+            if !shared.streams() || !haptics::bt_plays(shared.id) {
                 // The reader sends the rumble in its own reports meanwhile.
                 quiet = bt::TAIL_REPORTS;
                 synth = bt::RumbleSynth::new();
@@ -1431,7 +1720,7 @@ mod host {
             }
             let got = haptics::bt_take(&mut source);
             source[got..].fill([0.0; 2]);
-            let gain = haptics::gain();
+            let gain = haptics::bt_gain();
             let rumble = shared.rumble.load(Ordering::Relaxed);
             let (low, high) = ((rumble >> 16) as u16, rumble as u16);
             let mut at = 0;
@@ -1454,24 +1743,96 @@ mod host {
             for (f, m) in frames.iter_mut().zip(&mixed) {
                 *f = [bt::to_s8(m[0]), bt::to_s8(m[1])];
             }
+            let asked = Instant::now();
+            let turn = shared.turn();
+            let waited = asked.elapsed();
             let report = bt::report(shared.next_seq(), counter, &frames);
             counter = counter.wrapping_add(bt::BLOCKS as u8);
             out[..bt::REPORT_LEN].copy_from_slice(&report);
-            if write(handle, event, &out) {
-                sent += 1;
-                if !announced {
-                    announced = true;
-                    tracing::info!("haptics: streaming to a DualSense over Bluetooth (report 0x32, 3 kHz)");
+            let len = if short { bt::REPORT_LEN } else { out.len() };
+            let started = Instant::now();
+            let result = write_or_error(handle, event, &out[..len]);
+            let took = started.elapsed();
+            shared.wrote();
+            drop(turn);
+            total.note(waited, took);
+            window.note(waited, took);
+            // A write that ran into the next slot leaves the pad at least
+            // half a period before the next report all the same.
+            next = next.max(Instant::now() + period / 2);
+            match result {
+                Ok(()) => {
+                    sent += 1;
+                    if !announced {
+                        announced = true;
+                        tracing::info!(
+                            bytes = len,
+                            "haptics: streaming to a DualSense over Bluetooth (report 0x32, 3 kHz)"
+                        );
+                    }
                 }
-            } else {
-                failed += 1;
+                Err(error)
+                    if short
+                        && matches!(error, ERROR_INVALID_USER_BUFFER | ERROR_INVALID_PARAMETER) =>
+                {
+                    // The driver wants the longest report's length: pad again.
+                    short = false;
+                    failed += 1;
+                    tracing::info!(
+                        error,
+                        padded = out.len(),
+                        "haptics: the pad's driver refused a 142-byte 0x32 (LARP_DS_BT_SHORT); padding it again"
+                    );
+                }
+                Err(_) => failed += 1,
             }
         }
         haptics::bt_detach(shared.id);
         // SAFETY: ours, and no write uses it any more.
         unsafe { CloseHandle(event) };
         if announced || failed > 0 {
-            tracing::info!(sent, failed, "haptics: Bluetooth stream stopped");
+            tracing::info!(
+                sent,
+                failed,
+                late = total.late,
+                slowest_write_ms = total.slowest_write.as_secs_f64() * 1000.0,
+                slowest_turn_wait_ms = total.slowest_wait.as_secs_f64() * 1000.0,
+                "haptics: Bluetooth stream stopped"
+            );
+        }
+    }
+
+    /// VODKA: the Bluetooth stream's write times, for its log lines.
+    struct StreamStats {
+        since: Instant,
+        reports: u32,
+        writing: Duration,
+        slowest_write: Duration,
+        slowest_wait: Duration,
+        late: u64,
+    }
+
+    impl StreamStats {
+        fn new(since: Instant) -> Self {
+            Self {
+                since,
+                reports: 0,
+                writing: Duration::ZERO,
+                slowest_write: Duration::ZERO,
+                slowest_wait: Duration::ZERO,
+                late: 0,
+            }
+        }
+
+        fn note(&mut self, waited: Duration, took: Duration) {
+            self.reports = self.reports.saturating_add(1);
+            self.writing = self.writing.saturating_add(took);
+            self.slowest_write = self.slowest_write.max(took);
+            self.slowest_wait = self.slowest_wait.max(waited);
+        }
+
+        fn average_write_ms(&self) -> f64 {
+            self.writing.as_secs_f64() * 1000.0 / f64::from(self.reports.max(1))
         }
     }
 
@@ -1804,6 +2165,13 @@ mod host {
     /// `false` when it did not go out (the reader then notices a pad that
     /// went away on its own).
     fn write(handle: HANDLE, event: HANDLE, report: &[u8]) -> bool {
+        write_or_error(handle, event, report).is_ok()
+    }
+
+    /// [`write`], with the Win32 error when the report did not go out:
+    /// `WriteFile`'s own when the driver refused it at once, `WAIT_TIMEOUT`
+    /// when it waited [`WRITE_MS`], or the write's when it failed later.
+    fn write_or_error(handle: HANDLE, event: HANDLE, report: &[u8]) -> Result<(), u32> {
         // SAFETY: plain data; only the event is set.
         let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
         overlapped.hEvent = event;
@@ -1819,21 +2187,26 @@ mod host {
                 &mut overlapped,
             )
         };
-        // SAFETY: plain query.
-        if started == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
-            return false;
+        if started == 0 {
+            // SAFETY: plain query, right after the call.
+            let error = unsafe { GetLastError() };
+            if error != ERROR_IO_PENDING {
+                return Err(error);
+            }
         }
         // SAFETY: the write started above.
         if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut put, WRITE_MS, 0) } != 0 {
-            return true;
+            return Ok(());
         }
+        // SAFETY: plain query, right after the wait.
+        let error = unsafe { GetLastError() };
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
         unsafe {
             CancelIoEx(handle, &overlapped);
             GetOverlappedResult(handle, &overlapped, &mut put, 1);
         }
-        false
+        Err(error)
     }
 
     /// Opens the pads not open yet, each with a reader thread.
@@ -2026,12 +2399,7 @@ mod host {
             && super::super::haptics::is_hooked()
             // VODKA: `LARP_DS_BT_HAPTICS=0` leaves the pad on its own rumble.
             && super::super::haptics::bt_allowed())
-        .then(|| {
-            std::sync::Arc::new(BtShared {
-                id: super::super::haptics::bt_id(),
-                ..BtShared::default()
-            })
-        });
+        .then(|| std::sync::Arc::new(BtShared::new(super::super::haptics::bt_id())));
         let bt_thread = bt.as_ref().and_then(|shared| {
             let (shared, raw, len) = (shared.clone(), handle as usize, reports.output);
             std::thread::Builder::new()
@@ -2041,10 +2409,16 @@ mod host {
                 .ok()
         });
         let bt = if bt_thread.is_some() { bt } else { None };
-        // Whether the pad's reports leave the actuators to the stream now.
+        // VODKA: Bluetooth input health for the log (quiet gaps always,
+        // the 5-second window with LARP_HAPTICS_LOG).
+        let mut input = InputWatch::new(Instant::now());
+        // VODKA: the link's check, until it decided (BtShared::ready).
+        let mut link = bt.as_ref().map(|_| super::LinkCheck::new());
+        // Whether the pad's reports leave the actuators to the stream now
+        // (VODKA: only once the link passed its check, and while it keeps up).
         let audio = || {
             bt.as_deref()
-                .filter(|s| super::super::haptics::bt_plays(s.id))
+                .filter(|s| s.streams() && super::super::haptics::bt_plays(s.id))
         };
         let mut sent_audio = false;
         // Clear any leftover adaptive-trigger resistance from a previous
@@ -2078,15 +2452,29 @@ mod host {
                 AudioPath::Jack
             };
             let need_path = wanted_path != sent_path;
-            if (need_rumble
+            let need_report = (need_rumble
                 || wanted_triggers != sent_triggers
                 || need_lightbar
                 || need_mode_switch
                 || streaming.is_some() != sent_audio
                 || need_path)
                 && reports.output > 0
-                && !wrote.is_null()
-            {
+                && !wrote.is_null();
+            // VODKA: over Bluetooth, the turn with the haptics writer first
+            // (BtShared::try_turn). Without it within TURN_WAIT the report
+            // waits for the next pass, and nothing is marked sent.
+            let writing = Instant::now();
+            let turn = match bt.as_deref() {
+                Some(shared) if need_report => match shared.try_turn() {
+                    Some(guard) => Some(Some(guard)),
+                    None => {
+                        input.put_off();
+                        Some(None)
+                    }
+                },
+                _ => None,
+            };
+            if need_report && !matches!(turn, Some(None)) {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
                 sent = if usb_haptics { (0, 0) } else { wanted };
                 sent_triggers = wanted_triggers;
@@ -2137,11 +2525,22 @@ mod host {
                         }
                     );
                 }
-                if let Some(shared) = streaming {
-                    super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+                // VODKA: in turn with the Bluetooth writer (taken above).
+                let went = if let Some(shared) = bt.as_deref() {
+                    if streaming.is_some() {
+                        super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+                    }
+                    let went = write(handle, wrote, &report);
+                    shared.wrote();
+                    went
+                } else {
+                    write(handle, wrote, &report)
+                };
+                drop(turn);
+                if bluetooth {
+                    input.wrote(writing.elapsed());
                 }
-                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
-                {
+                if !went && !write_failed && !RELEASING.load(Ordering::Acquire) {
                     write_failed = true;
                     tracing::info!(
                         pad = kind.name(),
@@ -2177,9 +2576,13 @@ mod host {
                 };
             }
             loop {
+                // VODKA: while the Bluetooth stream may play, wake after
+                // STALL_MS of silence as well, to stop a stream the link
+                // cannot carry before the player loses the controls.
+                let guarding = bt.as_deref().is_some_and(BtShared::streams);
+                let wait = if guarding { STALL_MS } else { QUIET_MS };
                 // SAFETY: the read started above.
-                let done =
-                    unsafe { GetOverlappedResultEx(handle, &overlapped, &mut got, QUIET_MS, 0) };
+                let done = unsafe { GetOverlappedResultEx(handle, &overlapped, &mut got, wait, 0) };
                 if done != 0 {
                     if got == 0 {
                         break 'pad "read nothing";
@@ -2202,11 +2605,45 @@ mod host {
                     }
                     break 'pad "exiting";
                 }
+                if guarding {
+                    let silent = input.last.elapsed();
+                    if let Some(shared) = bt.as_deref()
+                        && shared.since_write_ms().is_some_and(|ms| ms < 300)
+                    {
+                        shared.gave_up.store(true, Ordering::Release);
+                        tracing::info!(
+                            silent_ms = silent.as_millis() as u64,
+                            "PlayStation pad over Bluetooth: its input stalled while the HD haptics stream played; this connection goes back to the pad's own rumble"
+                        );
+                    }
+                    if silent < Duration::from_millis(QUIET_MS.into()) {
+                        continue;
+                    }
+                }
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
                 touchpad.reset();
                 set(None, Some(None));
-                if !full_reports(handle, kind, &mut reports.feature) {
+                let asked = Instant::now();
+                let answered = full_reports(handle, kind, &mut reports.feature);
+                if bluetooth {
+                    // VODKA: every silence a player feels, for Bluetooth
+                    // checks (the pad sends hundreds of reports a second).
+                    // SAFETY: plain query, right after the failed call.
+                    let error = if answered { 0 } else { unsafe { GetLastError() } };
+                    let (level, charging) = input.battery.unwrap_or((0xFF, 0xFF));
+                    tracing::info!(
+                        silent_ms = input.last.elapsed().as_millis() as u64,
+                        output_wrote_ms_ago = bt.as_deref().and_then(BtShared::since_write_ms),
+                        probe_ms = asked.elapsed().as_millis() as u64,
+                        answered,
+                        error,
+                        battery_of_10 = level,
+                        charging,
+                        "PlayStation pad over Bluetooth went quiet"
+                    );
+                }
+                if !answered {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
                     unsafe {
@@ -2217,6 +2654,46 @@ mod host {
                 }
             }
             let report = &reports.input[..got as usize];
+            if bluetooth {
+                let now = Instant::now();
+                input.report(now, battery(kind, report, bluetooth));
+                if super::super::haptics::log_enabled() {
+                    input.log_window(now, bt.as_deref());
+                }
+                // VODKA: decide once whether this link can carry the stream.
+                if let (Some(check), Some(shared)) = (link.as_mut(), bt.as_deref()) {
+                    let min = min_link_rate();
+                    match check.report(now, min) {
+                        super::LinkVerdict::Pending => {}
+                        super::LinkVerdict::Fast(rate) => {
+                            link = None;
+                            shared.ready.store(true, Ordering::Release);
+                            tracing::info!(
+                                reports_per_s = rate.round(),
+                                "PlayStation pad over Bluetooth: the link is fast enough for the HD haptics stream"
+                            );
+                        }
+                        super::LinkVerdict::Slow(rate) if super::super::haptics::bt_forced() => {
+                            link = None;
+                            shared.ready.store(true, Ordering::Release);
+                            tracing::info!(
+                                reports_per_s = rate.round(),
+                                min,
+                                "PlayStation pad over Bluetooth: the link looks too slow for the HD haptics stream; streaming anyway (LARP_DS_BT_HAPTICS=1)"
+                            );
+                        }
+                        super::LinkVerdict::Slow(rate) => {
+                            link = None;
+                            shared.gave_up.store(true, Ordering::Release);
+                            tracing::info!(
+                                reports_per_s = rate.round(),
+                                min,
+                                "PlayStation pad over Bluetooth: the link is too slow for the HD haptics stream (its input would drop out); the pad keeps its own rumble. A faster Bluetooth adapter, or USB, plays the haptics"
+                            );
+                        }
+                    }
+                }
+            }
             if wired_dualsense {
                 headphones = headphones_in(kind, report, bluetooth);
             }
@@ -2335,10 +2812,18 @@ mod host {
             right: effect_off(),
         };
         let mut report = rumble_report_with_lightbar(kind, bluetooth, output_len, 0, 0, off, None);
-        if let Some(shared) = audio {
+        // VODKA: in turn with the Bluetooth writer, which may still run when
+        // this is the first report of a connection.
+        let went = if let Some(shared) = audio {
+            let _turn = shared.turn();
             super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
-        }
-        if !write(handle, wrote, &report) {
+            let went = write(handle, wrote, &report);
+            shared.wrote();
+            went
+        } else {
+            write(handle, wrote, &report)
+        };
+        if !went {
             tracing::debug!(
                 pad = kind.name(),
                 bluetooth,
@@ -2575,6 +3060,74 @@ mod tests {
         assert_eq!(audio_path(true, false), AudioPath::Speaker);
         assert_eq!(audio_path(true, true), AudioPath::Jack);
         assert_eq!(audio_path(false, false), AudioPath::Jack);
+    }
+
+    #[test]
+    fn the_battery_is_read_where_each_link_puts_it() {
+        let mut usb = vec![0u8; 64];
+        usb[0] = 0x01;
+        usb[53] = 0x17; // charging, level 7
+        assert_eq!(battery(Sony::DualSense, &usb, false), Some((7, 1)));
+        let mut bt = vec![0u8; 78];
+        bt[0] = 0x31;
+        bt[54] = 0x09; // on battery, level 9
+        assert_eq!(battery(Sony::DualSense, &bt, true), Some((9, 0)));
+        // The wrong report for the link, another pad, or too short: unknown.
+        assert_eq!(battery(Sony::DualSense, &usb, true), None);
+        assert_eq!(battery(Sony::DualShock4, &usb, false), None);
+        assert_eq!(battery(Sony::DualSense, &bt[..40], true), None);
+    }
+
+    #[test]
+    fn a_slow_bluetooth_link_keeps_the_pad_on_its_own_rumble() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let run = |every: Duration| {
+            let mut check = LinkCheck::new();
+            let mut at = t0;
+            loop {
+                match check.report(at, LinkCheck::MIN_RATE) {
+                    LinkVerdict::Pending => at += every,
+                    verdict => return (verdict, at - t0),
+                }
+            }
+        };
+        // A good link: a report every 4 ms, 250 a second.
+        let (verdict, took) = run(Duration::from_millis(4));
+        assert!(matches!(verdict, LinkVerdict::Fast(rate) if (rate - 250.0).abs() < 1.0), "{verdict:?}");
+        assert!(took >= LinkCheck::SPAN && took < LinkCheck::SPAN + Duration::from_millis(10));
+        // The adapter seen on 11.12.2026: one every ~30 ms, 33 a second.
+        let (verdict, _) = run(Duration::from_millis(30));
+        assert!(matches!(verdict, LinkVerdict::Slow(rate) if (rate - 33.3).abs() < 1.0), "{verdict:?}");
+        // Nothing is decided before the span, however fast the reports come.
+        let mut check = LinkCheck::new();
+        for i in 0..1000 {
+            assert_eq!(check.report(t0 + Duration::from_micros(i), 100.0), LinkVerdict::Pending);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_late_bluetooth_stream_does_not_catch_up_in_a_burst() {
+        use std::time::{Duration, Instant};
+        let period = Duration::from_nanos(super::super::bt_haptics::PERIOD_NS);
+        let t0 = Instant::now();
+        // On time: the next slot follows the last one exactly.
+        assert_eq!(super::host::next_slot(t0, t0, period), (t0 + period, false));
+        assert_eq!(
+            super::host::next_slot(t0, t0 + period / 2, period),
+            (t0 + period, false)
+        );
+        // A write that took three periods: one period from now, not three
+        // reports back to back to make up the missed slots.
+        let now = t0 + period * 3;
+        let (next, late) = super::host::next_slot(t0, now, period);
+        assert!(late);
+        assert_eq!(next, now + period);
+        // Each following report then keeps a full period's distance.
+        let (after, late) = super::host::next_slot(next, next, period);
+        assert!(!late);
+        assert_eq!(after - next, period);
     }
 
     #[test]

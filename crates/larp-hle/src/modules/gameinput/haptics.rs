@@ -1142,6 +1142,37 @@ pub(super) fn gain() -> f32 {
     f32::from_bits(GAIN.load(Ordering::Relaxed))
 }
 
+/// Whether `LARP_HAPTICS_LOG` asked for the periodic haptics lines.
+pub(super) fn log_enabled() -> bool {
+    LOG.load(Ordering::Relaxed)
+}
+
+/// VODKA: the Bluetooth stream's gain, linear: `LARP_DS_BT_GAIN_DB` when it
+/// is a number (clamped to -24..+24 dB like the actuator gain), else the
+/// actuators' [`gain`]. Over Bluetooth the pad drives its actuators from its
+/// battery, and #3351 was only tried at the old +8 dB there.
+pub(super) fn bt_gain() -> f32 {
+    static BT_GAIN: std::sync::LazyLock<Option<f32>> = std::sync::LazyLock::new(|| {
+        let text = std::env::var("LARP_DS_BT_GAIN_DB").ok();
+        let linear = bt_gain_from_text(text.as_deref());
+        if let Some(linear) = linear {
+            tracing::info!(
+                db = 20.0 * linear.log10(),
+                "haptics: Bluetooth stream gain from LARP_DS_BT_GAIN_DB"
+            );
+        }
+        linear
+    });
+    (*BT_GAIN).unwrap_or_else(gain)
+}
+
+/// `LARP_DS_BT_GAIN_DB`'s text as a linear gain, clamped like the actuator
+/// gain; `None` (follow the actuators) when it is unset or not a number.
+fn bt_gain_from_text(text: Option<&str>) -> Option<f32> {
+    text.and_then(|v| v.trim().parse::<f32>().ok())
+        .and_then(linear_gain)
+}
+
 /// VODKA: whether a Bluetooth DualSense may stream the haptics at all
 /// (`LARP_DS_BT_HAPTICS`, read once). Unset, it follows `LARP_DS_HAPTICS`;
 /// `0`/`off` keeps every Bluetooth pad on its own rumble reports, with no
@@ -1162,6 +1193,17 @@ pub(super) fn bt_allowed() -> bool {
 /// `LARP_DS_BT_HAPTICS`'s text: only an explicit off turns the stream off.
 fn bt_allowed_from(raw: Option<&str>) -> bool {
     parse_haptics_setting(raw) != HapticsSetting::Off
+}
+
+/// VODKA: `LARP_DS_BT_HAPTICS=1` (on/true/yes): stream to a Bluetooth
+/// DualSense even when its link looks too slow for it at connect. The guard
+/// that stops a stream the link cannot carry still applies.
+pub(super) fn bt_forced() -> bool {
+    static FORCED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        parse_haptics_setting(std::env::var("LARP_DS_BT_HAPTICS").ok().as_deref())
+            == HapticsSetting::ForceOn
+    });
+    *FORCED
 }
 
 /// Updates the USB actuator gain live in dB (clamped to `-24..=24` dB).
@@ -2752,6 +2794,18 @@ mod tests {
         assert!(close(gain_from_text(Some("0")), 1.0));
         for junk in [None, Some(""), Some("x"), Some("NaN"), Some("inf")] {
             assert!(close(gain_from_text(junk), db(DEFAULT_GAIN_DB)), "{junk:?}");
+        }
+    }
+
+    #[test]
+    fn the_bluetooth_gain_follows_the_actuators_unless_set() {
+        let db = |db: f32| 10f32.powf(db / 20.0);
+        let close = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-4);
+        assert!(close(bt_gain_from_text(Some("8")), db(8.0)));
+        assert!(close(bt_gain_from_text(Some(" -6 ")), db(-6.0)));
+        assert!(close(bt_gain_from_text(Some("40")), db(24.0)), "clamped like the actuators");
+        for unset in [None, Some(""), Some("x"), Some("NaN"), Some("inf")] {
+            assert_eq!(bt_gain_from_text(unset), None, "{unset:?}");
         }
     }
 }
