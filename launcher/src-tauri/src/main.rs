@@ -323,6 +323,42 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 #[used]
 static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
 
+#[cfg(windows)]
+fn window_error_message(error: &str, runtime_available: bool) -> String {
+    let mut message = format!("VODKA could not open the launcher window.\n\n{error}");
+    if !runtime_available {
+        message.push_str(
+            "\n\nThe launcher uses Microsoft Edge WebView2 to display its interface. \
+             Windows could not detect the runtime. Install or repair the Evergreen WebView2 Runtime, \
+             then reopen the launcher.\n\nhttps://developer.microsoft.com/en-us/microsoft-edge/webview2/",
+        );
+    }
+    message
+}
+
+#[cfg(windows)]
+fn show_window_error(error: &tauri::Error) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::{HSTRING, w};
+
+    let message = window_error_message(&error.to_string(), tauri::webview_version().is_ok());
+    // The webview failed to open, so there is no parent window or web UI to show this error.
+    unsafe {
+        let _ = MessageBoxW(None, &HSTRING::from(message), w!("VODKA Launcher"), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn webview_guidance_only_appears_when_runtime_detection_fails() {
+    let missing = window_error_message("window creation failed", false);
+    assert!(missing.contains("window creation failed"));
+    assert!(missing.contains("Evergreen WebView2 Runtime"));
+    let other = window_error_message("access denied", true);
+    assert!(other.contains("access denied"));
+    assert!(!other.contains("WebView2"));
+}
+
 fn main() {
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
@@ -350,9 +386,14 @@ fn main() {
                 runner: process::Runner::default(),
             });
             let window = &app.config().app.windows[0];
-            tauri::WebviewWindowBuilder::from_config(app, window)?
+            let result = tauri::WebviewWindowBuilder::from_config(app, window)?
                 .data_directory(webview_data)
-                .build()?;
+                .build();
+            #[cfg(windows)]
+            if let Err(error) = &result {
+                show_window_error(error);
+            }
+            result?;
             Ok(())
         })
         .on_window_event(|window, event| {
