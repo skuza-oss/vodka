@@ -63,14 +63,42 @@ fn is_mouse_button(vk: u8) -> bool {
 /// virtual key: a press the 8 ms poll races with is still seen, and a
 /// release is the real button-up.
 static LATCHED: AtomicU32 = AtomicU32::new(0);
+/// Mouse-button down edges latched for one poll so fast clicks pressed and
+/// released during a frame hitch are still delivered.
+static TAP_LATCH: AtomicU32 = AtomicU32::new(0);
+static TAP_AT_MS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+const TAP_KEEP_MS: u64 = 500;
+
+fn tap_now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    Instant::now().duration_since(*START.get_or_init(Instant::now)).as_millis() as u64
+}
 
 fn latched(vk: u8) -> bool {
     LATCHED.load(Relaxed) & (1 << vk) != 0
 }
 
+fn take_button_taps(now_ms: u64) -> u32 {
+    let bits = TAP_LATCH.swap(0, Relaxed);
+    if bits == 0 {
+        return 0;
+    }
+    let mut fresh = 0u32;
+    for vk in [1u8, 2, 4, 5, 6] {
+        if bits & (1 << vk) != 0 {
+            let at = TAP_AT_MS[usize::from(vk)].load(Relaxed);
+            if now_ms.saturating_sub(at) <= TAP_KEEP_MS {
+                fresh |= 1 << vk;
+            }
+        }
+    }
+    fresh
+}
+
 /// Forgets every button: the focus is gone, so no button-up is coming.
 pub(crate) fn forget_buttons() {
     LATCHED.store(0, Relaxed);
+    TAP_LATCH.store(0, Relaxed);
 }
 
 /// A mouse message from the window's loop. Returns whether it was a button's.
@@ -91,6 +119,10 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
     };
     if held {
         LATCHED.fetch_or(1 << vk, Relaxed);
+        if usize::from(vk) < TAP_AT_MS.len() {
+            TAP_AT_MS[usize::from(vk)].store(tap_now_ms(), Relaxed);
+            TAP_LATCH.fetch_or(1 << vk, Relaxed);
+        }
     } else {
         LATCHED.fetch_and(!(1 << vk), Relaxed);
     }
@@ -1514,13 +1546,15 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let swallowed = SWALLOWED.fetch_and(physical, Relaxed) & physical;
     let ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
-    static START: OnceLock<Instant> = OnceLock::new();
-    let ms = now.duration_since(*START.get_or_init(|| now)).as_millis() as u64;
+    let ms = tap_now_ms();
+    let button_taps = if ui == UiMode::None { take_button_taps(ms) } else { 0 };
     let wheel_key = wheel().poll(ms);
     let held = |vk: u8| match vk {
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ if is_mouse_button(vk) => {
+            swallowed & (1 << vk) == 0 && (latched(vk) || (physical | button_taps) & (1 << vk) != 0)
+        }
         _ => key_held(keys, vk),
     };
 
@@ -1757,6 +1791,120 @@ fn lock_sprint() -> MutexGuard<'static, Sprint> {
 static UI_WAS_ON: AtomicBool = AtomicBool::new(false);
 /// Mouse buttons held since a menu let the mouse go: ignored until let go.
 static SWALLOWED: AtomicU32 = AtomicU32::new(0);
+/// Whether the user is currently dragging/resizing the window frame.
+static SIZING_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Cursor confinement state (adapted from FiveNine/truekeys@496a1d9): keeps the
+/// Windows cursor inside the game window's client rectangle while focused,
+/// without overriding a tighter mouselook pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfineAct {
+    Keep,
+    Clip([i32; 4]),
+    Open,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Confine {
+    ours: Option<([i32; 4], Option<[i32; 4]>)>,
+    retry_at: u64,
+}
+
+impl Confine {
+    const RETRY_MS: u64 = 100;
+
+    const fn new() -> Self {
+        Self { ours: None, retry_at: 0 }
+    }
+
+    fn pinned(r: [i32; 4]) -> bool {
+        r[2] - r[0] <= 4 || r[3] - r[1] <= 4
+    }
+
+    fn inside(r: [i32; 4], of: [i32; 4]) -> bool {
+        r[0] >= of[0] && r[1] >= of[1] && r[2] <= of[2] && r[3] <= of[3]
+    }
+
+    fn step(&mut self, now: u64, clip: Option<[i32; 4]>, client: [i32; 4], free: bool, confine: bool) -> ConfineAct {
+        let is_pin = clip.is_some_and(Self::pinned);
+        let ours = self.ours.filter(|&(_, got)| got == clip);
+        if ours.is_none() {
+            self.ours = None;
+        }
+        if !confine {
+            return if ours.is_some() {
+                self.ours = None;
+                ConfineAct::Open
+            } else {
+                ConfineAct::Keep
+            };
+        }
+        if free && is_pin {
+            self.ours = Some((client, None));
+            return ConfineAct::Clip(client);
+        }
+        if clip.is_some_and(|r| Self::inside(r, client)) {
+            return ConfineAct::Keep;
+        }
+        if now < self.retry_at {
+            return ConfineAct::Keep;
+        }
+        self.retry_at = now + Self::RETRY_MS;
+        self.ours = Some((client, None));
+        ConfineAct::Clip(client)
+    }
+
+    fn set(&mut self, got: Option<[i32; 4]>) {
+        if let Some((wanted, _)) = self.ours {
+            self.ours = Some((wanted, got));
+        }
+    }
+}
+
+fn update_cursor_confinement(hwnd: HWND, confine: bool, free: bool) {
+    static CONFINE: OnceLock<Mutex<Confine>> = OnceLock::new();
+    let mut state = CONFINE.get_or_init(|| Mutex::new(Confine::new())).lock().unwrap_or_else(|e| e.into_inner());
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain Win32 queries on a window of this process.
+    let client = unsafe {
+        if wm::GetClientRect(hwnd, &mut rect) == 0 || rect.right <= 0 || rect.bottom <= 0 {
+            return;
+        }
+        let mut tl = POINT { x: 0, y: 0 };
+        let mut br = POINT { x: rect.right, y: rect.bottom };
+        if windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut tl) == 0
+            || windows_sys::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut br) == 0
+        {
+            return;
+        }
+        [tl.x, tl.y, br.x, br.y]
+    };
+    let current_clip = unsafe {
+        let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if wm::GetClipCursor(&mut c) != 0 {
+            Some([c.left, c.top, c.right, c.bottom])
+        } else {
+            None
+        }
+    };
+    match state.step(tap_now_ms(), current_clip, client, free, confine) {
+        ConfineAct::Keep => {}
+        ConfineAct::Open => {
+            // SAFETY: releases any cursor clip we set.
+            unsafe { wm::ClipCursor(std::ptr::null()) };
+        }
+        ConfineAct::Clip(r) => {
+            let clip_rect = RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] };
+            // SAFETY: clips cursor to the game's client rectangle.
+            unsafe { wm::ClipCursor(&clip_rect) };
+            let got = unsafe {
+                let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                (wm::GetClipCursor(&mut c) != 0).then_some([c.left, c.top, c.right, c.bottom])
+            };
+            state.set(got);
+        }
+    }
+}
 
 /// The windows' message handler (`larp_gpu::on_window_input`): mouse
 /// buttons and the wheel noted, the buttons forgotten with the focus, and
@@ -1793,8 +1941,29 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
     {
         super::note_input(super::LastInput::KeyboardMouse);
     }
-    // The title's menus and map: the cursor shows and is theirs.
+    // Keep the Windows cursor confined to the game window's client area while
+    // focused and not resizing/unlocked/in F10 menu (FiveNine/truekeys@496a1d9).
+    match message {
+        wm::WM_ENTERSIZEMOVE => SIZING_WINDOW.store(true, Relaxed),
+        wm::WM_EXITSIZEMOVE => SIZING_WINDOW.store(false, Relaxed),
+        wm::WM_KILLFOCUS => {
+            SIZING_WINDOW.store(false, Relaxed);
+            // SAFETY: release cursor clip when focus leaves the game window.
+            unsafe { wm::ClipCursor(std::ptr::null()) };
+        }
+        _ => {}
+    }
+    let hwnd_raw = hwnd as HWND;
     let ui = crate::mouselook::ui_mode();
+    let unlocked = USER_UNLOCKED.load(Relaxed) || MENU_OPEN.load(Relaxed) || SIZING_WINDOW.load(Relaxed);
+    let focused = unsafe { wm::GetForegroundWindow() == hwnd_raw };
+    if matches!(
+        message,
+        wm::WM_MOUSEMOVE | wm::WM_SETCURSOR | wm::WM_SETFOCUS | wm::WM_ACTIVATE | wm::WM_EXITSIZEMOVE | wm::WM_LBUTTONDOWN | wm::WM_RBUTTONDOWN
+    ) {
+        update_cursor_confinement(hwnd_raw, focused && !unlocked, ui != UiMode::None);
+    }
+    // The title's menus and map: the cursor shows and is theirs.
     if ui != UiMode::None {
         match message {
             wm::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == wm::HTCLIENT => {
@@ -2266,5 +2435,34 @@ mod tests {
             .find(|(k, _)| *k == larp_core::pad::PadControl::A)
             .map(|(_, v)| v)
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn cursor_confinement_clips_to_client_and_releases_on_unlock() {
+        let mut c = Confine::new();
+        let client = [100, 100, 1380, 820];
+        let desktop = [0, 0, 3840, 1080];
+        assert_eq!(c.step(1000, Some(desktop), client, false, true), ConfineAct::Clip(client));
+        c.set(Some(client));
+        assert_eq!(c.step(1016, Some(client), client, false, true), ConfineAct::Keep);
+        // Tighter mouselook pin stays untouched in-world, but is widened in menus.
+        let pin = [739, 459, 741, 461];
+        assert_eq!(c.step(1032, Some(pin), client, false, true), ConfineAct::Keep);
+        assert_eq!(c.step(1048, Some(pin), client, true, true), ConfineAct::Clip(client));
+        c.set(Some(client));
+        // Losing focus / F6 unlock releases only our clip.
+        assert_eq!(c.step(1064, Some(client), client, false, false), ConfineAct::Open);
+        assert_eq!(c.step(1080, Some(desktop), client, false, false), ConfineAct::Keep);
+    }
+
+    #[test]
+    fn mouse_button_hitch_tap_is_delivered_once_within_window() {
+        forget_buttons();
+        assert!(note_button(wm::WM_LBUTTONDOWN, 0));
+        assert!(note_button(wm::WM_LBUTTONUP, 0));
+        let now = tap_now_ms();
+        assert_eq!(take_button_taps(now) & (1 << 1), 1 << 1);
+        assert_eq!(take_button_taps(now) & (1 << 1), 0);
+        forget_buttons();
     }
 }
