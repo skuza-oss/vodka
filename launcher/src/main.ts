@@ -319,6 +319,17 @@ function dlssFgStackState(): {
   return { checked: true, dlssReady, streamlineReady, mfgReady, missingIds }
 }
 
+/** DualSense rows that do nothing while DualSense Haptics is off (LARP_DS_HAPTICS=0). */
+const dualsenseHapticsDependents = new Set<string>([
+  'dsHapticsGain',
+  'dsRumbleMix',
+  'dsBtHaptics',
+  'dsPs5Layers',
+  'dsSpeaker',
+  'dsSpeakerGain',
+  'dsPoliceRadio',
+])
+
 /** Contextual dimming rules inspired by Downhill Revived (`when` + `offHint`). */
 function getFieldDimState(key: string): { disabled: boolean; offHint?: string } {
   const up = settingValue('upscaler')
@@ -349,6 +360,12 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
+  }
+  if (dualsenseHapticsDependents.has(key)) {
+    if (!config.launch.dsHaptics) return { disabled: true, offHint: t('Only when DualSense Haptics is on.') }
+    if ((key === 'dsSpeakerGain' || key === 'dsPoliceRadio') && !config.launch.dsSpeaker) {
+      return { disabled: true, offHint: t('Only when Controller Speaker is on.') }
+    }
   }
   return { disabled: false }
 }
