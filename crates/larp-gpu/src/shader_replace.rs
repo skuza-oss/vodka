@@ -166,8 +166,8 @@ struct File {
     views: Vec<View>,
     /// Its `.views` file has a `heap` line: it picks structures from the view heap.
     heap: bool,
-    /// Its `.interface` file, for a program that does not translate.
     interface: Option<Interface>,
+    od: Option<Box<File>>,
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -259,6 +259,16 @@ pub(crate) fn identity() -> [u8; 32] {
                         }
                         hash.update(&[u8::from(*cmp)]);
                     }
+                }
+                None => {
+                    hash.update(&[0]);
+                }
+            }
+            match &file.od {
+                Some(od) => {
+                    hash.update(&[1]);
+                    hash.update(&(od.bytes.len() as u64).to_le_bytes());
+                    hash.update(&od.bytes);
                 }
                 None => {
                     hash.update(&[0]);
@@ -403,16 +413,46 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
             tracing::warn!(file = %path.display(), "shader replacement interface refused: {why}");
         }
     }
+    attach_variants(dir, &mut files, &mut refused);
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
         usable = files.len(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
+        with_od = files.values().filter(|f| f.od.is_some()).count(),
         refused,
         "shader replacements: folder read"
     );
     Ok(files)
+}
+
+fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Option<File> {
+    if !path.is_file() {
+        return None;
+    }
+    match load(path) {
+        Ok((_, mut variant)) => {
+            variant.views.clone_from(&base.views);
+            variant.interface.clone_from(&base.interface);
+            variant.heap = base.heap;
+            Some(variant)
+        }
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %path.display(), "{label} shader replacement refused: {why}");
+            None
+        }
+    }
+}
+
+fn attach_variants(dir: &Path, files: &mut HashMap<ReplacementKey, File>, refused: &mut u64) {
+    for file in files.values_mut() {
+        let fname = file.path.file_name().expect("loaded from the folder").to_owned();
+        if let Some(od) = load_variant(&dir.join("nvidia-od").join(&fname), file, "-Od", refused) {
+            file.od = Some(Box::new(od));
+        }
+    }
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
@@ -557,6 +597,7 @@ fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
         views: Vec::new(),
         heap: false,
         interface: None,
+        od: None,
     };
     Ok(((hash, stage), file))
 }
@@ -707,11 +748,109 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
-/// Puts the replacement for program `hash` of `stage`, if the folder has a
-/// usable one, in place of `host`'s code, with the structure views it
-/// declares added to the interface. The file's path when it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NvidiaShadowPolicy {
+    UseO3,
+    UseOd,
+    SkipByOverride,
+    SkipMissingOd,
+}
+
+fn nvidia_shadow_policy(
+    hash: &str,
+    stage: &str,
+    env_override: Option<&str>,
+    driver_version: Option<u32>,
+    is_blackwell: bool,
+    has_od: bool,
+) -> NvidiaShadowPolicy {
+    if stage != "compute" || hash != "191ecaed66eea3b1" {
+        return NvidiaShadowPolicy::UseO3;
+    }
+    match env_override.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "o3" | "on") => return NvidiaShadowPolicy::UseO3,
+        Some("od") => {
+            return if has_od {
+                NvidiaShadowPolicy::UseOd
+            } else {
+                NvidiaShadowPolicy::UseO3
+            };
+        }
+        Some("0" | "off" | "skip") => return NvidiaShadowPolicy::SkipByOverride,
+        _ => {}
+    }
+    if is_blackwell && driver_version.is_some_and(|v| (61600..62100).contains(&v)) {
+        return if has_od {
+            NvidiaShadowPolicy::UseOd
+        } else {
+            NvidiaShadowPolicy::SkipMissingOd
+        };
+    }
+    NvidiaShadowPolicy::UseO3
+}
+
+fn initialized_nvidia_shadow_info<T>(
+    cell: &OnceLock<Option<T>>,
+    inspect: impl FnOnce(&T) -> (Option<u32>, bool),
+) -> (Option<u32>, bool) {
+    match crate::host::initialized(cell) {
+        Some(host) => inspect(host),
+        None => (None, false),
+    }
+}
+
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
-    let file = file(hash, stage)?;
+    let base = file(hash, stage)?;
+    let od_variant = base.od.as_deref();
+    let env = std::env::var("LARP_NVIDIA_SHADOW_REPLACE").ok();
+    let file = if stage == "compute" && hash == "191ecaed66eea3b1" {
+        let (ver, blackwell) = initialized_nvidia_shadow_info(crate::host::host_cell(), |h| {
+            (h.nvidia_driver_version(), h.is_nvidia_blackwell())
+        });
+        match nvidia_shadow_policy(hash, stage, env.as_deref(), ver, blackwell, od_variant.is_some()) {
+            NvidiaShadowPolicy::SkipByOverride => {
+                tracing::warn!(hash, "shader replacement skipped by LARP_NVIDIA_SHADOW_REPLACE override");
+                return None;
+            }
+            NvidiaShadowPolicy::SkipMissingOd => {
+                if let Some(version) = ver {
+                    tracing::warn!(
+                        hash,
+                        driver = format_args!("{}.{:02}", version / 100, version % 100),
+                        "shader replacement skipped on NVIDIA Blackwell 616-620 driver (nvidia-od sidecar missing; set LARP_NVIDIA_SHADOW_REPLACE=1 to force)"
+                    );
+                } else {
+                    tracing::warn!(hash, "shader replacement skipped (nvidia-od sidecar missing)");
+                }
+                return None;
+            }
+            NvidiaShadowPolicy::UseOd => {
+                let driver = ver.map_or_else(|| "override".to_owned(), |v| format!("{}.{:02}", v / 100, v % 100));
+                tracing::info!(
+                    hash,
+                    driver = %driver,
+                    "shader replacement using -Od variant for 191ecaed66eea3b1 on NVIDIA Blackwell 616-620 driver to avoid compiler OOM"
+                );
+                od_variant?
+            }
+            NvidiaShadowPolicy::UseO3 => {
+                if env
+                    .as_deref()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("od"))
+                    && od_variant.is_none()
+                {
+                    tracing::warn!(
+                        hash,
+                        stage,
+                        "LARP_NVIDIA_SHADOW_REPLACE=od requested, but nvidia-od variant is missing; falling back to default replacement"
+                    );
+                }
+                base
+            }
+        }
+    } else {
+        base
+    };
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
@@ -950,7 +1089,11 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReplacementHash, key, retired};
+    use std::sync::OnceLock;
+    use super::{
+        NvidiaShadowPolicy, ReplacementHash, initialized_nvidia_shadow_info, key,
+        nvidia_shadow_policy, retired,
+    };
 
     #[test]
     fn retired_replacements_match_whole_names_only() {
@@ -972,5 +1115,92 @@ mod tests {
         for invalid in ["0000CAED66EEA3B1", "0000caed66eea3", "0000caed66eea3bZ"] {
             assert!(ReplacementHash::parse(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn nvidia_shadow_policy_guards_blackwell_616_to_620() {
+        let hash = "191ecaed66eea3b1";
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(61692), true, true),
+            NvidiaShadowPolicy::UseOd
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(61600), true, true),
+            NvidiaShadowPolicy::UseOd
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(62099), true, true),
+            NvidiaShadowPolicy::UseOd
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(61692), true, false),
+            NvidiaShadowPolicy::SkipMissingOd
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(62100), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(59144), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", None, Some(61692), false, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy("0000caed66eea3b1", "compute", None, Some(61692), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "pixel", None, Some(61692), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+    }
+
+    #[test]
+    fn nvidia_shadow_policy_respects_env_overrides() {
+        let hash = "191ecaed66eea3b1";
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("1"), Some(61692), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("O3"), Some(61692), true, true),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("od"), Some(59144), false, true),
+            NvidiaShadowPolicy::UseOd
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("od"), Some(59144), false, false),
+            NvidiaShadowPolicy::UseO3
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("0"), Some(59144), false, true),
+            NvidiaShadowPolicy::SkipByOverride
+        );
+        assert_eq!(
+            nvidia_shadow_policy(hash, "compute", Some("skip"), Some(61692), true, true),
+            NvidiaShadowPolicy::SkipByOverride
+        );
+    }
+
+    #[test]
+    fn shadow_info_does_not_initialize_uninitialized_host() {
+        let empty: OnceLock<Option<u32>> = OnceLock::new();
+        let mut called = false;
+        let result = initialized_nvidia_shadow_info(&empty, |_| {
+            called = true;
+            (Some(61692), true)
+        });
+        assert!(!called);
+        assert_eq!(result, (None, false));
+
+        let ready: OnceLock<Option<u32>> = OnceLock::new();
+        let _ = ready.set(Some(61692));
+        let result = initialized_nvidia_shadow_info(&ready, |v| (Some(*v), true));
+        assert_eq!(result, (Some(61692), true));
     }
 }
