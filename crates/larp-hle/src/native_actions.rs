@@ -37,8 +37,8 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::modules::gameinput::menumouse::UiMode;
 use crate::modules::gameinput::mnk;
+use crate::vehicle::Seat;
 
 /// The build these RVAs belong to (preferred base `0x140000000`).
 pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -129,6 +129,17 @@ const HASH_SWITCH_SHOULDER: u32 = 0x827e_9ee8;
 const HASH_DIVE: u32 = 0x0605_2d11;
 const HASH_VEH_CAR_AIM: u32 = 0x6777_b840;
 const HASH_VEH_BOAT_AIM: u32 = 0x92f5_f01e;
+
+/// On-foot actions and the pad source used for each in VODKA's default bindings.
+/// Pad sources are kept as offsets from 0x3000 so six routes fit in one atomic.
+pub(crate) const ON_FOOT_ACTIONS: [(&str, u8); 6] = [
+    ("INPUT_SPRINT", 0x6), // A
+    ("INPUT_RELOAD", 0x5), // B
+    ("INPUT_JUMP", 0x7),   // X
+    ("INPUT_DUCK", 0xa),   // L3
+    ("INPUT_COVER", 0xb),  // RB
+    ("INPUT_AIM", 0x9),    // LT
+];
 
 /// Minigame right-stick actions that require a steady positional 360-degree stick
 /// (dual-stick and single-stick lockpicking, car slimjim/hotwire, safe cracking,
@@ -422,6 +433,7 @@ static SLOT_USES_BUTTON: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(fal
 static SLOT_USES_COMBO: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(false) }; SLOT_COUNT];
 static SLOT_BTN_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static SLOT_COMBO_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
+static ON_FOOT_SOURCES: AtomicU32 = AtomicU32::new(0);
 
 /// Created PC-only mapping entry `(control_hash, slot, mapping_ptr)`.
 struct CreatedMap {
@@ -440,6 +452,9 @@ struct EngineState {
     minigame_ctls: Vec<u16>,
     camera_look_ctls: Vec<u16>,
     jump_ctl: Option<u16>,
+    on_foot_ctls: [Option<u16>; ON_FOOT_ACTIONS.len()],
+    was_on_foot: bool,
+    vehicle_aim_seat: Option<Seat>,
     /// Mapping address -> our patched `new_set` pointer, so each mapping is patched once
     /// and a recycled heap address with a fresh game set is safely detected and re-patched.
     patched: HashMap<u64, u64>,
@@ -465,6 +480,17 @@ fn engine_state() -> std::sync::MutexGuard<'static, EngineState> {
 /// right-stick minigame mapping actively running (`+0x41 == 1`).
 pub(crate) fn minigame_right_stick_active() -> bool {
     MINIGAME_RIGHT_STICK_ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn on_foot_sources() -> [Option<u8>; ON_FOOT_ACTIONS.len()] {
+    let sources = ON_FOOT_SOURCES.load(Ordering::Acquire);
+    std::array::from_fn(|i| (((sources >> (5 * i)) & 0x1f) as u8).checked_sub(1))
+}
+
+pub(crate) fn shoulder_bound() -> bool {
+    KBM_SUBSCRIBED.load(Ordering::Acquire)
+        && (SLOT_USES_BUTTON[SLOT_SWITCH_SHOULDER].load(Ordering::Acquire)
+            || SLOT_USES_COMBO[SLOT_SWITCH_SHOULDER].load(Ordering::Acquire))
 }
 
 /// Installs the surgical native-action and active-context hook when `mnk` is active
@@ -531,6 +557,13 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
     let _ = std::panic::catch_unwind(|| {
         let cfg = mnk::native_action_settings().unwrap_or_default();
         let frame = FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+        let in_world = crate::vehicle::in_world() && crate::mouselook::menu_or_paused().is_none();
+        let seat = if in_world { crate::vehicle::seat() } else { Seat::None };
+        let on_foot = in_world && seat == Seat::None;
+        let vehicle_aim_seat = (cfg.enabled
+            && crate::vehicle::keyboard_driving()
+            && matches!(seat, Seat::Driver | Seat::BoatDriver | Seat::Passenger))
+            .then_some(seat);
 
         if cfg.enabled {
             // SAFETY: verified RVAs for this build on the title's input-update thread.
@@ -565,10 +598,27 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                     "native actions: right-stick minigame context switched"
                 );
             }
-            if cfg.enabled && subscribed {
-                if due_scan {
-                    bind_actions(base, &mut st);
+            let refresh = due_scan || (on_foot && !st.was_on_foot) || st.vehicle_aim_seat != vehicle_aim_seat;
+            st.was_on_foot = on_foot;
+            st.vehicle_aim_seat = vehicle_aim_seat;
+            let patch_native = cfg.enabled && subscribed;
+            if !on_foot {
+                ON_FOOT_SOURCES.store(0, Ordering::Release);
+            }
+            if refresh && (on_foot || patch_native) {
+                if let Some((count, cptr)) = controls_header(base as u64) {
+                    let candidates = collect_target_mappings(base as u64, count, cptr, &st);
+                    if on_foot {
+                        update_on_foot_sources(base as u64, &st, &candidates);
+                    }
+                    if patch_native {
+                        bind_actions(base, &mut st, count, cptr, &candidates);
+                    }
+                } else {
+                    ON_FOOT_SOURCES.store(0, Ordering::Release);
                 }
+            }
+            if patch_native {
                 sync_created_mappings(base, &st);
             }
             drop(st);
@@ -577,7 +627,7 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
 
         if subscribed {
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
-            unsafe { feed_slots(base, cfg) };
+            unsafe { feed_slots(base, cfg, in_world, vehicle_aim_seat.is_some()) };
         }
     });
 }
@@ -647,7 +697,7 @@ unsafe fn control_enabled(cptr: u64, count: usize, ctl: u16) -> bool {
     (flags & CONTROL_ENABLED_BIT) != 0
 }
 
-/// Refreshes the cached minigame right-stick and `INPUT_JUMP` control indices
+/// Refreshes the cached minigame, on-foot and `INPUT_JUMP` control indices
 /// whenever the controls array length changes (normally runs once at startup).
 unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
     let Some((count, cptr)) = (unsafe { controls_header(base) }) else {
@@ -660,10 +710,15 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
     st.minigame_ctls.clear();
     st.camera_look_ctls.clear();
     st.jump_ctl = None;
+    st.on_foot_ctls.fill(None);
+    let foot_hashes = ON_FOOT_ACTIONS.map(|(name, _)| joaat(name));
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
         if h == HASH_JUMP {
             st.jump_ctl = u16::try_from(i).ok();
+        }
+        if let Some(action) = foot_hashes.iter().position(|&hash| h == hash) {
+            st.on_foot_ctls[action] = u16::try_from(i).ok();
         }
         if MINIGAME_RIGHT_STICK_HASHES.contains(&h)
             && let Ok(idx) = u16::try_from(i)
@@ -675,6 +730,70 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
         {
             st.camera_look_ctls.push(idx);
         }
+    }
+}
+
+/// Reads the currently active single-button alternatives for a mapping. A source
+/// paired with another source or a stick direction cannot stand in for a key.
+unsafe fn active_pad_sources(base: u64, m: u64) -> u16 {
+    if unsafe { ((m + 0x41) as *const u8).read() } != 1 {
+        return 0;
+    }
+    let class = unsafe { (m as *const u64).read_unaligned() }.wrapping_sub(base);
+    if !matches!(class, CLASS_PLAIN | CLASS_STEPS | CLASS_THRESHOLD) {
+        return 0;
+    }
+    let set = unsafe { ((m + 0x10) as *const u64).read_unaligned() };
+    if !ptr_ok(set) {
+        return 0;
+    }
+    let count = unsafe { ((set + 4) as *const u32).read_unaligned() } as usize;
+    let entries = unsafe { ((set + 8) as *const u64).read_unaligned() };
+    if count == 0 || count > 32 || !ptr_ok(entries) {
+        return 0;
+    }
+
+    let mut sources = 0;
+    for entry in 0..count {
+        let addr = entries + (entry * 12) as u64;
+        let source = unsafe { (addr as *const u32).read_unaligned() };
+        let second = unsafe { ((addr + 4) as *const u32).read_unaligned() };
+        if (0x3000..0x3010).contains(&source) && second == NO_SOURCE {
+            sources |= 1 << (source - 0x3000);
+        }
+    }
+    sources
+}
+
+fn choose_pad_source(sources: u16, preferred: u8) -> Option<u8> {
+    if sources & (1 << preferred) != 0 {
+        Some(preferred)
+    } else if sources.is_power_of_two() {
+        Some(sources.trailing_zeros() as u8)
+    } else {
+        None
+    }
+}
+
+/// Publishes the active controller layout read under the title's control lock.
+/// Retains the configured button for ambiguous or context-specific chords.
+unsafe fn update_on_foot_sources(base: u64, st: &EngineState, candidates: &[u64]) {
+    let mut masks = [0; ON_FOOT_ACTIONS.len()];
+    for &mapping in candidates {
+        let ctl = unsafe { ((mapping + 0x18) as *const u16).read_unaligned() };
+        if let Some(i) = st.on_foot_ctls.iter().position(|&index| index == Some(ctl)) {
+            masks[i] |= unsafe { active_pad_sources(base, mapping) };
+        }
+    }
+    let mut routes = 0;
+    for (i, (&(_, preferred), mask)) in ON_FOOT_ACTIONS.iter().zip(masks).enumerate() {
+        if let Some(source) = choose_pad_source(mask, preferred) {
+            routes |= (u32::from(source) + 1) << (i * 5);
+        }
+    }
+    let previous = ON_FOOT_SOURCES.swap(routes, Ordering::AcqRel);
+    if routes != previous {
+        tracing::debug!(sources = ?on_foot_sources(), "keyboard controls: active on-foot pad sources changed");
     }
 }
 
@@ -884,8 +1003,8 @@ unsafe fn list_has(list: u64, m: u64) -> bool {
 }
 
 /// Collects candidate mapping pointers from target controls' own lists AND from
-/// active pad-source records (`0x3000..=0x3013`), plus `INPUT_JUMP` mappings.
-unsafe fn collect_target_mappings(base: u64, count: usize, cptr: u64, jump_ctl: Option<u16>) -> Vec<u64> {
+/// pad-source records (`0x3000..=0x3013`), including on-foot layout controls.
+unsafe fn collect_target_mappings(base: u64, count: usize, cptr: u64, st: &EngineState) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::with_capacity(64);
     let mut push_unique = |m: u64| {
         if ptr_ok(m) && !out.contains(&m) {
@@ -893,10 +1012,13 @@ unsafe fn collect_target_mappings(base: u64, count: usize, cptr: u64, jump_ctl: 
         }
     };
 
-    // 1. Direct control lists for our ~10 target controls + INPUT_JUMP.
+    let wanted = |i: usize| {
+        u16::try_from(i).is_ok_and(|ctl| st.on_foot_ctls.contains(&Some(ctl)))
+            || slot_for_hash(unsafe { control_hash(cptr, i) }).is_some()
+    };
+    // 1. Direct control lists.
     for i in 0..count {
-        let h = unsafe { control_hash(cptr, i) };
-        if slot_for_hash(h).is_none() && h != HASH_JUMP {
+        if !wanted(i) {
             continue;
         }
         let obj = cptr + (i * CONTROL_SIZE) as u64;
@@ -943,7 +1065,7 @@ unsafe fn collect_target_mappings(base: u64, count: usize, cptr: u64, jump_ctl: 
                         if idx >= count {
                             continue;
                         }
-                        if jump_ctl == Some(ctl) || slot_for_hash(unsafe { control_hash(cptr, idx) }).is_some() {
+                        if wanted(idx) {
                             push_unique(m);
                         }
                     }
@@ -986,14 +1108,13 @@ unsafe fn mirror_active_listing(
 
 /// Patches existing mappings for our surgical PC actions and creates mappings for the
 /// two PC-only weapon-cycle controls (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`).
-unsafe fn bind_actions(base: usize, st: &mut EngineState) {
+unsafe fn bind_actions(base: usize, st: &mut EngineState, count: usize, cptr: u64, cands: &[u64]) {
     let alloc: extern "win64" fn(usize, usize) -> usize = unsafe { std::mem::transmute(base + GAME_ALLOC) };
     let find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize =
         unsafe { std::mem::transmute(base + MAP_FIND_INSERT) };
     let append: extern "win64" fn(usize, usize, usize) = unsafe { std::mem::transmute(base + LIST_APPEND) };
 
-    // Pre-register every KBM source record BEFORE patching or walking any mapping so
-    // the engine's source map never reallocates mid-walk.
+    // Register every KBM source record before using the source map to patch mappings.
     if !st.sources_registered {
         for slot in 0..SLOT_COUNT {
             for key in [button_src(slot), combo_src(slot)] {
@@ -1004,14 +1125,9 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
         st.sources_registered = true;
     }
 
-    let Some((count, cptr)) = (unsafe { controls_header(base as u64) }) else {
-        return;
-    };
-    let cands = unsafe { collect_target_mappings(base as u64, count, cptr, st.jump_ctl) };
-
     // 1. Patch existing mappings for our dedicated PC actions.
     let mut newly_patched = 0u32;
-    for &m in &cands {
+    for &m in cands {
         let ctl = usize::from(unsafe { ((m + 0x18) as *const u16).read_unaligned() });
         if ctl >= count {
             continue;
@@ -1180,7 +1296,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
         && let Some(jump_ctl) = st.jump_ctl
     {
         let mut anchor: Option<(u64, u8)> = None;
-        for &m in &cands {
+        for &m in cands {
             let ctl = unsafe { ((m + 0x18) as *const u16).read_unaligned() };
             if ctl != jump_ctl {
                 continue;
@@ -1376,11 +1492,11 @@ fn vk_down(vk: u8) -> bool {
     }
 }
 
-unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
-    let in_world = cfg.enabled
+unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings, in_world: bool, vehicle_seated: bool) {
+    let in_world = in_world
+        && cfg.enabled
         && our_window_in_front()
-        && !mnk::menu_open()
-        && crate::mouselook::ui_mode() == UiMode::None;
+        && !mnk::menu_open();
     let unlocked = mnk::user_unlocked();
     let radial = in_world && crate::mouselook::radial_wheel_active();
     let cinematic = in_world && crate::vehicle::is_cinematic_camera_active();
@@ -1393,11 +1509,12 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
     };
 
     let vehicle_aim_allowed = in_world
+        && vehicle_seated
         && !unlocked
         && !radial
         && !cinematic
         && !mnk::force_on_foot_mode()
-        && crate::vehicle::keyboard_driving();
+        && !minigame_right_stick_active();
 
     let desired: [bool; SLOT_COUNT] = [
         wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
@@ -1440,6 +1557,40 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_scan_uses_active_single_pad_inputs_and_prefers_the_original_button() {
+        #[repr(C)]
+        struct Sources {
+            capacity: u32,
+            count: u32,
+            entries: u64,
+        }
+
+        let entries: [[u32; 3]; 4] = [
+            [0x3007, NO_SOURCE, 0], // Xbox X
+            [0x3006, 0x300a, 0],   // A + L3 chord
+            [RIGHT_X, NO_SOURCE, 0],
+            [0x1020, NO_SOURCE, 0], // native KBM source
+        ];
+        let sources = Sources {
+            capacity: 4,
+            count: 4,
+            entries: entries.as_ptr() as u64,
+        };
+        let base = 0x1_4000_0000;
+        let mut mapping = [0u64; 9];
+        mapping[0] = base + CLASS_PLAIN;
+        mapping[2] = std::ptr::addr_of!(sources) as u64;
+        let address = mapping.as_ptr() as u64;
+        assert_eq!(unsafe { active_pad_sources(base, address) }, 0);
+        mapping[8] = 1 << 8; // active flag at +0x41
+        let mask = unsafe { active_pad_sources(base, mapping.as_ptr() as u64) };
+        assert_eq!(mask, 1 << 7);
+        assert_eq!(choose_pad_source(mask, 5), Some(7));
+        assert_eq!(choose_pad_source(mask | (1 << 5), 5), Some(5));
+        assert_eq!(choose_pad_source(mask | (1 << 6), 5), None);
+    }
 
     #[test]
     fn joaat_matches_known_gtavi_controls() {
