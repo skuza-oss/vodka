@@ -8,6 +8,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // MinGW-w64 rather than MSVC.
+    let gnu = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
     let mut build = cc::Build::new();
     build
         .cpp(true)
@@ -18,10 +20,14 @@ fn main() {
         .include("d3d12ma")
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")
-        .warnings(false);
+        .warnings(false)
+        // MinGW-w64: libstdc++ goes into the program, which would otherwise start only with a
+        // libstdc++-6.dll on PATH, and with whichever one is first there. (MSVC's C++ runtime
+        // is linked as before.)
+        .cpp_link_stdlib_static(gnu);
     let compiler = build.get_compiler();
     build.compile("larp_d3d12ma");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+    if gnu {
         link_mingw_uuid(&compiler);
     }
 }
