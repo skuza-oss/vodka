@@ -31,6 +31,18 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+    } else if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // MinGW-w64's linker (windows-gnu) takes the same two exports from a
+        // module-definition file. Without them the loader keeps the system's
+        // runtime and the program runs without the Agility SDK's.
+        let def = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
+            .join("agility.def");
+        std::fs::write(
+            &def,
+            "EXPORTS\n    D3D12SDKVersion DATA\n    D3D12SDKPath DATA\n",
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", def.display()));
+        println!("cargo:rustc-link-arg-bins={}", def.display());
     }
     replacements();
     build_id();
