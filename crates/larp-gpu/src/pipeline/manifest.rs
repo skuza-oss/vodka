@@ -122,6 +122,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DS_FULL_POWER",
     "LARP_HAPTICS_PS5_LAYERS",
     "LARP_HAPTICS_LEVEL_DB",
+    // The haptics' gain and event log, fused rumble and HID rumble flags
+    // (larpcity/larp #1909) and the Bluetooth haptics stream opt-out
+    // (#3351): HID and audio output only.
+    "LARP_HAPTICS_GAIN_DB",
+    "LARP_HAPTICS_LOG",
+    "LARP_HAPTICS_RUMBLE_MIX",
+    "LARP_DS_RUMBLE_V2",
+    "LARP_DS_BT_HAPTICS",
     // Store entitlements, the DirectStorage cap and queue/thread layout.
     "LARP_OWNED",
     "LARP_DSTORAGE_CACHE_GB",
@@ -724,7 +732,7 @@ mod tests {
             "LARP_NO_TEARING", "LARP_PERF_OVERLAY", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET",
             "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
-            "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_SUBRENDER_WORKERS",
+            "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_HAPTICS_GAIN_DB", "LARP_HAPTICS_LOG", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_SUBRENDER_WORKERS",
             "LARP_ASYNC_COMPUTE",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
