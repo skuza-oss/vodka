@@ -333,7 +333,7 @@ fn main() {
             let portable = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
+                .filter(|dir| portable_directory(dir));
             let base = if let Some(dir) = portable {
                 dir
             } else if user_data.is_dir() {
@@ -386,4 +386,24 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
+}
+
+fn portable_directory(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+}
+
+#[test]
+fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(!portable_directory(dir));
+    let marker = dir.join("vodka-portable.txt");
+    fs::write(&marker, b"").unwrap();
+    assert!(portable_directory(dir));
+    assert!(!dir.join("launcher-config.json").exists());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(!portable_directory(dir));
+    fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
+    assert!(portable_directory(dir));
 }
