@@ -697,7 +697,7 @@ impl Default for Config {
             popup: true,
             sound: true,
             seconds: 6,
-            position: 0,
+            position: 1,
             accent: paint::rgb(0x6BBF3A),
             key: Some(VK_F4),
             pad_button: true,
@@ -721,8 +721,8 @@ popup = on
 sound = on
 ; Seconds a notice stays.
 popup_seconds = 6
-; Where notices show: top-right, top, bottom or bottom-right.
-popup_position = top-right
+; Where notices show: top (the middle), top-right, bottom or bottom-right.
+popup_position = top
 ; The notices' and the page's accent colour.
 accent = #6BBF3A
 ; The key that shows the page (F1-F12, a letter or digit, ...; off: none).
@@ -788,7 +788,7 @@ pub(crate) fn parse_config(text: &str) -> (Config, Vec<String>) {
                 .is_some(),
             "popup_position" => match value.to_ascii_lowercase().as_str() {
                 "top-right" => Some(0),
-                "top" => Some(1),
+                "top" | "top-center" | "center" => Some(1),
                 "bottom" => Some(2),
                 "bottom-right" => Some(3),
                 _ => None,
@@ -1005,6 +1005,8 @@ struct Words {
     platinum: &'static str,
     search: &'static str,
     search_pad: &'static str,
+    /// Beside the caret of a clicked, empty search box.
+    type_hint: &'static str,
     cursor: &'static str,
     symbols: &'static str,
     accents: &'static str,
@@ -1047,6 +1049,7 @@ const EN: Words = Words {
     platinum: "Platinum! Every achievement unlocked",
     search: "Search: start typing",
     search_pad: "Search",
+    type_hint: "type on your keyboard",
     cursor: "Cursor",
     symbols: "Symbols",
     accents: "Accents",
@@ -1091,6 +1094,7 @@ const PL: Words = Words {
     platinum: "Platyna! Wszystkie osiągnięcia zdobyte",
     search: "Szukaj: zacznij pisać",
     search_pad: "Szukaj",
+    type_hint: "pisz na klawiaturze",
     cursor: "Kursor",
     symbols: "Symbole",
     accents: "Akcenty",
@@ -1301,13 +1305,16 @@ const PLATINUM: paint::Rgb = [0xc6, 0xd8, 0xee];
 /// The notice, as a console's: a dark card with the achievement's picture
 /// (or a trophy), a caption with the count, the achievement's name, and
 /// its points beside a bar of how many are unlocked.
+/// How round the notice's corners are, at 1080 rows.
+const NOTICE_RADIUS: f32 = 24.0;
+
 fn paint_notice(n: &NoticeData, _w: u32, h: u32) -> Option<larp_gpu::overlay::Image> {
     let k = scale(h);
     let w = words(n.config.lang);
     let height = (100.0 * k).round();
     let pad = 12.0 * k;
     let tile = height - 2.0 * pad;
-    let radius = 14.0 * k;
+    let radius = NOTICE_RADIUS * k;
     let caption_f = paint::font(16.0 * k, 400);
     let name_f = paint::font(23.0 * k, 600);
     let small_f = paint::font(15.0 * k, 600);
@@ -1361,9 +1368,9 @@ fn paint_notice(n: &NoticeData, _w: u32, h: u32) -> Option<larp_gpu::overlay::Im
         PILL,
     );
     match &n.icon {
-        Some(icon) => c.icon(pad, pad, tile, 8.0 * k, icon, false),
+        Some(icon) => c.icon(pad, pad, tile, 14.0 * k, icon, false),
         None => {
-            c.rounded(pad, pad, pad + tile, pad + tile, 8.0 * k, BADGE);
+            c.rounded(pad, pad, pad + tile, pad + tile, 14.0 * k, BADGE);
             c.trophy(
                 pad + tile / 2.0,
                 pad + tile / 2.0,
@@ -1830,6 +1837,11 @@ struct Board {
     filter: Filter,
     /// What was typed to look for.
     search: String,
+    /// The search box was clicked: it shows a caret and takes the keys.
+    focus: bool,
+    /// All of the search is selected (Ctrl+A): a backspace or a delete
+    /// clears it, a character replaces it.
+    all: bool,
     /// The on-screen keyboard, when it shows.
     keyboard: Option<Osk>,
     /// Where the on-screen keyboard types in the search, in characters
@@ -1853,6 +1865,8 @@ static BOARD: Mutex<Board> = Mutex::new(Board {
     hidden: Hidden::Folded,
     filter: Filter::All,
     search: String::new(),
+    focus: false,
+    all: false,
     keyboard: None,
     cursor: 0,
     pressed: None,
@@ -1994,6 +2008,10 @@ struct BoardData {
     scroll: f32,
     filter: Filter,
     search: String,
+    /// The search box was clicked (see `Board::focus`).
+    focus: bool,
+    /// All of the search is selected (see `Board::all`).
+    all: bool,
     keyboard: Option<Osk>,
     cursor: usize,
     /// What shows pressed.
@@ -2778,7 +2796,7 @@ fn paint_board(d: &BoardData, w: u32, h: u32) -> Option<larp_gpu::overlay::Image
                 d.pressed == Some(Press::Search) && d.keyboard.is_none(),
             );
         }
-        let searching = !d.search.is_empty() || d.keyboard.is_some();
+        let searching = !d.search.is_empty() || d.keyboard.is_some() || d.focus;
         c.rounded(sx, tabs_y, bw - pad, tabs_y + tab_h, tab_h / 2.0, CARD);
         if searching {
             c.rounded(sx, tabs_y, bw - pad, tabs_y + tab_h, tab_h / 2.0, accent);
@@ -2804,8 +2822,29 @@ fn paint_board(d: &BoardData, w: u32, h: u32) -> Option<larp_gpu::overlay::Image
                 d.search.chars().take(at).collect(),
                 d.search.chars().skip(at).collect(),
             );
-            let shown = c.fitted(&format!("{before}|{after}"), tab_f, room);
-            c.text(sx + 42.0 * k, tabs_y + 9.0 * k, &shown, tab_f, WHITE);
+            if d.all && !d.search.is_empty() {
+                // Selected (Ctrl+A): the text on the accent, no caret.
+                let shown = c.fitted(&d.search, tab_f, room);
+                let tw = c.width(&shown, tab_f);
+                c.rounded(
+                    sx + 38.0 * k,
+                    tabs_y + 7.0 * k,
+                    sx + 46.0 * k + tw,
+                    tabs_y + tab_h - 7.0 * k,
+                    4.0 * k,
+                    accent,
+                );
+                c.text(sx + 42.0 * k, tabs_y + 9.0 * k, &shown, tab_f, PAGE);
+            } else {
+                let shown = c.fitted(&format!("{before}|{after}"), tab_f, room);
+                c.text(sx + 42.0 * k, tabs_y + 9.0 * k, &shown, tab_f, WHITE);
+            }
+            if d.search.is_empty() && d.keyboard.is_none() {
+                // Clicked, nothing typed yet: where to type.
+                let left = sx + 42.0 * k + c.width("|", tab_f) + 6.0 * k;
+                let hint = c.fitted(words.type_hint, small_f, room - (left - sx - 42.0 * k));
+                c.text(left, tabs_y + 9.5 * k, &hint, small_f, SUBTLE);
+            }
         } else if !opener.is_empty() {
             c.text(
                 sx + 42.0 * k,
@@ -3293,7 +3332,7 @@ fn ids_of(items: &[Item]) -> impl Iterator<Item = u32> + '_ {
 }
 
 fn show_board() {
-    let (items, selected, scroll, filter, search, keyboard, cursor, pressed, device) = {
+    let (items, selected, scroll, filter, search, focus, all, keyboard, cursor, pressed, device) = {
         let b = board();
         (
             b.items.clone(),
@@ -3301,6 +3340,8 @@ fn show_board() {
             b.scroll,
             b.filter,
             b.search.clone(),
+            b.focus,
+            b.all,
             b.keyboard,
             b.cursor,
             b.pressed
@@ -3321,6 +3362,8 @@ fn show_board() {
         scroll,
         filter,
         search,
+        focus,
+        all,
         keyboard,
         cursor,
         pressed,
@@ -3374,6 +3417,8 @@ pub(crate) fn page_key_pressed() {
         b.open = true;
         b.hidden = Hidden::Folded;
         b.search.clear();
+        b.focus = false;
+        b.all = false;
         b.keyboard = None;
         b.cursor = 0;
         b.device = device_now();
@@ -3486,13 +3531,19 @@ pub(crate) fn board_input(held: u32) {
             }
         }
         if acts & NAV_SEARCH != 0 {
+            b.all = false;
             b.keyboard = Some(Osk::new());
             b.cursor = b.search.chars().count();
         }
         if acts & NAV_BACK != 0 {
+            b.all = false;
             if b.search.is_empty() {
-                b.close();
-                return;
+                // A clicked search box lets go first.
+                if !b.focus {
+                    b.close();
+                    return;
+                }
+                b.focus = false;
             }
             b.search.clear();
             let filter = b.filter;
@@ -3651,8 +3702,11 @@ fn board_pointer(nx: f32, ny: f32, click: bool) {
         if click && (136.0..176.0).contains(&y) {
             let (left, right) = *SEARCH_SPOT.lock().unwrap_or_else(PoisonError::into_inner);
             if (left..right).contains(&x) {
-                // A mouse's: typing searches; no on-screen keyboard.
+                // A mouse's: typing searches; no on-screen keyboard. It
+                // shows a caret, to say so.
                 b.device = Device::Keys;
+                b.focus = true;
+                b.all = false;
                 drop(b);
                 crate::modules::gameinput::note_input(
                     crate::modules::gameinput::LastInput::KeyboardMouse,
@@ -3660,6 +3714,8 @@ fn board_pointer(nx: f32, ny: f32, click: bool) {
                 show_board();
                 return;
             }
+            b.focus = false;
+            b.all = false;
             let tab = TAB_SPOTS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -3703,11 +3759,47 @@ fn board_char(code: u32) {
         if !b.open {
             return;
         }
-        let ch = if ch == '\u{8}' { None } else { Some(ch) };
+        // Ctrl+A: all of it selected.
+        if ch == '\u{1}' {
+            if b.search.is_empty() || b.all {
+                return;
+            }
+            b.all = true;
+            b.focus = true;
+            drop(b);
+            show_board();
+            return;
+        }
         // Typed on a keyboard: at the end.
         b.cursor = usize::MAX;
+        b.focus = true;
+        // A backspace, a delete (or Ctrl+Backspace) on all of it clears
+        // it; a character replaces it.
+        let replaced = std::mem::take(&mut b.all);
+        if replaced {
+            b.search.clear();
+            if matches!(ch, '\u{8}' | '\u{7f}') {
+                let filter = b.filter;
+                b.narrow(filter);
+                drop(b);
+                show_board();
+                return;
+            }
+        }
+        if ch == '\u{7f}' && !replaced {
+            return;
+        }
+        let ch = if ch == '\u{8}' { None } else { Some(ch) };
         // (A space starts nothing: it chooses, as Enter does.)
         if !type_into(&mut b, ch) {
+            if !replaced {
+                return;
+            }
+            // Replaced by nothing typeable: what was there is gone.
+            let filter = b.filter;
+            b.narrow(filter);
+            drop(b);
+            show_board();
             return;
         }
     }
@@ -3719,7 +3811,7 @@ fn board_char(code: u32) {
 /// Whether something is typed into the page's search (a space types then).
 pub(crate) fn board_searching() -> bool {
     let b = board();
-    b.open && !b.search.is_empty()
+    b.open && (!b.search.is_empty() || b.focus)
 }
 
 /// The wheel turned by `delta` (120 a notch) while the page shows.
@@ -3774,6 +3866,11 @@ pub(crate) fn window_message(
         }
         wm::WM_CHAR => {
             board_char(wparam as u32);
+            Some(0)
+        }
+        // Delete types nothing: as DEL, it clears a selected search.
+        wm::WM_KEYDOWN if wparam == 0x2E => {
+            board_char(0x7F);
             Some(0)
         }
         wm::WM_MOUSEWHEEL => {
@@ -3939,7 +4036,7 @@ fn notice(data: NoticeData, sound: bool) {
             if card.as_ref().is_none_or(|(at, ..)| *at != h) {
                 let image = paint_notice(&data, w, h)?;
                 let k = scale(h);
-                let edge = edge_pixels(image.width, image.height, 14.0 * k, 7.0 * k);
+                let edge = edge_pixels(image.width, image.height, NOTICE_RADIUS * k, 7.0 * k);
                 *card = Some((h, image, edge));
             }
             let (_, image, edge) = card.as_ref()?;
@@ -4554,6 +4651,8 @@ mod tests {
             hidden,
             filter: Filter::All,
             search: String::new(),
+            focus: false,
+            all: false,
             keyboard: None,
             cursor: 0,
             pressed: None,
@@ -4687,6 +4786,8 @@ mod tests {
             scroll: b.scroll,
             filter: Filter::All,
             search: String::new(),
+            focus: false,
+            all: false,
             keyboard: None,
             cursor: 0,
             pressed: None,
@@ -4824,6 +4925,32 @@ mod tests {
         assert!((3.0..3.4).contains(&seconds(platinum_chime())));
         assert!(!is_wav(b"RIFF"));
         assert!(opus_wav(b"OggS").is_empty());
+    }
+
+    /// Ctrl+A selects the whole search; a backspace clears it, a
+    /// character replaces it.
+    #[test]
+    fn ctrl_a_selects_the_search() {
+        let typed = |text: &str| text.chars().for_each(|c| board_char(c as u32));
+        board().open = true;
+        typed("napad");
+        assert_eq!(board().search, "napad");
+        board_char(1);
+        assert!(board().all);
+        board_char(8);
+        assert_eq!(board().search, "");
+        assert!(!board().all);
+        typed("raj");
+        board_char(1);
+        typed("x");
+        assert_eq!(board().search, "x");
+        board_char(1);
+        board_char(0x7F);
+        assert_eq!(board().search, "");
+        // Nothing to select in an empty search.
+        board_char(1);
+        assert!(!board().all);
+        board().open = false;
     }
 
     #[test]
@@ -5082,7 +5209,7 @@ mod tests {
             let mut image = paint_notice(&data, w, h).unwrap();
             // As a frame of its light shows it.
             let k = scale(h);
-            let edge = edge_pixels(image.width, image.height, 14.0 * k, 7.0 * k);
+            let edge = edge_pixels(image.width, image.height, NOTICE_RADIUS * k, 7.0 * k);
             with_light(
                 &mut image.pixels,
                 &edge,
@@ -5171,6 +5298,8 @@ mod tests {
         for (name, filter, search, device) in [
             ("page-filter", Filter::Locked, "", Device::PlayStation),
             ("page-search", Filter::All, "napad", Device::Keys),
+            ("page-search-clicked", Filter::All, "", Device::Keys),
+            ("page-search-all", Filter::All, "napad", Device::Keys),
             ("page-nothing", Filter::All, "qqq", Device::Xbox),
             ("page-keyboard", Filter::All, "raj", Device::PlayStation),
             ("page-keyboard-xbox", Filter::All, "raj", Device::Xbox),
@@ -5202,6 +5331,8 @@ mod tests {
                 data.cursor = 2;
                 data.pressed = Some(Press::Key(0, 0));
             }
+            data.focus = name.starts_with("page-search-");
+            data.all = name == "page-search-all";
             if name == "page-filter" {
                 data.pressed = Some(Press::Filter);
             }

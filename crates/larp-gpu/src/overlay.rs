@@ -155,8 +155,11 @@ fn put_painted(place: Place, painter: Painter) {
     mark_shown(place);
 }
 
-/// How far right of its place the notice is drawn, in pixels of the output
-/// (it slides in and out); what passes the output's edge is cut.
+/// How far the notice is from its place as it slides in and out: right of
+/// it in pixels of the output in a corner; in the middle of the top or the
+/// bottom, up or down by that many 1120ths of its height and inset (1120,
+/// the most the notice slides, takes it out of sight). What passes the
+/// output's edge is cut.
 static TOAST_SLIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Where the notice is: 0 the top right corner, 1 the middle of the top,
@@ -1048,23 +1051,33 @@ mod copy {
             Place::Middle | Place::Board => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => (inset, inset),
             Place::Top => ((width - f.Width) / 2, inset),
-            Place::Toast => {
-                let (right, middle) = (width - f.Width - inset, (width - f.Width) / 2);
-                let (top, bottom) = (inset, height - f.Height - inset);
-                let (x, y) = match super::TOAST_ANCHOR.load(std::sync::atomic::Ordering::Relaxed) {
-                    1 => (middle, top),
-                    2 => (middle, bottom),
-                    3 => (right, bottom),
-                    _ => (right, top),
-                };
-                (x + super::TOAST_SLIDE.load(std::sync::atomic::Ordering::Relaxed), y)
-            }
+            Place::Toast => (0, 0),
         };
-        if x >= width {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let (x, y) = if place == Place::Toast {
+            use std::sync::atomic::Ordering::Relaxed;
+            let right = i64::from(width - f.Width - inset);
+            let middle = i64::from((width - f.Width) / 2);
+            let (top, bottom) = (i64::from(inset), i64::from(height - f.Height - inset));
+            let slide = i64::from(super::TOAST_SLIDE.load(Relaxed)).min(1120);
+            // In the middle it slides from above or below, by its height.
+            let off = (i64::from(f.Height + inset) * slide + 1119) / 1120;
+            match super::TOAST_ANCHOR.load(Relaxed) {
+                1 => (middle, top - off),
+                2 => (middle, bottom + off),
+                3 => (right + slide, bottom),
+                _ => (right + slide, top),
+            }
+        } else {
+            (x, y)
+        };
+        // What of it is inside the output (a notice sliding in), in its own
+        // pixels.
+        let (cut_left, cut_top) = ((-x).max(0), (-y).max(0));
+        let (room_w, room_h) = (i64::from(width) - x, i64::from(height) - y);
+        if room_w <= 0 || room_h <= 0 {
             return None;
         }
-        // What fits left of the output's right edge (a notice sliding in).
-        let room = width - x;
         let whole = [(0, 0, f.Width, f.Height)];
         let boxes: &[(u32, u32, u32, u32)] = boxes.as_deref().map_or(&whole, |b| b.as_slice());
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1079,17 +1092,20 @@ mod copy {
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
         };
+        let clamp = |v: u32, lo: i64, hi: i64| i64::from(v).clamp(lo, hi.max(lo)) as u32;
         for &(left, top, right, bottom) in boxes {
-            let right = right.min(room);
+            let (left, right) = (clamp(left, cut_left, room_w), clamp(right, cut_left, room_w));
+            let (top, bottom) = (clamp(top, cut_top, room_h), clamp(bottom, cut_top, room_h));
             if left >= right || top >= bottom {
                 continue;
             }
             let part = D3D12_BOX { left, top, front: 0, right, bottom, back: 1 };
+            let (to_x, to_y) = ((x + i64::from(left)) as u32, (y + i64::from(top)) as u32);
             // SAFETY: an open list; the back buffer is a copy destination
-            // and holds the box at (x + left, y + top) (the footprint fits
-            // below and the box is cut at the right edge); the caller keeps
-            // the buffer until the list has run.
-            unsafe { list.CopyTextureRegion(&to, x + left, y + top, 0, &from, Some(&part)) };
+            // and holds the box at (to_x, to_y) (the box is cut to the
+            // output on every side); the caller keeps the buffer until the
+            // list has run.
+            unsafe { list.CopyTextureRegion(&to, to_x, to_y, 0, &from, Some(&part)) };
         }
         Some(buffer.clone())
     }
