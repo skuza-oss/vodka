@@ -1175,7 +1175,8 @@ pub(super) fn set_gain_db(db: f32) {
 /// Turns the pad speaker on or off, live from the F10 menu (`1` or `0`, as
 /// `LARP_DS_SPEAKER`). Off: the speaker's sounds (phone, ...) go to the TV
 /// at their next route lookup, as on the Xbox build, and the speaker plays
-/// nothing; the police radio, which has no sound off the pad, goes quiet.
+/// nothing; a playing police radio is restarted on its default route, so it
+/// goes to the TV like the speaker's other sounds (`radio_update`).
 #[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_speaker(mode: &str) {
     SPEAKER.store(
