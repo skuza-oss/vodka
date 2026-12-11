@@ -54,6 +54,10 @@ pub enum Target {
     TextureDetail,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
+    /// NVIDIA NVAPI CPU-visible VRAM (CVV) heaps for a card whose D3D12
+    /// `GPU_UPLOAD` heap the host does not offer while BAR1 is wide
+    /// (`larp_gpu::nvapi`): 0 off, 1 on.
+    NvapiCvv,
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
@@ -92,6 +96,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
+            Target::NvapiCvv => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
@@ -114,6 +119,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::FirstPerson
+            | Target::NvapiCvv
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
@@ -513,6 +519,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "nvapi_cvv",
+        page: Page::Picture,
+        label: "CPU-mapped VRAM (NVAPI CVV)",
+        about: "For NVIDIA 16/20-series cards with an expanded ReBAR/BAR1 (NvStrapsReBar and the like): keeps the buffers the CPU writes in the card's memory through NVAPI when the driver offers no D3D12 GPU upload heap. If your card is not an NVIDIA 16/20-series or has no expanded ReBAR/BAR1, leave this off. Takes effect on next start.",
+        target: Target::NvapiCvv,
+        choices: SWITCH,
+        when: When::Start("the host's memory for buffers the CPU writes is chosen once, when the device is made"),
+        env: Some("VODKA_CVV"),
     },
     Setting {
         key: "depth_of_field",
