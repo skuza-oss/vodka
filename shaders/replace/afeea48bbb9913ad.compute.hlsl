@@ -29,6 +29,10 @@
 // - title memory by address (t254, u253), which only those read, is not bound, and the walks'
 //   group-shared stack is gone.
 // The rest is the translation as it came: every name is a number of the decompile.
+// DXR test: resolve the nearest accepted back-face-culled hit because downstream
+// shading consumes the hit distance or material. Console traversal notes below
+// describe the original first-hit behavior.
+
 
 static uint _15107;
 static bool _15120;
@@ -667,9 +671,9 @@ void comp_main()
                             if ((_3962 < _4058) && !isnan(_3962) && !isnan(_4058) && !any(isnan(rq2_origin)) && !any(isnan(rq2_direction)))
                             {
                                 uint rq2_count = 0u;
-                                RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq2;
+                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq2;
                                 RayDesc rq2_ray = { rq2_origin, _3962, rq2_direction, _4058 };
-                                rq2.TraceRayInline(scene_p, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq2_ray);
+                                rq2.TraceRayInline(scene_p, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq2_ray);
                                 while (rq2.Proceed())
                                 {
                                     // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
@@ -761,7 +765,6 @@ void comp_main()
                                     if (_7002)
                                     {
                                         rq2.CommitNonOpaqueTriangleHit();
-                                        rq2.Abort();
                                     }
                                 }
                                 if (rq2.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
@@ -903,9 +906,9 @@ void comp_main()
                                     if ((_4045 < _7492) && !isnan(_4045) && !isnan(_7492) && !any(isnan(rq3_origin)) && !any(isnan(rq3_direction)))
                                     {
                                         uint rq3_count = 0u;
-                                        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq3;
+                                        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq3;
                                         RayDesc rq3_ray = { rq3_origin, _4045, rq3_direction, _7492 };
-                                        rq3.TraceRayInline(scene_q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq3_ray);
+                                        rq3.TraceRayInline(scene_q, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, 0xA0u, rq3_ray);
                                         while (rq3.Proceed())
                                         {
                                             // The walk's stop: it counts its passes (v35) and ends the lane with nothing committed when
@@ -996,7 +999,6 @@ void comp_main()
                                             if (_10461)
                                             {
                                                 rq3.CommitNonOpaqueTriangleHit();
-                                                rq3.Abort();
                                             }
                                         }
                                         rq3_hit = rq3.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
