@@ -278,6 +278,9 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 #[tauri::command]
 fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
     let _settings = state.settings_io.lock().unwrap();
+    if state.runner.busy() {
+        return Err("Stop the current operation before importing saves.".into());
+    }
     reply(pcsetup::import_saves(&source, &data_dir))
 }
 

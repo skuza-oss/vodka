@@ -759,6 +759,27 @@ pub struct SaveSource {
     pub newest: u64,
 }
 
+/// Match the two on-disk layouts in xgamesave. Deleted slots and uncommitted
+/// versions can still contain files, but the game ignores them.
+fn has_story_data(slot: &fs::DirEntry) -> bool {
+    let name = slot.file_name();
+    let name = name.to_string_lossy();
+    if !name.starts_with("SARC") || name.contains('.') {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(slot.path()) else { return false };
+    entries.flatten().any(|entry| {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        if !name.contains('~') {
+            return !file.contains('.') && entry.path().is_file();
+        }
+        file.strip_prefix('v').is_some_and(|n| {
+            !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u64>().is_ok()
+        }) && entry.path().join("manifest").is_file() && entry.path().join("0").is_file()
+    })
+}
+
 fn story_slots(saves: &Path) -> (usize, u64) {
     let mut slots = 0;
     let mut newest = 0;
@@ -768,7 +789,7 @@ fn story_slots(saves: &Path) -> (usize, u64) {
         for title in titles.flatten() {
             let Ok(items) = fs::read_dir(title.path()) else { continue };
             for item in items.flatten() {
-                if item.file_name().to_string_lossy().starts_with("SARC") {
+                if has_story_data(&item) {
                     slots += 1;
                     let time = item
                         .metadata()
@@ -835,35 +856,65 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             copied += copy_tree(&entry.path(), &target)?;
-        } else {
+        } else if kind.is_file() {
             fs::copy(entry.path(), &target)?;
             copied += 1;
+        } else {
+            bail!("Unexpected link or special file in saves: {}", entry.path().display());
         }
     }
     Ok(copied)
 }
 
-/// Copies the saves of `source` (a `data` folder) into VODKA's `data_dir`,
-/// after moving VODKA's own saves to `saves-backup-<time>` beside them.
+/// Stage the import beside the destination before moving any current saves.
 pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
     let from = source.join(TITLE).join("saves");
     if !from.is_dir() {
         bail!("No saves in {}", source.display());
     }
+    let from = fs::canonicalize(from)?;
     let title = data_dir.join(TITLE);
     fs::create_dir_all(&title)?;
     let to = title.join("saves");
-    let mut note = String::new();
-    if to.exists() {
+    if fs::canonicalize(&title)?.starts_with(&from)
+        || (to.try_exists()? && from.starts_with(fs::canonicalize(&to)?))
+    {
+        bail!("Choose a save folder separate from the current VODKA saves.");
+    }
+    let staging = tempfile::tempdir_in(&title)?;
+    let staged = staging.path().join("saves");
+    let copied = copy_tree(&from, &staged).context("Copying the saves")?;
+    if story_slots(&staged).0 == 0 {
+        bail!("No story saves in {}", source.display());
+    }
+
+    let backup = install_staged_saves(&staged, &title)?;
+    let note = backup.map_or_else(String::new, |path| format!(" Your previous VODKA saves were kept in {}.", path.display()));
+    Ok(format!("Imported {copied} save files.{note}"))
+}
+
+fn install_staged_saves(staged: &Path, title: &Path) -> Result<Option<PathBuf>> {
+    let to = title.join("saves");
+    let backup = if to.try_exists()? {
         let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let backup = title.join(format!("saves-backup-{stamp}"));
         fs::rename(&to, &backup).with_context(|| format!("Backing up {}", to.display()))?;
-        note = format!(" Your previous VODKA saves were kept in {}.", backup.display());
+        Some(backup)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(staged, &to) {
+        if let Some(backup) = backup {
+            fs::rename(&backup, &to).with_context(|| {
+                format!("Import failed ({error}). Restore your previous saves from {}", backup.display())
+            })?;
+        }
+        return Err(error).context("Installing the imported saves");
     }
-    let copied = copy_tree(&from, &to).context("Copying the saves")?;
-    Ok(format!("Imported {copied} save files.{note}"))
+    Ok(backup)
 }
 
 #[cfg(test)]
@@ -924,6 +975,7 @@ mod tests {
         let slot = larp.join(TITLE).join("saves").join("0009000000000001").join("t").join("SARC0001~x").join("v1");
         fs::create_dir_all(&slot).unwrap();
         fs::write(slot.join("0"), b"save").unwrap();
+        fs::write(slot.join("manifest"), b"fixture").unwrap();
         let vodka = temp.path().join("vodka");
         let own = vodka.join(TITLE).join("saves").join("old");
         fs::create_dir_all(&own).unwrap();
@@ -933,10 +985,86 @@ mod tests {
         assert_eq!(found[0].slots, 1);
 
         let message = import_saves(&larp, &vodka).unwrap();
-        assert!(message.contains("Imported 1"), "{message}");
+        assert!(message.contains("Imported 2"), "{message}");
         assert!(vodka.join(TITLE).join("saves").join("0009000000000001").is_dir());
         let backups = fs::read_dir(vodka.join(TITLE)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("saves-backup-")).count();
         assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn save_import_requires_story_data_in_a_live_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let game = source.join(TITLE).join("saves/profile/game");
+        let current = temp.path().join("current");
+        let legacy = game.join("SARC0000");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join(".display"), b"slot").unwrap();
+        fs::write(game.join("settings"), b"unrelated").unwrap();
+        for version in ["SARC0001~x.gone/v1", "SARC0002~x/v1.new"] {
+            let dir = game.join(version);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("0"), b"unused").unwrap();
+            fs::write(dir.join("manifest"), b"unused").unwrap();
+        }
+        assert!(import_saves(&source, &current).is_err());
+        assert!(!current.join(TITLE).join("saves").exists());
+
+        fs::write(legacy.join("save"), b"legacy").unwrap();
+        assert!(import_saves(&source, &current).is_ok());
+    }
+
+    #[test]
+    fn failed_install_restores_the_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        let title = temp.path();
+        fs::create_dir(title.join("saves")).unwrap();
+        fs::write(title.join("saves/0"), b"original").unwrap();
+
+        assert!(install_staged_saves(&title.join("missing"), title).is_err());
+        assert_eq!(fs::read(title.join("saves/0")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(title).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn invalid_save_import_leaves_current_saves_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let current = temp.path().join("current");
+        let title = current.join(TITLE);
+        let saves = title.join("saves");
+        let original = saves.join("profile/game/SARC0001/v1");
+        fs::create_dir_all(&original).unwrap();
+        fs::write(original.join("0"), b"original").unwrap();
+        let empty = temp.path().join("empty");
+        fs::create_dir_all(empty.join(TITLE).join("saves")).unwrap();
+
+        for source in [&empty, &current] {
+            assert!(import_saves(source, &current).is_err());
+            assert_eq!(fs::read(original.join("0")).unwrap(), b"original");
+            assert_eq!(fs::read_dir(&title).unwrap().count(), 1);
+        }
+        assert!(import_saves(&current, &saves.join("nested")).is_err());
+        assert_eq!(fs::read(original.join("0")).unwrap(), b"original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_save_does_not_displace_current_saves() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let slot = source.join(TITLE).join("saves/profile/game/SARC0001/v1");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("0"), b"new").unwrap();
+        let _lock = fs::OpenOptions::new().read(true).share_mode(0).open(slot.join("0")).unwrap();
+        let current = temp.path().join("current");
+        let title = current.join(TITLE);
+        fs::create_dir_all(title.join("saves")).unwrap();
+        fs::write(title.join("saves/0"), b"old").unwrap();
+        assert!(import_saves(&source, &current).is_err());
+        assert_eq!(fs::read(title.join("saves/0")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&title).unwrap().count(), 1);
     }
 
     #[test]
