@@ -826,6 +826,17 @@ fn raw_clicks(pad: Sony, report: &[u8], bluetooth: bool) -> (bool, bool) {
     (bytes[1] & 0x10 != 0, bytes[2] & 0x02 != 0)
 }
 
+/// Whether a Sony HID report holds the PS button (bit 0 of the third button
+/// byte), which the title is not given: it shows the achievements page
+/// (`crate::achievements`).
+fn ps_button(pad: Sony, report: &[u8], bluetooth: bool) -> bool {
+    report
+        .first()
+        .and_then(|&id| report_offsets(pad, id, bluetooth))
+        .and_then(|(_, _, buttons)| report.get(buttons + 2))
+        .is_some_and(|b| b & 0x01 != 0)
+}
+
 /// Applies a split-click right-half override (`VIEW` -> `MENU`) while keeping
 /// `VIEW` set if Create/Share is held simultaneously.
 #[cfg(any(windows, test))]
@@ -1843,6 +1854,9 @@ mod host {
                 pulse_update = Some(None);
                 Some(None)
             } else {
+                if super::ps_button(kind, report, bluetooth) {
+                    crate::achievements::pad_button_held();
+                }
                 parse(kind, report, bluetooth).map(|mut state| {
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets =
