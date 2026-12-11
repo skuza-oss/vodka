@@ -227,7 +227,7 @@ enum Pagefile {
     None,
     /// System managed (on some drive, or on all of them).
     Managed,
-    /// Fixed sizes: the largest maximum in MB.
+    /// Combined configured maximum of all fixed pagefiles in MB.
     Custom(u64),
 }
 
@@ -236,16 +236,19 @@ fn parse_pagefile(data: &str) -> Pagefile {
     if entries.is_empty() {
         return Pagefile::None;
     }
-    let mut largest = 0;
+    let mut limits = std::collections::BTreeMap::new();
     for entry in entries {
         let parts: Vec<&str> = entry.split_whitespace().collect();
         let sizes: Vec<u64> = parts.iter().skip(1).filter_map(|p| p.parse().ok()).collect();
         if entry.starts_with('?') || sizes.is_empty() || sizes.iter().all(|&s| s == 0) {
             return Pagefile::Managed;
         }
-        largest = largest.max(*sizes.last().unwrap_or(&0));
+        let path = parts[0].trim_start_matches(r"\??\").to_ascii_lowercase();
+        let maximum = *sizes.last().unwrap_or(&0);
+        let limit = limits.entry(path).or_insert(0);
+        *limit = maximum.max(*limit);
     }
-    Pagefile::Custom(largest)
+    Pagefile::Custom(limits.into_values().fold(0, u64::saturating_add))
 }
 
 fn extract_drive(entry: &str) -> Option<String> {
@@ -884,7 +887,11 @@ mod tests {
         assert_eq!(parse_pagefile(r"?:\pagefile.sys"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 0 0"), Pagefile::Managed);
         assert_eq!(parse_pagefile(r"C:\pagefile.sys 16 4096"), Pagefile::Custom(4096));
-        assert_eq!(parse_pagefile(r"C:\pagefile.sys 1024 2048\0D:\pagefile.sys 8192 32768"), Pagefile::Custom(32768));
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 1024 2048\0D:\pagefile.sys 8192 32768"), Pagefile::Custom(34816));
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 2048 12288\0D:\pagefile.sys 2048 12288"), Pagefile::Custom(24576));
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 16 4096\0c:\pagefile.sys 16 4096"), Pagefile::Custom(4096));
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 16 4096\0D:\pagefile.sys 0 0"), Pagefile::Managed);
+        assert_eq!(parse_pagefile(r"C:\pagefile.sys 16 18446744073709551615\0D:\pagefile.sys 16 4096"), Pagefile::Custom(u64::MAX));
         assert_eq!(parse_pagefile(""), Pagefile::None);
         // Issue #236: configured non-C: managed pagefile drive is respected instead of assuming C:.
         assert_eq!(managed_pagefile_drives(r"g:\pagefile.sys 0 0", None, "C:"), vec!["G:"]);
