@@ -50,6 +50,8 @@ import type {
   AutoCenterMode,
   Bindings,
   BindingsPayload,
+  ModList,
+  ViseItem,
   Bootstrap,
   Config,
   Definition,
@@ -86,6 +88,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
   { id: 'Setup', label: 'PC Setup', icon: icons.setup },
   { id: 'Settings', label: 'Settings', icon: icons.settings },
+  { id: 'Mods', label: 'Mods', icon: icons.mods },
   { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
   { id: 'Console', label: 'Console', icon: icons.console },
 ]
@@ -159,6 +162,7 @@ let pathStates: Record<keyof Paths, PathCheckState> = {
   cacheDir: { state: 'missing', detail: 'Checking…' },
   bindings: { state: 'optional', detail: 'Optional' },
   shaderReplace: { state: 'optional', detail: 'Auto' },
+  modsDir: { state: 'optional', detail: 'Optional' },
 }
 type NoticeAction = { label: string; action: string; primary?: boolean }
 let notice: { text: string; error: boolean; actions?: NoticeAction[] } | undefined
@@ -177,6 +181,8 @@ let bindingsPath = ''
 let bindingsExists = false
 let bindingsLoading = false
 let bindingsError: string | undefined
+let modsState: ModList | undefined
+let modsError: string | undefined
 let bindingsSaveTimer: number | undefined
 let capturingBind: { action: string; index: number | null } | null = null
 let lookKeysOpen = false
@@ -675,6 +681,12 @@ function getTopbarSubtitle(): string {
       return runtimesChecked
         ? `${verified} / ${packages.length} verified · SHA-256`
         : 'Signed runtimes & MFG-Unlocker'
+    }
+    case 'Mods': {
+      const list = modsState
+      if (!list) return 'Turn .dll/.asi mods and VISE plugins & scripts on or off.'
+      const all = [...list.mods, ...(list.vise ? [...list.vise.plugins, ...list.vise.scripts] : [])]
+      return `${all.filter(m => m.enabled).length} / ${all.length} on · Changes apply the next time the game starts.`
     }
     case 'Console':
       return `${logLines.length.toLocaleString()} lines captured`
@@ -2160,6 +2172,195 @@ function renderKeybindsTab(): string {
     ${groupsHtml}`
 }
 
+/* ============================================================================
+ * Mods page: .dll/.asi mods of VODKA's mod folders, and VISE when installed
+ * ============================================================================ */
+
+async function refreshMods(): Promise<void> {
+  try {
+    modsState = await invoke<ModList>('list_mods', { config })
+    modsError = undefined
+  } catch (error) {
+    modsError = String(error)
+  }
+  if (tab === 'Mods') drawModsContent()
+}
+
+async function runModChange(label: string, call: () => Promise<unknown>): Promise<void> {
+  savingCount++
+  updateSyncPill()
+  try {
+    await call()
+    flashSaved(`Saved · ${label}`)
+  } catch (error) {
+    setNotice(error, true)
+  } finally {
+    savingCount = Math.max(0, savingCount - 1)
+    updateSyncPill()
+  }
+  await refreshMods()
+}
+
+function toggleMod(path: string, enabled: boolean): Promise<void> {
+  const name = modsState?.mods.find(m => m.path === path)?.name ?? 'Mod'
+  return runModChange(`${name} ${enabled ? 'on' : 'off'}`, () => invoke<string>('toggle_mod', { config, path, enabled }))
+}
+
+function toggleVise(enabled: boolean): Promise<void> {
+  return runModChange(`VISE ${enabled ? 'on' : 'off'}`, () => invoke<void>('toggle_vise', { config, enabled }))
+}
+
+function toggleViseItem(kind: string, name: string, enabled: boolean): Promise<void> {
+  return runModChange(`${name} ${enabled ? 'on' : 'off'}`, () =>
+    invoke<void>('toggle_vise_item', { config, kind, name, enabled }),
+  )
+}
+
+function renderViseSection(): string {
+  const vise = modsState?.vise
+  if (!vise) return ''
+  const items = (kind: 'plugin' | 'script', list: ViseItem[], empty: string): string =>
+    list.length
+      ? list
+          .map(
+            (item, i) => `
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="dot ${item.enabled && vise.enabled ? 'ok' : 'hollow'}"></span>
+                <label class="setting-label" for="vise-${kind}-${i}">${esc(item.name)}</label>
+                <span class="path-state-inline">${esc(formatModSize(item.size))}</span>
+              </div>
+            </div>
+            <div class="setting-control-cell">
+              <label class="switch">
+                <input id="vise-${kind}-${i}" type="checkbox" data-vise-kind="${kind}" data-vise-name="${esc(item.name)}"${item.enabled ? ' checked' : ''}>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>`,
+          )
+          .join('')
+      : `<div class="setting-row"><p class="setting-desc">${esc(t(empty))}</p></div>`
+  const count = (list: ViseItem[]): string => `${list.filter(i => i.enabled).length}/${list.length} ${esc(t('on'))}`
+  return `
+    <div class="adv-section">
+      <h3 class="adv-section-title">VISE · <code>${esc(vise.dir)}</code></h3>
+      <div class="flat-rows">
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-label-row">
+              <span class="dot ${vise.enabled ? 'ok' : 'hollow'}"></span>
+              <label class="setting-label" for="vise-toggle">${esc(t('Load VISE'))}</label>
+            </div>
+            <p class="setting-desc">${esc(t('VI Script Extender. Off renames xinput1_4.dll to xinput1_4.dll.off; plugins, scripts and settings stay on disk.'))}</p>
+          </div>
+          <div class="setting-control-cell">
+            <label class="switch">
+              <input id="vise-toggle" type="checkbox" data-vise-toggle${vise.enabled ? ' checked' : ''}>
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="adv-section">
+      <h3 class="adv-section-title">${esc(t('VISE Plugins'))} <code>plugins\\</code> <span class="path-state-inline">${count(vise.plugins)}</span></h3>
+      <div class="flat-rows">${items('plugin', vise.plugins, 'No .asi plugins in plugins\\.')}</div>
+    </div>
+    <div class="adv-section">
+      <h3 class="adv-section-title">${esc(t('VISE Scripts'))} <code>scripts\\</code> <span class="path-state-inline">${count(vise.scripts)}</span></h3>
+      <div class="flat-rows">${items('script', vise.scripts, 'No .luau scripts in scripts\\.')}</div>
+    </div>`
+}
+
+function formatModSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Redraws the Mods page body, keeping its scroll position. */
+function drawModsContent(): void {
+  const host = el('mods-content')
+  if (!host) return
+  const canvas = el('canvas')
+  const scroll = canvas?.scrollTop ?? 0
+  host.innerHTML = renderModsTab()
+  if (canvas) canvas.scrollTop = scroll
+  updateChrome()
+}
+
+function renderModsTab(): string {
+  const list = modsState
+  const folderTitle = (path: string, isDefault: boolean): string =>
+    isDefault ? `${esc(t('Beside vodka.exe'))} · <code>${esc(path)}</code>` : `<code>${esc(path)}</code>`
+
+  let listHtml: string
+  if (modsError) {
+    listHtml = `<p class="setting-desc">${esc(modsError)}</p>`
+  } else if (!list) {
+    listHtml = `<p class="setting-desc">${esc(t('Loading mods…'))}</p>`
+  } else if (!list.folders.length) {
+    listHtml = `<p class="setting-desc">${esc(t('Set VODKA Core (vodka.exe) in Game & Paths or pick a Mods Folder above.'))}</p>`
+  } else {
+    listHtml = list.folders
+      .map(folder => {
+        const mods = list.mods.filter(m => m.folder === folder.path)
+        const folderIndex = list.folders.indexOf(folder)
+        const rows = mods.length
+          ? mods
+              .map(
+                (mod, i) => `
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-label-row">
+                <span class="dot ${mod.enabled ? 'ok' : 'hollow'}"></span>
+                <label class="setting-label" for="mod-${folderIndex}-${i}">${esc(mod.name)}</label>
+                <span class="path-state-inline">${esc(mod.kind.toUpperCase())} · ${esc(formatModSize(mod.size))}</span>
+              </div>
+            </div>
+            <div class="setting-control-cell">
+              <label class="switch">
+                <input id="mod-${folderIndex}-${i}" type="checkbox" data-mod-path="${esc(mod.path)}"${mod.enabled ? ' checked' : ''}>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>`,
+              )
+              .join('')
+          : `<div class="setting-row"><p class="setting-desc">${esc(
+              folder.exists ? t('No .dll or .asi mods in this folder.') : t('This folder does not exist yet. Open Mods Folder creates it.'),
+            )}</p></div>`
+        const on = mods.filter(m => m.enabled).length
+        return `
+      <div class="adv-section">
+        <h3 class="adv-section-title">${folderTitle(folder.path, folder.default)} <span class="path-state-inline">${on}/${mods.length} ${esc(t('on'))}</span></h3>
+        <div class="flat-rows">${rows}</div>
+      </div>`
+      })
+      .join('')
+  }
+
+  return `
+    <div class="callout" role="note">
+      <div class="callout-body">
+        <span class="callout-icon">${icons.info}</span>
+        <p class="callout-text">
+          ${esc(t('Drop .dll and .asi mods into a mods folder. Turning a mod off renames it to .disabled, so VODKA and ViceHook skip it. Changes apply on the next launch.'))}
+        </p>
+      </div>
+      <div class="callout-actions">
+        <button type="button" class="btn sm" data-action="mods-open">${icons.folder}<span>${esc(t('Open Mods Folder'))}</span></button>
+        <button type="button" class="btn sm" data-action="mods-refresh">${icons.refresh}<span>${esc(t('Refresh'))}</span></button>
+      </div>
+    </div>
+    <div class="flat-rows">
+      ${renderPathSettingRow('modsDir')}
+    </div>
+    ${listHtml}
+    ${renderViseSection()}`
+}
+
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
@@ -2362,6 +2563,10 @@ function syncSliderInPlace(key: string): void {
 }
 
 function refreshSettingsViewPreservingFocus(): void {
+  if (tab === 'Mods') {
+    drawModsContent()
+    return
+  }
   if (tab === 'Play') {
     updateQuickGraphics()
     return
@@ -2838,6 +3043,14 @@ function renderPane(): void {
       pane.innerHTML = renderSettings()
       drawSettingsTabContent()
       break
+    case 'Mods':
+      pane.innerHTML = `
+        <div class="settings-shell">
+          <div class="settings-content" id="mods-content"></div>
+        </div>`
+      drawModsContent()
+      void refreshMods()
+      break
     case 'Runtimes':
       pane.innerHTML = renderRuntimes()
       drawRuntimeProgress()
@@ -2874,7 +3087,7 @@ function wireConsoleScroll(): void {
  * ============================================================================ */
 
 async function refreshReady(): Promise<void> {
-  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
+  const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace', 'modsDir']
   const requiredKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir']
   const snapshot = allKeys.map(k => config.paths[k])
 
@@ -2913,6 +3126,8 @@ async function refreshReady(): Promise<void> {
   } else if (tab === 'Settings' && (settingsTab === 'game' || settingsTab === 'advanced')) {
     drawSettingsTabContent()
     updateChrome()
+  } else if (tab === 'Mods') {
+    drawModsContent()
   } else {
     updateChrome()
   }
@@ -2957,6 +3172,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
         setNotice(`Data folder changed. Existing saves in "${previous}" were not moved — use PC Setup → Import Saves if you want to copy them here.`)
       }
     }
+    if (key === 'modsDir' || key === 'larpExe') void refreshMods()
     if (key === 'bindings' || key === 'gameDir') {
       bindingsState = undefined
       await refreshBindings()
@@ -3691,6 +3907,17 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'setup-apply-all':
       await applyAllSetupFixes()
       break
+    case 'mods-refresh':
+      await refreshMods()
+      break
+    case 'mods-open':
+      try {
+        await invoke<void>('open_mods_folder', { config })
+        await refreshMods()
+      } catch (error) {
+        setNotice(error, true)
+      }
+      break
     case 'saves-browse': {
       const chosen = await open({ title: 'Select your LarpCity folder', directory: true, multiple: false })
       if (typeof chosen === 'string') {
@@ -3993,6 +4220,12 @@ function wireEvents(): void {
     } else if (target.dataset.setting) {
       saveTitleSetting(target.dataset.setting, target.value)
       refreshSettingsViewPreservingFocus()
+    } else if (target.dataset.viseToggle !== undefined && target instanceof HTMLInputElement) {
+      void toggleVise(target.checked)
+    } else if (target.dataset.viseKind && target.dataset.viseName && target instanceof HTMLInputElement) {
+      void toggleViseItem(target.dataset.viseKind, target.dataset.viseName, target.checked)
+    } else if (target.dataset.modPath && target instanceof HTMLInputElement) {
+      void toggleMod(target.dataset.modPath, target.checked)
     } else if (target.dataset.option) {
       handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
     } else if (target.dataset.kbBool && bindingsState) {
