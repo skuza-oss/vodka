@@ -906,7 +906,7 @@ fn dongle_empty(report: &[u8]) -> bool {
 }
 
 /// CRC-32 (IEEE) as Sony's Bluetooth output reports carry it.
-fn crc32(parts: &[&[u8]]) -> u32 {
+pub(super) fn crc32(parts: &[&[u8]]) -> u32 {
     let mut crc = !0u32;
     for byte in parts.iter().flat_map(|p| p.iter()) {
         crc ^= u32::from(*byte);
@@ -925,7 +925,8 @@ pub(super) struct DualSenseOutput {
     pub lightbar: Option<[u8; 3]>,
     /// When true, USB 4-channel WASAPI audio haptics owns the VCM actuators,
     /// so HID rumble flags (`valid_flag0` 0x01/0x02, `valid_flag2` 0x04) must
-    /// stay cleared (setting them mutes USB channels 3–4).
+    /// stay cleared (setting them mutes USB channels 3–4). Also set while a
+    /// Bluetooth pad's 0x32 haptics stream (#3351) owns them.
     pub audio_haptics_active: bool,
     /// Opt in to Sony's firmware >= 2.24 improved HID rumble emulation
     /// (`COMPATIBLE_VIBRATION2`, `valid_flag2 |= 0x04`) via `LARP_DS_RUMBLE_V2=1`.
@@ -1274,6 +1275,114 @@ mod host {
     /// The longest a reader waits for a rumble report to go out before it
     /// gives up on it and reads on.
     const WRITE_MS: u32 = 100;
+
+    /// What a Bluetooth DualSense's reader and its haptics writer
+    /// ([`bt_haptics_writer`]) share.
+    #[derive(Default)]
+    struct BtShared {
+        /// The 4-bit sequence of the pad's output reports, `0x31` and `0x32`.
+        seq: std::sync::atomic::AtomicU8,
+        /// The motor speeds the title wants, low in the high half.
+        rumble: std::sync::atomic::AtomicU32,
+        stop: std::sync::atomic::AtomicBool,
+        /// This connection's id for the stream (`haptics::bt_plays`).
+        id: u64,
+    }
+
+    impl BtShared {
+        fn next_seq(&self) -> u8 {
+            self.seq.fetch_add(1, Ordering::AcqRel) & 0x0F
+        }
+    }
+
+    /// Streams the title's haptic sounds, and its rumble on the actuators, to
+    /// a DualSense on Bluetooth as reports `0x32` (`super::super::bt_haptics`),
+    /// one every 21.33 ms while there is something to play, until the reader
+    /// stops it. `handle` stays open until then.
+    fn bt_haptics_writer(handle: usize, output_len: usize, shared: std::sync::Arc<BtShared>) {
+        use super::super::{bt_haptics as bt, haptics};
+        let handle = handle as HANDLE;
+        // SAFETY: an unnamed manual-reset event; no security attributes.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            return;
+        }
+        haptics::bt_attach();
+        let mut source = vec![[0f32; 2]; bt::SOURCE_FRAMES];
+        let mut decimator = bt::Decimator::new();
+        let mut synth = bt::RumbleSynth::new();
+        let mut mixed = [[0f32; 2]; bt::REPORT_FRAMES];
+        let mut frames = [[0i8; 2]; bt::REPORT_FRAMES];
+        let mut out = vec![0u8; output_len.max(bt::REPORT_LEN)];
+        let period = Duration::from_nanos(bt::PERIOD_NS);
+        let mut next = Instant::now();
+        // Reports since the last sound: the stream starts paused.
+        let mut quiet = bt::TAIL_REPORTS;
+        let mut counter = 0u8;
+        let (mut sent, mut failed) = (0u64, 0u64);
+        let mut announced = false;
+        while !shared.stop.load(Ordering::Acquire) && !RELEASING.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            }
+            next += period;
+            let now = Instant::now();
+            if now > next + period * 4 {
+                // Fell behind (a write that waited): start the beat again.
+                next = now;
+            }
+            if !haptics::bt_plays(shared.id) {
+                // The reader sends the rumble in its own reports meanwhile.
+                quiet = bt::TAIL_REPORTS;
+                synth = bt::RumbleSynth::new();
+                continue;
+            }
+            let got = haptics::bt_take(&mut source);
+            source[got..].fill([0.0; 2]);
+            let gain = haptics::gain();
+            let rumble = shared.rumble.load(Ordering::Relaxed);
+            let (low, high) = ((rumble >> 16) as u16, rumble as u16);
+            let mut at = 0;
+            for frame in &source {
+                let shaped = [frame[0] * gain, frame[1] * gain];
+                if let Some([left, right]) = decimator.push(shaped) {
+                    let [heavy, light] = synth.next(low, high);
+                    mixed[at] = [bt::soft_clip(left + heavy), bt::soft_clip(right + light)];
+                    at += 1;
+                }
+            }
+            debug_assert_eq!(at, bt::REPORT_FRAMES);
+            if bt::audible(&mixed) || synth.sounding() {
+                quiet = 0;
+            } else if quiet < bt::TAIL_REPORTS {
+                quiet += 1;
+            } else {
+                continue;
+            }
+            for (f, m) in frames.iter_mut().zip(&mixed) {
+                *f = [bt::to_s8(m[0]), bt::to_s8(m[1])];
+            }
+            let report = bt::report(shared.next_seq(), counter, &frames);
+            counter = counter.wrapping_add(bt::BLOCKS as u8);
+            out[..bt::REPORT_LEN].copy_from_slice(&report);
+            if write(handle, event, &out) {
+                sent += 1;
+                if !announced {
+                    announced = true;
+                    tracing::info!("haptics: streaming to a DualSense over Bluetooth (report 0x32, 3 kHz)");
+                }
+            } else {
+                failed += 1;
+            }
+        }
+        haptics::bt_detach(shared.id);
+        // SAFETY: ours, and no write uses it any more.
+        unsafe { CloseHandle(event) };
+        if announced || failed > 0 {
+            tracing::info!(sent, failed, "haptics: Bluetooth stream stopped");
+        }
+    }
 
     struct Pad {
         /// This connection's: a pad that reconnects gets a new one.
@@ -1787,9 +1896,39 @@ mod host {
         let mut sent_audio_haptics = false;
         let rumble_v2 = super::env_flag("LARP_DS_RUMBLE_V2");
         let mut write_failed = false;
+        // A DualSense on Bluetooth gets the haptic sounds as reports of their
+        // own (no audio endpoint there), with the rumble mixed in.
+        let bt = (kind == Sony::DualSense
+            && bluetooth
+            && reports.output >= super::super::bt_haptics::REPORT_LEN
+            && !wrote.is_null()
+            && super::super::haptics::is_hooked()
+            // VODKA: `LARP_DS_BT_HAPTICS=0` leaves the pad on its own rumble.
+            && super::super::haptics::bt_allowed())
+        .then(|| {
+            std::sync::Arc::new(BtShared {
+                id: super::super::haptics::bt_id(),
+                ..BtShared::default()
+            })
+        });
+        let bt_thread = bt.as_ref().and_then(|shared| {
+            let (shared, raw, len) = (shared.clone(), handle as usize, reports.output);
+            std::thread::Builder::new()
+                .name("DualSense Bluetooth haptics".into())
+                .spawn(move || bt_haptics_writer(raw, len, shared))
+                .map_err(|error| tracing::warn!(%error, "could not start the DualSense Bluetooth haptics writer"))
+                .ok()
+        });
+        let bt = if bt_thread.is_some() { bt } else { None };
+        // Whether the pad's reports leave the actuators to the stream now.
+        let audio = || {
+            bt.as_deref()
+                .filter(|s| super::super::haptics::bt_plays(s.id))
+        };
+        let mut sent_audio = false;
         // Clear any leftover adaptive-trigger resistance from a previous
         // session before the title sets new effects (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, audio());
         let why = 'pad: loop {
             if RELEASING.load(Ordering::Acquire) {
                 break 'pad "exiting";
@@ -1802,12 +1941,21 @@ mod host {
             let wanted_triggers = triggers();
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
-            let need_rumble = !usb_haptics && wanted != sent;
+            let streaming = audio();
+            if let Some(shared) = &bt {
+                shared
+                    .rumble
+                    .store((u32::from(wanted.0) << 16) | u32::from(wanted.1), Ordering::Relaxed);
+            }
+            // While a stream plays the rumble (USB audio haptics, #1909, or
+            // the Bluetooth stream, #3351), a new speed needs no report.
+            let need_rumble = !usb_haptics && streaming.is_none() && wanted != sent;
             let need_mode_switch = usb_haptics != sent_audio_haptics;
             if (need_rumble
                 || wanted_triggers != sent_triggers
                 || need_lightbar
-                || need_mode_switch)
+                || need_mode_switch
+                || streaming.is_some() != sent_audio)
                 && reports.output > 0
                 && !wrote.is_null()
             {
@@ -1824,14 +1972,15 @@ mod host {
                         rumble_v2,
                         "PlayStation pad: {}",
                         if usb_haptics {
-                            "USB audio haptics owns the actuators; HID rumble flags cleared, rumble fused into the haptics stream"
+                            "USB audio haptics owns the actuators; HID rumble flags cleared, title rumble goes to the haptics stream at LARP_HAPTICS_RUMBLE_MIX (0: none)"
                         } else {
                             "HID rumble again (USB audio haptics stopped)"
                         }
                     );
                 }
                 sent_audio_haptics = usb_haptics;
-                let report = super::rumble_report_with_options(
+                sent_audio = streaming.is_some();
+                let mut report = super::rumble_report_with_options(
                     kind,
                     bluetooth,
                     reports.output,
@@ -1840,10 +1989,16 @@ mod host {
                     outgoing_triggers,
                     super::DualSenseOutput {
                         lightbar,
-                        audio_haptics_active: usb_haptics,
+                        // Either stream owns the actuators: no rumble bits at
+                        // all, LARP_DS_RUMBLE_V2's valid_flag2 0x04 included
+                        // (`for_audio_haptics` clears only valid_flag0's).
+                        audio_haptics_active: usb_haptics || streaming.is_some(),
                         rumble_v2,
                     },
                 );
+                if let Some(shared) = streaming {
+                    super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+                }
                 if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
                 {
                     write_failed = true;
@@ -1968,13 +2123,26 @@ mod host {
                 wanted = asked;
             }
         };
+        // The haptics writer stops before the last reports, and before the
+        // handle it writes to closes.
+        let streamed = audio().is_some();
+        if let Some(shared) = &bt {
+            shared.stop.store(true, Ordering::Release);
+        }
+        if let Some(thread) = bt_thread {
+            let _ = thread.join();
+        }
+        let last_audio = bt.as_deref().filter(|_| streamed);
         if RELEASING.load(Ordering::Acquire) {
             if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
                 pad.releasing = true;
             }
             if reports.output > 0 && !wrote.is_null() {
-                let report =
+                let mut report =
                     release_report(kind, bluetooth, reports.output, sent_lightbar.is_some());
+                if let Some(shared) = last_audio {
+                    super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+                }
                 let _ = write(handle, wrote, &report);
             }
         }
@@ -1986,7 +2154,7 @@ mod host {
         );
         // Release adaptive triggers before closing the HID handle so resistance
         // does not stick until the pad is power-cycled (#1285).
-        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
+        release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output, last_audio);
         on_pad_disconnected(id);
         // SAFETY: ours, and nothing uses them any more.
         unsafe {
@@ -2001,12 +2169,15 @@ mod host {
 
     /// Writes DualSense `effect_off` (mode `0x05`) on both triggers. No-op for
     /// DualShock 4 or when output reports / write event are unavailable.
+    /// `audio`: the pad's Bluetooth haptics stream, while it plays (the
+    /// report then leaves the actuators to it).
     fn release_adaptive_triggers(
         handle: HANDLE,
         wrote: HANDLE,
         kind: Sony,
         bluetooth: bool,
         output_len: usize,
+        audio: Option<&BtShared>,
     ) {
         if kind != Sony::DualSense || output_len == 0 || wrote.is_null() {
             return;
@@ -2015,7 +2186,10 @@ mod host {
             left: effect_off(),
             right: effect_off(),
         };
-        let report = rumble_report_with_lightbar(kind, bluetooth, output_len, 0, 0, off, None);
+        let mut report = rumble_report_with_lightbar(kind, bluetooth, output_len, 0, 0, off, None);
+        if let Some(shared) = audio {
+            super::super::bt_haptics::for_audio_haptics(&mut report, shared.next_seq());
+        }
         if !write(handle, wrote, &report) {
             tracing::debug!(
                 pad = kind.name(),
@@ -2528,6 +2702,35 @@ mod tests {
         assert_eq!(r[1 + 38], 0x02); // lightbar setup only — no 0x04 vibration v2
         assert_eq!(&r[11..22], &triggers.right);
         assert_eq!(&r[45..48], &[0x10, 0x20, 0x30]);
+    }
+
+    /// VODKA stack (#1909 + #3351): while a Bluetooth pad's 0x32 stream owns
+    /// the actuators, its 0x31 reports are built as `audio_haptics_active`,
+    /// so `LARP_DS_RUMBLE_V2`'s valid_flag2 bit (which `for_audio_haptics`
+    /// does not clear) stays off too.
+    #[test]
+    fn a_bluetooth_report_beside_the_0x32_stream_carries_no_rumble_v2_bit() {
+        let mut r = rumble_report_with_options(
+            Sony::DualSense,
+            true,
+            547,
+            0xFFFF,
+            0x8000,
+            Triggers::default(),
+            DualSenseOutput {
+                audio_haptics_active: true,
+                rumble_v2: true,
+                ..Default::default()
+            },
+        );
+        super::super::bt_haptics::for_audio_haptics(&mut r, 5);
+        assert_eq!(r[0], 0x31);
+        assert_eq!(r[1], 5 << 4, "the stream's sequence");
+        assert_eq!(r[3] & 0x03, 0, "no rumble emulation");
+        assert_eq!(r[3 + 38] & 0x04, 0, "no COMPATIBLE_VIBRATION2");
+        assert_eq!((r[5], r[6]), (0, 0), "motors still");
+        let crc = crc32(&[&[0xA2], &r[..74]]);
+        assert_eq!(&r[74..78], &crc.to_le_bytes());
     }
 
     #[test]

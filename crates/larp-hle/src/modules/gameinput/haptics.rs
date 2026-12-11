@@ -32,12 +32,17 @@
 //! without hard clipping. `LARP_HAPTICS_GAIN_DB` overrides it.
 //! `LARP_HAPTICS_LOG=1` logs the group's state once and the levels and frame
 //! counts every few seconds.
+//!
+//! Over Bluetooth Windows makes no audio endpoint for the pad: there the
+//! pad's reader takes the ring instead ([`bt_take`]) and sends it as HID
+//! reports (`super::bt_haptics`), unless a pad on USB is playing it.
+//! VODKA: `LARP_DS_BT_HAPTICS=0` turns that Bluetooth stream off alone.
 
 use std::f32::consts::TAU;
 #[cfg(windows)]
 use std::sync::Condvar;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// The mixer's per-group output step (title offset) and its first 17 bytes
 /// (`push rsi; push rdi; push rbx; sub rsp, 0xa0; mov rsi, [rcx+0x7b0]`, all
@@ -85,6 +90,17 @@ static LIVE_DISABLED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static LOG: AtomicBool = AtomicBool::new(false);
 static DESCRIBED: AtomicBool = AtomicBool::new(false);
+/// Set while the WASAPI player plays on a USB pad's endpoint: Bluetooth
+/// pads then leave the ring to it.
+static USB_PLAYING: AtomicBool = AtomicBool::new(false);
+/// Bluetooth pads taking the ring ([`bt_attach`]): the player, looking for
+/// a USB endpoint, then does not empty it.
+static BT_SINKS: AtomicUsize = AtomicUsize::new(0);
+/// The Bluetooth pad that streams the ring ([`bt_plays`]), by its
+/// [`bt_id`]; 0 while none does. One pad takes it all: two taking turns
+/// would each get half the frames.
+static BT_OWNER: AtomicU64 = AtomicU64::new(0);
+static BT_NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
 /// Synthesized rumble mix level (`0.0..=1.5`), as f32 bits.
@@ -641,6 +657,90 @@ pub(super) fn on_playstation_connected() {
     }
 }
 
+/// Whether a Bluetooth pad should stream the ring now: the hook is in,
+/// capture is on (`LARP_DS_HAPTICS`, the F10 menu) and the game is not
+/// closing.
+pub(super) fn bt_enabled() -> bool {
+    HOOKED.load(Ordering::Acquire)
+        && ACTIVE.load(Ordering::Acquire)
+        && !LIVE_DISABLED.load(Ordering::Acquire)
+        && !STOPPING.load(Ordering::Acquire)
+}
+
+/// A Bluetooth pad starts taking the ring; [`bt_detach`] when it stops.
+pub(super) fn bt_attach() {
+    BT_SINKS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// The Bluetooth pad `id` stops taking the ring, and gives up the stream
+/// if it had it.
+pub(super) fn bt_detach(id: u64) {
+    let _ = BT_SINKS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    let _ = BT_OWNER.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// A new id for a Bluetooth pad's connection (never 0).
+pub(super) fn bt_id() -> u64 {
+    BT_NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether the Bluetooth pad `id` streams the ring now: [`bt_enabled`], no
+/// USB pad is playing it, and no other Bluetooth pad has the stream (the
+/// first to ask takes it). A pad that does not stream keeps its own rumble.
+pub(super) fn bt_plays(id: u64) -> bool {
+    bt_enabled() && !USB_PLAYING.load(Ordering::Acquire) && take_turn(&BT_OWNER, id)
+}
+
+/// Whether `id` holds `owner`, taking it when no one does.
+fn take_turn(owner: &AtomicU64, id: u64) -> bool {
+    match owner.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => true,
+        Err(held) => held == id,
+    }
+}
+
+/// Takes up to `out.len()` frames of the submix for a Bluetooth pad (after
+/// dropping all but the newest [`BACKLOG`]); none while the USB player
+/// plays them.
+pub(super) fn bt_take(out: &mut [[f32; 2]]) -> usize {
+    if USB_PLAYING.load(Ordering::Acquire) {
+        return 0;
+    }
+    let mut guard = lock();
+    let Some(ring) = guard.as_mut() else {
+        return 0;
+    };
+    ring.trim(BACKLOG);
+    ring.pop_into(out)
+}
+
+/// The haptic sounds' gain (`LARP_HAPTICS_GAIN_DB`, the F10 menu), linear.
+pub(super) fn gain() -> f32 {
+    f32::from_bits(GAIN.load(Ordering::Relaxed))
+}
+
+/// VODKA: whether a Bluetooth DualSense may stream the haptics at all
+/// (`LARP_DS_BT_HAPTICS`, read once). Unset, it follows `LARP_DS_HAPTICS`;
+/// `0`/`off` keeps every Bluetooth pad on its own rumble reports, with no
+/// stream and no writer thread, as before the Bluetooth stream was ported.
+pub(super) fn bt_allowed() -> bool {
+    static ALLOWED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let allowed = bt_allowed_from(std::env::var("LARP_DS_BT_HAPTICS").ok().as_deref());
+        if !allowed {
+            tracing::info!(
+                "haptics: Bluetooth stream disabled by LARP_DS_BT_HAPTICS=0; a Bluetooth DualSense keeps its own rumble"
+            );
+        }
+        allowed
+    });
+    *ALLOWED
+}
+
+/// `LARP_DS_BT_HAPTICS`'s text: only an explicit off turns the stream off.
+fn bt_allowed_from(raw: Option<&str>) -> bool {
+    parse_haptics_setting(raw) != HapticsSetting::Off
+}
+
 /// Updates the USB actuator gain live in dB (clamped to `-24..=24` dB).
 #[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_gain_db(db: f32) {
@@ -651,7 +751,6 @@ pub(super) fn set_gain_db(db: f32) {
 
 /// Whether the PadHaptics mixer hook is installed (so live toggling is available).
 #[cfg(windows)]
-#[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn is_hooked() -> bool {
     HOOKED.load(Ordering::Acquire)
 }
@@ -844,16 +943,16 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
 #[cfg(windows)]
 mod player {
     use super::{
-        BACKLOG, FRAME, GAIN, LIVE_DISABLED, LOG, RATE, RUMBLE_MIX, Resampler, RumbleSynth,
-        STOPPING, STREAMING, current_rumble, interleave_limited, lock,
+        BACKLOG, BT_SINKS, FRAME, GAIN, LIVE_DISABLED, LOG, RATE, RUMBLE_MIX, Resampler,
+        RumbleSynth, STOPPING, STREAMING, USB_PLAYING, current_rumble, interleave_limited, lock,
     };
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Foundation::{E_POINTER, PROPERTYKEY};
     use windows::Win32::Media::Audio::{
-        AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE, IAudioClient, IAudioRenderClient, IMMDevice,
-        IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+        AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE, IAudioClient,
+        IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
     use windows::Win32::System::Com::{
@@ -862,20 +961,6 @@ mod player {
     };
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::core::GUID;
-
-    /// RAII guard so `STREAMING` always clears when playback exits or errors.
-    struct StreamingGuard;
-    impl StreamingGuard {
-        fn enter() -> Self {
-            STREAMING.store(true, Ordering::Release);
-            Self
-        }
-    }
-    impl Drop for StreamingGuard {
-        fn drop(&mut self) {
-            STREAMING.store(false, Ordering::Release);
-        }
-    }
 
     /// `PKEY_Device_FriendlyName`.
     const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
@@ -901,10 +986,10 @@ mod player {
             let before_probe = super::wake_seq();
             // SAFETY: COM calls with parameters built here.
             match unsafe { find() } {
-                Ok(Some((device, name))) => {
+                Ok(Some((opened, name))) => {
                     announced = false;
                     // SAFETY: as above.
-                    if let Err(e) = unsafe { play(&device, &name) } {
+                    if let Err(e) = unsafe { stream(&opened, &name) } {
                         if !STOPPING.load(Ordering::Acquire) {
                             tracing::warn!(error = %e, "haptics: playback stopped; looking for the controller again");
                         }
@@ -912,14 +997,17 @@ mod player {
                 }
                 Ok(None) if !announced => {
                     tracing::warn!(
-                        "haptics: no 4-channel DualSense audio endpoint (connect it by USB); looking again every few seconds"
+                        "haptics: no 4-channel DualSense audio endpoint that starts (connect it by USB); looking again every few seconds"
                     );
                     announced = true;
                 }
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "haptics: could not list audio endpoints"),
             }
-            if let Some(ring) = lock().as_mut() {
+            // A Bluetooth pad may be taking the ring meanwhile.
+            if BT_SINKS.load(Ordering::Acquire) == 0
+                && let Some(ring) = lock().as_mut()
+            {
                 ring.clear();
             }
             if STOPPING.load(Ordering::Acquire) {
@@ -934,13 +1022,22 @@ mod player {
         name.contains("DualSense") || name.contains("Wireless Controller")
     }
 
-    /// Picks the first matching DualSense candidate whose probed channel count
-    /// is 4, skipping non-DualSense endpoints and any candidate whose probe
-    /// fails (e.g. a stale or asleep Bluetooth "Wireless Controller" endpoint).
-    pub(super) fn select_endpoint<D, E, I, F>(candidates: I, mut probe_channels: F) -> Option<(D, String)>
+    /// Starts the first DualSense candidate whose probed channel count is 4
+    /// and whose start succeeds. Non-DualSense endpoints are passed over, and
+    /// so is any candidate whose probe fails or reports another channel count,
+    /// or whose start fails (e.g. a stale or asleep Bluetooth "Wireless
+    /// Controller" endpoint that still reports a 4-channel format): the next
+    /// 4-channel candidate is tried in the same pass, so a failing first one
+    /// cannot hide a working one behind it.
+    pub(super) fn select_endpoint<D, S, E, I, P, T>(
+        candidates: I,
+        mut probe_channels: P,
+        mut start: T,
+    ) -> Option<(S, String)>
     where
         I: IntoIterator<Item = (D, String)>,
-        F: FnMut(&D, &str) -> Result<u16, E>,
+        P: FnMut(&D, &str) -> Result<u16, E>,
+        T: FnMut(&D, &str) -> Result<S, E>,
         E: std::fmt::Display,
     {
         for (device, name) in candidates {
@@ -948,7 +1045,12 @@ mod player {
                 continue;
             }
             match probe_channels(&device, &name) {
-                Ok(4) => return Some((device, name)),
+                Ok(4) => match start(&device, &name) {
+                    Ok(started) => return Some((started, name)),
+                    Err(error) => {
+                        tracing::debug!(name, %error, "haptics: skipping controller endpoint that did not start");
+                    }
+                },
                 Ok(channels) => {
                     tracing::debug!(name, channels, "haptics: skipping non-4-channel controller endpoint");
                 }
@@ -960,8 +1062,9 @@ mod player {
         None
     }
 
-    /// The controller's endpoint: a render endpoint by its name, with 4 channels.
-    unsafe fn find() -> windows::core::Result<Option<(IMMDevice, String)>> {
+    /// The controller's endpoint, started: a render endpoint by its name, with
+    /// 4 channels, the first of them whose stream starts.
+    unsafe fn find() -> windows::core::Result<Option<(Opened, String)>> {
         // SAFETY: COM calls with parameters built here; the property and the
         // mix format are read, then freed.
         unsafe {
@@ -989,28 +1092,45 @@ mod player {
                 let _ = PropVariantClear(&mut value);
                 candidates.push((device, name));
             }
-            Ok(select_endpoint(candidates, |device, _| {
-                let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-                let format = client.GetMixFormat()?;
-                if format.is_null() {
-                    return Ok(0);
-                }
-                let channels = (*format).nChannels;
-                CoTaskMemFree(Some(format as *const _));
-                Ok::<u16, windows::core::Error>(channels)
-            }))
+            Ok(select_endpoint(
+                candidates,
+                |device, _| {
+                    let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                    let format = client.GetMixFormat()?;
+                    if format.is_null() {
+                        return Ok(0);
+                    }
+                    let channels = (*format).nChannels;
+                    CoTaskMemFree(Some(format as *const _));
+                    Ok::<u16, windows::core::Error>(channels)
+                },
+                |device, name| open(device, name),
+            ))
         }
     }
 
-    unsafe fn play(device: &IMMDevice, name: &str) -> windows::core::Result<()> {
-        // SAFETY: COM calls with parameters built here; the render buffer is
-        // written only between `GetBuffer` and `ReleaseBuffer`.
+    /// A controller endpoint whose shared-mode stream has started.
+    struct Opened {
+        client: IAudioClient,
+        render: IAudioRenderClient,
+        size: u32,
+        channels: usize,
+        float: bool,
+        rate: u32,
+        bits: u16,
+    }
+
+    /// Initializes and starts the endpoint's stream in its mix format; an error
+    /// if any step fails or the format is one this player does not write.
+    unsafe fn open(device: &IMMDevice, name: &str) -> windows::core::Result<Opened> {
+        // SAFETY: COM calls with parameters built here; the mix format is read,
+        // then freed.
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = client.GetMixFormat()?;
             if format.is_null() {
-                tracing::warn!(name, "haptics: controller returned null mix format; retrying");
-                return Ok(());
+                tracing::warn!(name, "haptics: controller returned null mix format");
+                return Err(E_POINTER.into());
             }
             let f = *format;
             let float = f.wFormatTag == FLOAT_TAG
@@ -1031,11 +1151,12 @@ mod player {
             result?;
             if !(float && bits == 32 || !float && bits == 16) {
                 tracing::warn!(
+                    name,
                     bits,
                     float,
                     "haptics: the controller's mix format is not 32-bit float or 16-bit; not played"
                 );
-                return Ok(());
+                return Err(AUDCLNT_E_UNSUPPORTED_FORMAT.into());
             }
             if rate != RATE {
                 tracing::info!(
@@ -1046,7 +1167,45 @@ mod player {
             let size = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
-            let _streaming = StreamingGuard::enter();
+            Ok(Opened {
+                client,
+                render,
+                size,
+                channels,
+                float,
+                rate,
+                bits,
+            })
+        }
+    }
+
+    unsafe fn stream(opened: &Opened, name: &str) -> windows::core::Result<()> {
+        let &Opened {
+            ref client,
+            ref render,
+            size,
+            channels,
+            float,
+            rate,
+            bits,
+        } = opened;
+        // SAFETY: COM calls on the started stream; the render buffer is
+        // written only between `GetBuffer` and `ReleaseBuffer`.
+        unsafe {
+            // Bluetooth pads leave the ring to this endpoint until it stops
+            // (`USB_PLAYING`), and the HID reader keeps the rumble bits of
+            // its reports clear meanwhile (`STREAMING`, #1909). One guard
+            // clears both however playback ends.
+            struct Playing;
+            impl Drop for Playing {
+                fn drop(&mut self) {
+                    USB_PLAYING.store(false, Ordering::Release);
+                    STREAMING.store(false, Ordering::Release);
+                }
+            }
+            USB_PLAYING.store(true, Ordering::Release);
+            STREAMING.store(true, Ordering::Release);
+            let _playing = Playing;
             tracing::info!(
                 name,
                 channels,
@@ -1345,12 +1504,16 @@ mod tests {
             (2u32, "Headset (Wireless Controller)".to_owned()),
             (3u32, "Speakers (DualSense Wireless Controller)".to_owned()),
         ];
-        let picked = player::select_endpoint(candidates, |&id, _| match id {
-            1 => Err("AUDCLNT_E_DEVICE_INVALIDATED"),
-            2 => Ok(2),
-            3 => Ok(4),
-            other => panic!("non-DualSense endpoint {other} should not be probed"),
-        });
+        let picked = player::select_endpoint(
+            candidates,
+            |&id, _| match id {
+                1 => Err("AUDCLNT_E_DEVICE_INVALIDATED"),
+                2 => Ok(2),
+                3 => Ok(4),
+                other => panic!("non-DualSense endpoint {other} should not be probed"),
+            },
+            |&id, _| Ok(id),
+        );
         assert_eq!(
             picked,
             Some((3u32, "Speakers (DualSense Wireless Controller)".to_owned()))
@@ -1363,8 +1526,54 @@ mod tests {
                 (11u32, "Headset (DualSense Wireless Controller)".to_owned()),
             ],
             |&id, _| if id == 10 { Err("unavailable") } else { Ok(2) },
+            |&id, _| -> Result<u32, &str> { panic!("endpoint {id} should not be started") },
         );
         assert_eq!(none, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_selection_tries_the_next_4ch_endpoint_when_the_first_fails_to_start() {
+        let candidates = vec![
+            (1u32, "Speakers (Wireless Controller)".to_owned()),
+            (2u32, "Speakers (DualSense Wireless Controller)".to_owned()),
+            (3u32, "Headset (DualSense Wireless Controller)".to_owned()),
+        ];
+        let mut started = Vec::new();
+        let picked = player::select_endpoint(
+            candidates,
+            |_, _| Ok::<u16, &str>(4),
+            |&id, _| {
+                started.push(id);
+                if id == 1 {
+                    Err("AUDCLNT_E_DEVICE_INVALIDATED")
+                } else {
+                    Ok(id * 10)
+                }
+            },
+        );
+        assert_eq!(
+            picked,
+            Some((20u32, "Speakers (DualSense Wireless Controller)".to_owned())),
+            "the second 4-channel endpoint plays when the first does not start"
+        );
+        assert_eq!(started, [1, 2], "none is started after one plays");
+
+        // Every 4-channel endpoint failing to start leaves none, each tried once.
+        let mut tried = Vec::new();
+        let none = player::select_endpoint(
+            vec![
+                (5u32, "Speakers (Wireless Controller)".to_owned()),
+                (6u32, "Speakers (DualSense Wireless Controller)".to_owned()),
+            ],
+            |_, _| Ok::<u16, &str>(4),
+            |&id, _| -> Result<u32, &str> {
+                tried.push(id);
+                Err("AUDCLNT_E_DEVICE_IN_USE")
+            },
+        );
+        assert_eq!(none, None);
+        assert_eq!(tried, [5, 6]);
     }
 
     #[cfg(windows)]
@@ -1423,6 +1632,29 @@ mod tests {
         set_gain_db(f32::NAN);
         set_gain_db(f32::INFINITY);
         assert!((f32::from_bits(GAIN.load(Ordering::Relaxed)) - min_scale).abs() < 1e-5);
+    }
+
+    #[test]
+    fn one_bluetooth_pad_takes_the_stream_until_it_lets_go() {
+        let owner = AtomicU64::new(0);
+        assert!(take_turn(&owner, 7), "the first pad takes it");
+        assert!(take_turn(&owner, 7), "and keeps it");
+        assert!(!take_turn(&owner, 9), "a second pad does not share it");
+        let _ = owner.compare_exchange(7, 0, Ordering::AcqRel, Ordering::Acquire);
+        assert!(
+            take_turn(&owner, 9),
+            "the second takes it once the first lets go"
+        );
+    }
+
+    #[test]
+    fn the_bluetooth_stream_is_off_only_when_asked() {
+        for on in [None, Some(""), Some("1"), Some("on"), Some("auto"), Some("1 ")] {
+            assert!(bt_allowed_from(on), "{on:?} leaves it on");
+        }
+        for off in [Some("0"), Some("off"), Some("OFF"), Some("false"), Some("no"), Some("0 ")] {
+            assert!(!bt_allowed_from(off), "{off:?} turns it off");
+        }
     }
 
     #[test]
