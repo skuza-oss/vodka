@@ -100,6 +100,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'dsSdl',
+    label: 'Route PlayStation Controllers Through SDL',
+    description: 'For mods that read SDL input. Native DualSense features may be unavailable. Leave off to keep the default or your LARP_DS_SDL override.',
+    control: 'toggle',
+  },
+  {
     key: 'dsTriggers',
     label: 'DualSense Adaptive Triggers',
     description: 'Sends the game\'s own PS5 trigger effects to L2/R2 (gun resistance, the throttle notch in cars), with the PS5 rumble curve and the light bar. USB and Bluetooth; turns on by itself when a DualSense is connected.',
@@ -427,7 +433,7 @@ export const graphicsTabFields: string[] = [
 ]
 
 /** DualSense options shown on the Controls page. */
-export const dualsenseFields: string[] = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+export const dualsenseFields: string[] = ['dsSdl', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
 
 /** Post-processing & screen effect toggles shown under Graphics. */
 export const postfxFields: string[] = [

@@ -261,6 +261,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_ASYNC_COMPUTE",
     "LARP_WEATHER_FIX",
     "LARP_DS_TRIGGERS",
+    "LARP_DS_SDL",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
@@ -297,6 +298,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // `LARP_PIPELINE_WORKERS` or `LARP_RT_FAST_TRACE` reach the game (#57, #66).
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
+        // Preserve the existing environment override unless the user forces SDL.
+        if name == "LARP_DS_SDL" && !config.launch.ds_sdl {
+            continue;
+        }
         if is_managed_larp_env(&name) {
             child.env_remove(key);
         }
@@ -475,6 +480,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
+    }
+    if launch.ds_sdl {
+        child.env("LARP_DS_SDL", "1");
     }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
@@ -1223,8 +1231,12 @@ mod tests {
             },
             ..Default::default()
         };
+        assert!(!config.launch.ds_sdl);
+        let default_child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(default_child.get_envs().all(|(key, _)| key != "LARP_DS_SDL"));
         let launch = &mut config.launch;
         launch.resolution = "1920x1080".into();
+        launch.ds_sdl = true;
         launch.dlss_preset = "k".into();
         launch.dlss_int8 = "m-int8".into();
         launch.ultimate_edition = true;
@@ -1243,6 +1255,9 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
+        assert!(child.get_envs().any(|(key, value)| {
+            key == "LARP_DS_SDL" && value == Some(std::ffi::OsStr::new("1"))
+        }));
         for key in ["LARP_RESOLUTION", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
