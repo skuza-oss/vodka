@@ -3035,6 +3035,46 @@ pub(super) fn with_lane_pairs<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+pub(super) fn in_lane_pairs() -> bool {
+    LANE_PAIRS.get()
+}
+
+static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is AMD (`VendorId == 0x1002`),
+/// for AMD-only workarounds that leave NVIDIA's translation unchanged.
+pub fn set_host_amd(on: bool) {
+    HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_host_amd`] said the host GPU is AMD.
+pub fn host_is_amd() -> bool {
+    HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether pixel-shader `heap_handle` calls without `NonUniformResourceIndex`
+/// scalarize non-constant indices with `dx.op.waveReadLaneFirst.i32` before
+/// the view/sampler heap clamp: on by default on AMD hosts, off on NVIDIA,
+/// `LARP_HEAP_FIRST_LANE=0|1` overrides it.
+///
+/// Table-backed descriptors come from `dx.op.rawBufferLoad.f32` (a VGPR).
+/// `amdxc64.dll` (RDNA 2, 3 and 4) can miscompile a non-scalar VGPR passed to
+/// `createHandleFromHeap(..., nonuniform=false)` in a pixel shader into an
+/// out-of-bounds view-heap address, which removes the device (`0x887A0006`).
+/// Pixel shaders only, so compute shaders keep per-lane indices intact.
+/// (Port of LarpCity's AMD workaround, larpcity/larp #151 and #636.)
+pub fn heap_first_lane_enabled() -> bool {
+    heap_first_lane_for(host_is_amd(), std::env::var("LARP_HEAP_FIRST_LANE").ok().as_deref())
+}
+
+pub(super) fn heap_first_lane_for(is_amd: bool, override_val: Option<&str>) -> bool {
+    match override_val.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => is_amd,
+    }
+}
+
 /// Whether an instruction of this name samples with implicit derivatives, which the console
 /// takes from the lanes of a quad (in a compute program: [`Lower::quad_lanes`]).
 fn implicit_derivatives(name: &str) -> bool {
@@ -9514,10 +9554,8 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         // Measured: the entry is a view of the host's with a size.
-        // Use a dedicated non-uniform handle so AMD's `amdxc64` never merges
-        // `getDimensions` with a uniform load handle (null read at 0x8, +0x861b9f).
         self.note_slot(&src);
-        let h = self.size_view_handle(site, &src, props)?;
+        let h = self.size_view_handle(site, &src, props, image.is_none())?;
         let c = self.cur;
         let i32t = self.s.t.i32;
         let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
@@ -9898,13 +9936,20 @@ impl<'a> Lower<'a> {
     /// A dedicated non-uniform handle for `dx.op.getDimensions` on a loaded
     /// descriptor view. AMD's `amdxc64` crashes (`+0x861b9f`, null read at 0x8)
     /// when `getDimensions` shares a uniform heap handle with buffer loads.
+    /// On AMD hosts, as in LarpCity's AMD builds, only buffer size queries
+    /// outside waterfall loads take it; texture size queries and waterfall
+    /// loads use the ordinary handle, keeping the index's non-uniform flag.
     fn size_view_handle(
         &mut self,
         site: Site,
         src: &Source,
         props: (u32, u32),
+        buffer: bool,
     ) -> Result<V, Why> {
-        if let Source::Loaded { load, first } = src {
+        // (AMD only: NVIDIA keeps the dedicated handle for every size query.)
+        if (!host_is_amd() || buffer && !self.x.res.waterfall.loads.contains(&site))
+            && let Source::Loaded { load, first } = src
+        {
             let index = self.heap_index(*load, *first, false)?;
             let index = self.listed(src, index, false, props);
             return Ok(self.s.heap_handle(self.cur, index, false, true, props));
@@ -16818,5 +16863,19 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+}
+
+#[cfg(test)]
+mod heap_first_lane_tests {
+    use super::heap_first_lane_for;
+
+    #[test]
+    fn heap_first_lane_is_amd_only_unless_forced() {
+        assert!(heap_first_lane_for(true, None));
+        assert!(!heap_first_lane_for(false, None));
+        assert!(heap_first_lane_for(false, Some("1")));
+        assert!(!heap_first_lane_for(true, Some("0")));
+        assert!(heap_first_lane_for(true, Some(" 1 ")));
     }
 }

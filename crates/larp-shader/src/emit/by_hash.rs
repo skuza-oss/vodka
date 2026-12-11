@@ -585,7 +585,28 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
+    if indirect_light_nonuniform(h) {
+        f.u64(18);
+        any = true;
+    }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
+}
+
+static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator that the host GPU is an AMD RDNA 2 card (Navi 2x,
+/// device ids `0x73a0..=0x73ff` and `0x7420..=0x743f`).
+pub fn set_host_rdna2(on: bool) {
+    HOST_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// RDNA 2 driver workaround (port of LarpCity AMD): the indirect-lighting
+/// compute program `3e7c51f5a390d0f0` takes its view-heap handles as
+/// `NonUniformResourceIndex`. With a uniform handle `amdxc64.dll` on RDNA 2
+/// reads views past the heap and removes the device on the first frame of
+/// the world (`0x887A0006`, a page fault outside every allocation).
+pub(super) fn indirect_light_nonuniform(hash: u64) -> bool {
+    hash == 0x3e7c_51f5_a390_d0f0 && HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The encoding [`rules_for`] digests: every number as 8 bytes little-endian, a list with its

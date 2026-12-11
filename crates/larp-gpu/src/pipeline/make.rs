@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+pub(super) mod compiler_guard;
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -67,6 +69,14 @@ unsafe impl Send for Pending {}
 unsafe impl Sync for Pending {}
 
 impl Pending {
+    /// Settles the pipeline as not made (the compiler guard has it on its
+    /// list) and wakes whoever waits for it.
+    fn unavailable(&self) {
+        let _ = self.made.set(None);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        notify_done();
+    }
+
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
         Pending {
@@ -115,6 +125,10 @@ impl Pending {
     /// finds the pipeline not queued.
     fn make(&self) {
         if self.made.get().is_some() {
+            return;
+        }
+        if compiler_guard::skip(&self.key) {
+            self.unavailable();
             return;
         }
         let host = || match &self.base {
@@ -629,6 +643,9 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else if p.made.get().is_none() {
+        if compiler_guard::active() {
+            bump(p);
+        }
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
@@ -848,6 +865,10 @@ fn bump(p: &Arc<Pending>) {
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
+    // The guard can park and replace a compiler worker, but not a title thread.
+    if compiler_guard::active() {
+        return false;
+    }
     let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let state = p.queue_state.load(Ordering::Relaxed);
     if state != QUEUED && state != REQUESTED {
@@ -1455,7 +1476,14 @@ fn start(p: &Arc<Pending>, priority: u8) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        // Outside a bulk build, an idle worker may be above the cap for
+        // this queue lane. A single wake could go to that worker while
+        // every eligible worker stays asleep and a draw waits indefinitely.
+        if priority == REQUESTED || !bulk_building() {
+            AVAILABLE.notify_all();
+        } else {
+            AVAILABLE.notify_one();
+        }
     }
 }
 
@@ -1953,53 +1981,71 @@ fn workers() -> bool {
     *RUNNING.get_or_init(|| {
         let mut running = false;
         let (steady, while_held) = worker_count();
-        for i in 0..while_held {
-            let spawned = std::thread::Builder::new()
-                .name(format!("larp-pipelines-{i}"))
-                .spawn(move || {
-                    disable_worker_power_throttling();
-                    // Its blobs wait for room in the writers' queue; a
-                    // title thread's do not (`super::blobs::queue`).
-                    super::blobs::waits_for_room();
-                    let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
-                    loop {
-                        if leaves(i, steady, holding_input()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
-                        let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        } else {
-                            wait_for_commit_headroom(i);
-                        }
-                        let asked = Instant::now();
-                        let Some(p) = next(i, steady) else {
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        };
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
-                WORKERS.fetch_add(1, Ordering::Relaxed);
-                running = true;
-            }
+        STEADY.store(steady, Ordering::Relaxed);
+        compiler_guard::start();
+        for i in 0..while_held.min(MAX_WORKERS) {
+            running |= spawn_worker(i);
         }
         running
     })
+}
+
+/// The most workers there can be (`LARP_PIPELINE_WORKERS` is clamped to 32):
+/// the compiler guard keeps a slot for each.
+pub(super) const MAX_WORKERS: usize = 32;
+
+/// The workers that stay once the title is past its menu ([`worker_count`]).
+static STEADY: AtomicUsize = AtomicUsize::new(1);
+
+/// Starts worker `i` (also to replace one the compiler guard parked); whether it started.
+pub(super) fn spawn_worker(i: usize) -> bool {
+    let steady = STEADY.load(Ordering::Relaxed);
+    // Publish the count before the worker can take a job or fault.
+    WORKERS.fetch_add(1, Ordering::Relaxed);
+    let spawned = std::thread::Builder::new().name(format!("larp-pipelines-{i}")).spawn(move || {
+        disable_worker_power_throttling();
+        // Its blobs wait for room in the writers' queue; a title thread's do
+        // not (`super::blobs::queue`).
+        super::blobs::waits_for_room();
+        let mut current_bulk = None;
+        sync_worker_priority(bulk_building(), &mut current_bulk);
+        loop {
+            if leaves(i, steady, holding_input()) {
+                QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            let bulk = bulk_building();
+            sync_worker_priority(bulk, &mut current_bulk);
+            if !bulk {
+                sync_driver_compiler_priority(false);
+            } else {
+                wait_for_commit_headroom(i);
+            }
+            let asked = Instant::now();
+            let Some(p) = next(i, steady) else {
+                WORKERS.fetch_sub(1, Ordering::Relaxed);
+                return;
+            };
+            let began = Instant::now();
+            BUSY.fetch_add(1, Ordering::Relaxed);
+            {
+                let _job = compiler_guard::Job::begin(i, &p);
+                p.make();
+            }
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+            WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+            WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+            finished();
+        }
+    });
+    if let Err(e) = spawned {
+        WORKERS.fetch_sub(1, Ordering::Relaxed);
+        tracing::warn!(error = %e, "host pipeline workers: one not started");
+        return false;
+    }
+    true
 }
 
 /// The workers' time since the start, in ns: waiting for a pipeline to

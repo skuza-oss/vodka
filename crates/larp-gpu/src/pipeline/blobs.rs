@@ -231,6 +231,11 @@ pub(crate) fn label(text: String) {
     LABEL.with(|l| *l.borrow_mut() = text);
 }
 
+/// A guarded driver call never returns to drop its diagnostic entry.
+pub(super) fn remove_calls(thread: u32) {
+    CALLS.lock().unwrap_or_else(|e| e.into_inner()).retain(|call| call.0 != thread);
+}
+
 /// The pipeline this thread is making ([`label`]).
 fn label_now() -> String {
     LABEL.with(|l| l.borrow().clone())
@@ -641,7 +646,7 @@ pub(crate) fn pipeline(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                super::make::compiler_guard::driver_call(|| create(Some(&blob)))
             };
             match made {
                 Ok(pso) => {
@@ -693,7 +698,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        super::make::compiler_guard::driver_call(|| create(None))?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);

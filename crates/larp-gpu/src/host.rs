@@ -1641,6 +1641,22 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// The PCI vendor of the adapter `device` was made on (0x1002 AMD, 0x10de
+/// NVIDIA), once per process.
+pub(crate) fn adapter_vendor(device: &ID3D12Device) -> Option<u32> {
+    static VENDOR: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *VENDOR.get_or_init(|| {
+        // SAFETY: plain DXGI queries.
+        unsafe {
+            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+                .and_then(|a| a.GetDesc1())
+                .ok()
+                .map(|d| d.VendorId)
+        }
+    })
+}
+
 fn create() -> windows::core::Result<Host> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
@@ -1748,6 +1764,19 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|a| a.GetDesc1().ok())
             .is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let amd = desc.as_ref().is_some_and(|d| d.VendorId == 0x1002);
+        larp_shader::emit::set_host_amd(amd);
+        let rdna2 = amd && desc.as_ref().is_some_and(|d| matches!(d.DeviceId, 0x73a0..=0x73ff | 0x7420..=0x743f));
+        larp_shader::emit::set_host_rdna2(rdna2);
+        if amd {
+            tracing::info!(
+                rdna2,
+                heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
+                no_live_quads = ?larp_shader::emit::no_live_quads_key(),
+                "host device: AMD GPU (AMD translation workarounds on; NVIDIA unaffected)"
+            );
+        }
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
