@@ -33,6 +33,8 @@ export const zhCNExtra: Record<string, string> = {
 
 export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
   'zh-TW': {
+    'GTA+ Unlock': 'GTA+ 解鎖',
+    'Enable local GTA+ membership.': '啟用本地 GTA+ 會員解鎖。',
     Play: '啟動遊戲',
     'PC Setup': '電腦設定',
     Settings: '設定',
@@ -85,6 +87,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Buy me a Ko-fi': '贊助 Ko-fi',
   },
   es: {
+    'GTA+ Unlock': 'Desbloquear GTA+',
+    'Enable local GTA+ membership.': 'Activar la membresía local de GTA+.',
     Play: 'Jugar',
     'PC Setup': 'Configuración PC',
     Settings: 'Ajustes',
@@ -135,6 +139,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Apoyar a VODKA',
   },
   'pt-BR': {
+    'GTA+ Unlock': 'Desbloquear GTA+',
+    'Enable local GTA+ membership.': 'Ativa a assinatura local do GTA+.',
     Play: 'Jogar',
     'PC Setup': 'Configurar PC',
     Settings: 'Configurações',
@@ -185,6 +191,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Apoiar o VODKA',
   },
   fr: {
+    'GTA+ Unlock': 'Déblocage GTA+',
+    'Enable local GTA+ membership.': 'Active l’adhésion locale à GTA+.',
     Play: 'Jouer',
     'PC Setup': 'Configuration PC',
     Settings: 'Paramètres',
@@ -234,6 +242,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Soutenir VODKA',
   },
   de: {
+    'GTA+ Unlock': 'GTA+ freischalten',
+    'Enable local GTA+ membership.': 'Aktiviert die lokale GTA+-Mitgliedschaft.',
     Play: 'Spielen',
     'PC Setup': 'PC-Einrichtung',
     Settings: 'Einstellungen',
@@ -283,6 +293,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'VODKA unterstützen',
   },
   ru: {
+    'GTA+ Unlock': 'Разблокировка GTA+',
+    'Enable local GTA+ membership.': 'Включает локальное членство GTA+.',
     Play: 'Играть',
     'PC Setup': 'Настройка ПК',
     Settings: 'Настройки',
@@ -332,6 +344,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     'Support VODKA': 'Поддержать VODKA',
   },
   it: {
+    'GTA+ Unlock': 'Sblocca GTA+',
+    'Enable local GTA+ membership.': 'Abilita l’abbonamento GTA+ locale.',
     Play: 'Gioca',
     'PC Setup': 'Configurazione PC',
     Settings: 'Impostazioni',
@@ -366,6 +380,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Auto',
   },
   pl: {
+    'GTA+ Unlock': 'Odblokuj GTA+',
+    'Enable local GTA+ membership.': 'Włącza lokalne członkostwo GTA+.',
     Play: 'Graj',
     'PC Setup': 'Konfiguracja PC',
     Settings: 'Ustawienia',
@@ -400,6 +416,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Auto',
   },
   tr: {
+    'GTA+ Unlock': 'GTA+ Kilidini Aç',
+    'Enable local GTA+ membership.': 'Yerel GTA+ üyeliğini etkinleştirir.',
     Play: 'Oyna',
     'PC Setup': 'PC Kurulumu',
     Settings: 'Ayarlar',
@@ -434,6 +452,8 @@ export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
     Auto: 'Otomatik',
   },
   ko: {
+    'GTA+ Unlock': 'GTA+ 잠금 해제',
+    'Enable local GTA+ membership.': '로컬 GTA+ 멤버십을 활성화합니다.',
     Play: '플레이',
     'PC Setup': 'PC 설정',
     Settings: '설정',

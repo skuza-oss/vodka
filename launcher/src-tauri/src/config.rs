@@ -48,6 +48,7 @@ pub struct LaunchOptions {
     pub kept_mips_mb: Option<u64>,
     pub ultimate_edition: bool,
     pub vice_city_pack: bool,
+    pub gta_plus: bool,
     pub dlss_preset: String,
     pub dlss_int8: String,
     pub rt: String,
@@ -83,6 +84,7 @@ impl Default for LaunchOptions {
             kept_mips_mb: None,
             ultimate_edition: false,
             vice_city_pack: false,
+            gta_plus: false,
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
@@ -486,6 +488,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn older_configs_default_gta_plus_to_off() {
+        let config: Config = serde_json::from_str(r#"{"launch":{"ultimateEdition":true}}"#).unwrap();
+        assert!(!config.launch.gta_plus);
+        assert!(config.launch.ultimate_edition);
+    }
+
+    #[test]
     fn dlss_int8_defaults_to_off_and_validates_modes() {
         let mut config: Config =
             serde_json::from_str(r#"{"launch": {"dlssPreset": "K"}}"#).unwrap();
@@ -542,6 +551,7 @@ mod tests {
         let mut config = Config::initial(dir.path());
         config.launch.resolution = "2560x1440".into();
         config.launch.card_budget = Some(6144);
+        config.launch.gta_plus = true;
         config.theme.preset = "paper".into();
         config
             .theme

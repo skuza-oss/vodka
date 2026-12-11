@@ -249,6 +249,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
     "LARP_OWNED",
+    "LARP_GTA_PLUS",
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
@@ -444,6 +445,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     child
+        .env("LARP_GTA_PLUS", if launch.gta_plus { "1" } else { "0" })
         .env("LARP_RT", "hardware")
         .env(
             "LARP_SUBRENDER_WORKERS",
@@ -1079,6 +1081,31 @@ mod tests {
         );
         assert_eq!(progress("PROGRESS 0/0"), None);
         assert_eq!(progress("containers   10 (1 duplicates skipped)"), None);
+    }
+
+    #[test]
+    fn play_sets_gta_plus_explicitly_in_both_switch_positions() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: temp.path().to_owned(),
+                larp_exe: temp.path().join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for enabled in [false, true, false] {
+            config.launch.gta_plus = enabled;
+            let child = prepare_command(&config, temp.path(), Kind::Play).unwrap();
+            let value = child.get_envs()
+                .find(|(key, _)| *key == "LARP_GTA_PLUS")
+                .and_then(|(_, value)| value);
+            assert_eq!(value, Some(std::ffi::OsStr::new(if enabled { "1" } else { "0" })));
+            assert!(child.get_envs().all(|(key, value)| key != "LARP_OWNED" || value.is_none()));
+        }
     }
 
     #[test]
