@@ -703,7 +703,10 @@ pub(crate) fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)
             } else {
                 0.16 + 0.69 * f32::from(v.see) / 100.0
             },
-            !active,
+            // `solid` must be true for the picked tab too: without it
+            // `put` only tints RGB and the tab inherits the background's
+            // alpha — invisible at high see-through.
+            true,
             |px, py| {
                 let off = s * ((py - ty0) / hh - 0.5);
                 (x0 - off - px)
