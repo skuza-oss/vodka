@@ -196,6 +196,12 @@ fn build() -> &'static [u8; 32] {
         if larp_shader::emit::heap_first_lane_enabled() {
             hash.update(b"LARP_HEAP_FIRST_LANE=1\0");
         }
+        // And whether the host is AMD's, whose buffer-only dedicated size
+        // query handles (`size_view_handle`) differ from every other host's;
+        // keyed only on AMD so other hosts' keys stay as they were.
+        if larp_shader::emit::host_is_amd() {
+            hash.update(b"AMD_SIZE_VIEW_HANDLES\0");
+        }
         // And `LARP_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
         // included: nothing when it takes no program, so other hosts' keys stay as they were.
         if let Some(value) = larp_shader::emit::no_live_quads_key() {
