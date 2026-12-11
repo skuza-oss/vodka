@@ -44,6 +44,7 @@ struct Status {
     done: Option<u64>,
     total: Option<u64>,
     failed: bool,
+    startup_error: Option<StartupError>,
 }
 
 #[derive(Serialize, Clone)]
@@ -564,15 +565,61 @@ fn read_lines(stream: impl Read, source: &'static str, output: mpsc::Sender<Line
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum StartupError {
+    Agility,
+    GameBuild,
+}
+
+impl StartupError {
+    fn from_line(source: &str, lower: &str) -> Option<Self> {
+        if source != "stderr" {
+            return None;
+        }
+        if (lower.contains("(0x887e0003)") && lower.contains("host device: no d3d12 device"))
+            || lower == "error: the d3d12 sdk version configuration of the host exe is invalid."
+        {
+            Some(Self::Agility)
+        } else if lower.starts_with("error: no table of the pieces' functions for this build (pieces)")
+        {
+            Some(Self::GameBuild)
+        } else {
+            None
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Agility => "Direct3D 12 could not load the requested SDK (0x887E0003). In Runtimes, install or repair the Direct3D 12 Agility SDK beside vodka.exe, then try again.",
+            Self::GameBuild => "This version of VODKA cannot run the selected game build. Check the game folder in Game & Paths and use an unmodified game_scarlett_master.exe from a supported build.",
+        }
+    }
+}
+
 struct RunReport {
     exit: ExitStatus,
     unknown_prepare: bool,
     compatibility_mode: bool,
+    startup_error: Option<StartupError>,
     /// The first Rust panic VODKA printed (`panicked at <file>:<line>`), if any.
     panic: Option<String>,
     /// VODKA's own crash report lines (`larp: unhandled exception …` and the
     /// `title said:` lines after it), when the run ended on a fault.
     fault: Vec<String>,
+}
+
+impl RunReport {
+    fn startup_failure(&self, kind: Kind) -> Option<StartupError> {
+        if self.exit.code() != Some(1) || self.panic.is_some() || !self.fault.is_empty() {
+            return None;
+        }
+        match kind {
+            Kind::Play => self.startup_error,
+            Kind::Shaders => self.startup_error.filter(|e| *e == StartupError::Agility),
+            Kind::Profile => None,
+        }
+    }
 }
 
 struct Output {
@@ -652,6 +699,7 @@ impl Runner {
                 done: None,
                 total: None,
                 failed: false,
+                startup_error: None,
             },
         };
         *active = Active {
@@ -696,6 +744,9 @@ impl Runner {
                         output.status.failed = true;
                         if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
+                        } else if let Some(error) = report.startup_failure(kind) {
+                            output.status.startup_error = Some(error);
+                            error.message().into()
                         } else {
                             diagnose_exit(kind, &report, &root, &config.paths.data_dir)
                         }
@@ -796,6 +847,7 @@ impl Runner {
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
         let mut unknown_prepare = false;
+        let mut startup_error = None;
         let mut panic: Option<String> = None;
         let mut fault: Vec<String> = Vec::new();
         let mut exit = None;
@@ -821,6 +873,9 @@ impl Runner {
             let mut update = None;
             for line in &lines {
                 let lower = line.text.to_ascii_lowercase();
+                if let Some(error) = StartupError::from_line(line.source, &lower) {
+                    startup_error = Some(error);
+                }
                 if panic.is_none()
                     && let Some(at) = lower.find("panicked at ")
                 {
@@ -877,6 +932,7 @@ impl Runner {
             exit: exit.unwrap(),
             unknown_prepare,
             compatibility_mode: false,
+            startup_error,
             panic,
             fault,
         })
@@ -1039,6 +1095,49 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_errors_match_specific_stderr_only() {
+        let host = "ERROR larp_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
+        let sdk = "Error: The D3D12 SDK version configuration of the host exe is invalid.";
+        let pieces = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound";
+        let parse = |line: &str| StartupError::from_line("stderr", &line.to_ascii_lowercase());
+        assert_eq!(parse(host), Some(StartupError::Agility));
+        assert_eq!(parse(sdk), Some(StartupError::Agility));
+        assert_eq!(parse(pieces), Some(StartupError::GameBuild));
+        assert_eq!(parse(&host.replace("887E0003", "887A0005")), None);
+        assert_eq!(parse("unrelated error (0x887E0003)"), None);
+        assert_eq!(parse("build          unknown (abc)"), None);
+        assert_eq!(StartupError::from_line("stdout", &sdk.to_ascii_lowercase()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_errors_do_not_override_crashes_or_other_operations() {
+        use std::os::windows::process::ExitStatusExt;
+
+        let mut report = RunReport {
+            exit: ExitStatus::from_raw(1),
+            unknown_prepare: false,
+            compatibility_mode: false,
+            startup_error: Some(StartupError::Agility),
+            panic: None,
+            fault: Vec::new(),
+        };
+        assert_eq!(report.startup_failure(Kind::Shaders), Some(StartupError::Agility));
+        assert_eq!(report.startup_failure(Kind::Profile), None);
+        report.startup_error = Some(StartupError::GameBuild);
+        assert_eq!(report.startup_failure(Kind::Play), Some(StartupError::GameBuild));
+        assert_eq!(report.startup_failure(Kind::Shaders), None);
+        report.panic = Some("panicked at test".into());
+        assert_eq!(report.startup_failure(Kind::Play), None);
+        report.panic = None;
+        report.fault.push("unhandled exception".into());
+        assert_eq!(report.startup_failure(Kind::Play), None);
+        report.fault.clear();
+        report.exit = ExitStatus::from_raw(0xC0000005);
+        assert_eq!(report.startup_failure(Kind::Play), None);
+    }
 
     #[test]
     fn cpp_exceptions_show_what_was_thrown() {

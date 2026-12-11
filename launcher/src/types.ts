@@ -129,6 +129,7 @@ export interface ProcessStatus {
   done: number | null
   total: number | null
   failed: boolean
+  startupError: 'agility' | 'gameBuild' | null
 }
 
 export interface LogLine {

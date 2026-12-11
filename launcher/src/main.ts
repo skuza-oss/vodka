@@ -360,7 +360,16 @@ function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): voi
   renderNotice()
 }
 
-function refineFailureNotice(raw: string): { text: string; actions: NoticeAction[] } {
+function refineFailureNotice({ message: raw, startupError }: ProcessStatus): { text: string; actions: NoticeAction[] } {
+  if (startupError) {
+    const recovery = startupError === 'agility'
+      ? { label: 'Open Runtimes', action: 'notice-open-runtimes' }
+      : { label: 'Open Game & Paths', action: 'notice-open-game' }
+    return {
+      text: raw,
+      actions: [{ ...recovery, primary: true }, { label: 'Open Logs Folder', action: 'open-logs' }],
+    }
+  }
   const isPagefileOom = /os error 1455|virtual memory \/ pagefile|paging file is too small/i.test(raw)
   const isGpuReset = /0x887a000[567]|gpu driver reset|device removed/i.test(raw)
   const isVramOrOom = !isPagefileOom && /0xc0000409|out of vram/i.test(raw)
@@ -3529,6 +3538,14 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'notice-open-setup':
       selectTab('Setup')
       break
+    case 'notice-open-runtimes':
+      selectTab('Runtimes')
+      break
+    case 'notice-open-game':
+      settingsTab = 'game'
+      if (tab === 'Settings') renderPane()
+      else selectTab('Settings')
+      break
     case 'notice-open-graphics':
       settingsTab = 'graphics'
       selectTab('Settings')
@@ -4447,7 +4464,7 @@ async function main(): Promise<void> {
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
-          const refined = refineFailureNotice(process.message)
+          const refined = refineFailureNotice(process)
           setNotice(refined.text, true, refined.actions)
         } else {
           setNotice(process.message, process.failed)
