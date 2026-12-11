@@ -428,8 +428,21 @@ fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
     u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
+/// The output `larp-ultrawide` renders at in a toggled, hosted run (`mods`
+/// start_ultrawide): the title is told a size it lists, so the size the first
+/// settings apply gives is not the back buffers'.
+static ULTRAWIDE_OUTPUT: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// Sizes the back-buffer budget from `res` whatever output the title is told
+/// (a toggled `larp-ultrawide` run that left that block to this layer). Call
+/// before [`capacities`].
+pub fn ultrawide_output(res: (u32, u32)) {
+    let _ = ULTRAWIDE_OUTPUT.set(res);
+}
+
 /// The back-buffer block's budget patched for a `w` x `h` output, once a run.
 fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h: u32) -> bool {
+    let (w, h) = ULTRAWIDE_OUTPUT.get().copied().unwrap_or((w, h));
     let Some(size) = backbuffer_budget_for(w, h) else { return false };
     let mut patched = 0;
     for &(rva, opcode, stock) in sites {
