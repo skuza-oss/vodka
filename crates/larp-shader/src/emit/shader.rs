@@ -743,6 +743,35 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
+        let nonuniform = nonuniform
+            || (!matches!(index, V::Const(_)) && super::by_hash::indirect_light_nonuniform(super::by_hash::current_hash()));
+        self.heap_handle_with_first_lane(block, index, sampler, nonuniform, props, super::lower::heap_first_lane_enabled())
+    }
+
+    fn heap_handle_with_first_lane(
+        &mut self,
+        block: usize,
+        index: V,
+        sampler: bool,
+        nonuniform: bool,
+        props: (u32, u32),
+        first_lane: bool,
+    ) -> V {
+        // On AMD (`amdxc64.dll`, RDNA 2/3/4): a table-backed descriptor index
+        // comes from `rawBufferLoad` (a VGPR). Scalarizing a non-constant
+        // pixel-shader index the title declares uniform ahead of the clamp keeps
+        // the handle load scalar and prevents out-of-bounds view-heap faults.
+        let index = if first_lane
+            && self.pixel
+            && !nonuniform
+            && !matches!(index, V::Const(_))
+            && !super::lower::in_lane_pairs()
+        {
+            self.flags |= flags::WAVE_OPS;
+            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, self.t.i32, 118, &[index])
+        } else {
+            index
+        };
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)

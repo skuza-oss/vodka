@@ -264,7 +264,18 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        let views = if fits(UNCAPPED_VIEWS) {
+        // LarpCity uses the portable layout for replacement shaders with
+        // built-in heap indices (the null slot and the end of the title's slots).
+        // On AMD the large layout removes the device in the title's radix
+        // sort (b1317a69b11072be) on an RX 6700 XT; LarpCity AMD runs the
+        // portable layout there. `LARP_VIEW_HEAP=uncapped` asks for the large one.
+        let asked = std::env::var("LARP_VIEW_HEAP").ok().map(|v| v.trim().to_ascii_lowercase());
+        let portable = match asked.as_deref() {
+            Some("portable") => true,
+            Some("uncapped") => false,
+            _ => crate::host::adapter_vendor(&host.device) == Some(0x1002),
+        };
+        let views = if !portable && fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
         } else {
             PORTABLE_VIEWS
