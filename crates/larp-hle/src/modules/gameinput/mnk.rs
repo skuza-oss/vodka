@@ -200,12 +200,13 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
 }
 
 /// True while mouse button `vk` (`1..=6`) is held in-world (combining `WM_*BUTTONDOWN`
-/// latching with live `GetAsyncKeyState` while respecting `SWALLOWED` and UI focus).
+/// latching with live `GetAsyncKeyState` while respecting `SWALLOWED`, a click
+/// that brought the window to the front (`FOCUS_CLICK`) and UI focus).
 pub(crate) fn mouse_button_held(vk: u8) -> bool {
     if !is_mouse_button(vk) || MENU_OPEN.load(Relaxed) || crate::mouselook::ui_mode() != UiMode::None {
         return false;
     }
-    if SWALLOWED.load(Relaxed) & (1 << vk) != 0 {
+    if ignored_buttons() & (1 << vk) != 0 {
         return false;
     }
     // SAFETY: plain Win32 query.
@@ -1518,7 +1519,15 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         SWALLOWED.store(physical, Relaxed);
         forget_buttons();
     }
-    let swallowed = (SWALLOWED.fetch_and(physical, Relaxed) | FOCUS_CLICK.load(Relaxed)) & physical;
+    // A button pressed while the title is held for its pipelines does
+    // nothing until let go, so one held as the hold ends presses nothing.
+    if larp_gpu::pipeline::holding_input() {
+        SWALLOWED.fetch_or(physical, Relaxed);
+    }
+    // A focus click let go where the window missed its button-up.
+    FOCUS_CLICK.fetch_and(physical, Relaxed);
+    SWALLOWED.fetch_and(physical, Relaxed);
+    let swallowed = ignored_buttons() & physical;
     let ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
@@ -1771,14 +1780,21 @@ static ACTIVATING: AtomicBool = AtomicBool::new(false);
 /// virtual key: ignored until their button-up message.
 static FOCUS_CLICK: AtomicU32 = AtomicU32::new(0);
 
+/// The mouse buttons the bindings ignore now, a bit per virtual key.
+fn ignored_buttons() -> u32 {
+    SWALLOWED.load(Relaxed) | FOCUS_CLICK.load(Relaxed)
+}
+
 /// Whether this message belongs to a click that only brought the window to
 /// the front: neither the title's menus (where a click is A) nor the
 /// bindings see it, so tabbing back in with the mouse presses nothing. The
-/// window still gets the message.
-fn focus_click(message: u32, wparam: usize) -> bool {
+/// window still gets the message. Only a click in the client area counts
+/// (`WM_MOUSEACTIVATE`'s hit test): one on the frame of a framed window
+/// goes to the frame, and the next click inside is a click.
+fn focus_click(message: u32, wparam: usize, lparam: isize) -> bool {
     match message {
         wm::WM_MOUSEACTIVATE => {
-            ACTIVATING.store(true, Relaxed);
+            ACTIVATING.store((lparam & 0xFFFF) as u32 == wm::HTCLIENT, Relaxed);
             false
         }
         wm::WM_KILLFOCUS => {
@@ -1805,7 +1821,7 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
     if !enabled() {
         return None;
     }
-    if focus_click(message, wparam) {
+    if focus_click(message, wparam, lparam) {
         return None;
     }
     // Capture Mouse1..Mouse5 clicks while `F10 -> Controls` is listening for a rebind.
@@ -1912,29 +1928,46 @@ mod tests {
 
     #[test]
     fn a_click_that_brings_the_window_to_the_front_presses_nothing() {
+        // `WM_MOUSEACTIVATE`'s lParam: the hit test, then the mouse message.
+        let activate = |hit: u32, mouse: u32| ((mouse as isize) << 16) | hit as isize;
+        let client = activate(wm::HTCLIENT, wm::WM_LBUTTONDOWN);
         ACTIVATING.store(false, Relaxed);
         FOCUS_CLICK.store(0, Relaxed);
         // The activating click: its down and its up are not seen.
-        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0));
-        assert!(focus_click(wm::WM_LBUTTONDOWN, 0));
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, client));
+        assert!(focus_click(wm::WM_LBUTTONDOWN, 0, 0));
         assert_eq!(FOCUS_CLICK.load(Relaxed), 1 << 1);
-        assert!(focus_click(wm::WM_LBUTTONUP, 0));
+        assert!(focus_click(wm::WM_LBUTTONUP, 0, 0));
         assert_eq!(FOCUS_CLICK.load(Relaxed), 0);
         // The next click, in the window already in front, is a click.
-        assert!(!focus_click(wm::WM_LBUTTONDOWN, 0));
-        assert!(!focus_click(wm::WM_LBUTTONUP, 0));
+        assert!(!focus_click(wm::WM_LBUTTONDOWN, 0, 0));
+        assert!(!focus_click(wm::WM_LBUTTONUP, 0, 0));
         // Mouse5 (XBUTTON2) activating, then the focus lost before its up:
         // nothing stays ignored, and no later click is taken for it.
-        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0));
-        assert!(focus_click(wm::WM_XBUTTONDOWN, 2 << 16));
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_XBUTTONDOWN)));
+        assert!(focus_click(wm::WM_XBUTTONDOWN, 2 << 16, 0));
         assert_eq!(FOCUS_CLICK.load(Relaxed), 1 << 6);
-        assert!(!focus_click(wm::WM_KILLFOCUS, 0));
+        assert!(!focus_click(wm::WM_KILLFOCUS, 0, 0));
         assert_eq!(FOCUS_CLICK.load(Relaxed), 0);
-        assert!(!focus_click(wm::WM_RBUTTONDOWN, 0));
+        assert!(!focus_click(wm::WM_RBUTTONDOWN, 0, 0));
         // A focus lost between the activation and its click: no click is eaten.
-        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0));
-        assert!(!focus_click(wm::WM_KILLFOCUS, 0));
-        assert!(!focus_click(wm::WM_LBUTTONDOWN, 0));
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, client));
+        assert!(!focus_click(wm::WM_KILLFOCUS, 0, 0));
+        assert!(!focus_click(wm::WM_LBUTTONDOWN, 0, 0));
+        assert!(!focus_click(wm::WM_LBUTTONUP, 0, 0));
+        // A framed window activated from its title bar: that click is the
+        // frame's (`WM_NCLBUTTONDOWN`), and the first click inside is a click.
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCAPTION, wm::WM_NCLBUTTONDOWN)));
+        assert!(!focus_click(wm::WM_NCLBUTTONDOWN, 0, 0));
+        assert!(!focus_click(wm::WM_LBUTTONDOWN, 0, 0));
+        assert!(!focus_click(wm::WM_LBUTTONUP, 0, 0));
+        assert_eq!(FOCUS_CLICK.load(Relaxed), 0);
+        // Native bindings ignore an activating button too.
+        assert!(!focus_click(wm::WM_MOUSEACTIVATE, 0, activate(wm::HTCLIENT, wm::WM_RBUTTONDOWN)));
+        assert!(focus_click(wm::WM_RBUTTONDOWN, 0, 0));
+        assert_ne!(ignored_buttons() & (1 << 2), 0);
+        assert!(focus_click(wm::WM_RBUTTONUP, 0, 0));
+        assert_eq!(ignored_buttons() & (1 << 2), 0);
     }
 
     fn ks(vk: u8) -> KeyState {
