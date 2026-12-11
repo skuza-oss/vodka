@@ -90,7 +90,7 @@ const PACKAGES: &[Package] = &[
                 "66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40",
             ),
             Member::new(
-                "LICENSE.txt",
+                "sdl3-license.txt",
                 "LICENSE.txt",
                 "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
             ),
@@ -631,6 +631,22 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdl_license_matches_get_runtimes_layout() {
+        let temp = tempfile::tempdir().unwrap();
+        let sdl = lookup("sdl").unwrap();
+        let license = sdl.members.iter().find(|m| m.in_archive == "LICENSE.txt").unwrap();
+        assert_eq!(license.name, "sdl3-license.txt");
+
+        fs::write(temp.path().join("SDL3.dll"), b"placeholder").unwrap();
+        fs::write(temp.path().join("LICENSE.txt"), b"unrelated").unwrap();
+        assert_eq!(status(temp.path(), sdl).missing, ["sdl3-license.txt"]);
+        fs::write(temp.path().join("sdl3-license.txt"), b"placeholder").unwrap();
+        let installed = status(temp.path(), sdl);
+        assert!(installed.missing.is_empty());
+        assert!(installed.mismatched.contains(&"sdl3-license.txt"));
+    }
 
     #[test]
     fn commit_creates_nested_runtime_directories() {
