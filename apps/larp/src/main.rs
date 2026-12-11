@@ -177,8 +177,35 @@ enum Console {
     SeriesS,
 }
 
+/// Declares the process Per-Monitor V2 DPI aware on Windows. Without this,
+/// Windows scales the work area and monitor down under display scaling (>100%)
+/// and the desktop compositor stretches the swap chain back up (blurry picture).
+#[cfg(windows)]
+fn dpi_aware() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+    }
+    /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`.
+    const PER_MONITOR_V2: isize = -4;
+    // SAFETY: takes a constant context and touches no process state of ours.
+    unsafe { SetProcessDpiAwarenessContext(PER_MONITOR_V2) != 0 }
+}
+
+#[cfg(not(windows))]
+fn dpi_aware() -> bool {
+    false
+}
+
 fn main() -> Result<()> {
+    // Before any window: keep the title's window, work area, and swap chain in
+    // the monitor's own pixels under Windows display scaling above 100%.
+    let dpi_aware = dpi_aware();
     larp_core::logging::init();
+    tracing::info!(
+        per_monitor_v2 = dpi_aware,
+        "start: DPI awareness (false: already set, as by compatibility settings, or refused)"
+    );
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     larp_tracy::thread_name("larp-main");
