@@ -8,6 +8,9 @@ the script checks that both executables carry that ID, so an executable left ove
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
 vodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
+
+Before building, scripts/build-deps.ps1 checks everything the builds need. Both programs are
+built with this checkout's Rust release for the MSVC host, whatever rustup's default host is.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
@@ -16,6 +19,9 @@ Packages existing builds. Both must carry a build ID of the current commit, from
 of this script.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes to tracked files (test builds only).
+.PARAMETER InstallMissing
+Installs the build dependencies that are missing (scripts/build-deps.ps1 -Install) before
+building.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
 #>
@@ -24,6 +30,7 @@ param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
     [switch]$SkipBuild,
     [switch]$AllowDirty,
+    [switch]$InstallMissing,
     [switch]$Help
 )
 
@@ -31,32 +38,6 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
-}
-
-function Find-Dxc {
-    if ($env:DXC) {
-        $command = Get-Command -Name $env:DXC -CommandType Application -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-        if (-not $command) { throw "DXC points to '$env:DXC', which could not be found." }
-        return $command.Source
-    }
-
-    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-    foreach ($root in @($kits, 'C:\VulkanSDK')) {
-        $relativeDxc = if ($root -eq $kits) { 'x64\dxc.exe' } else { 'Bin\dxc.exe' }
-        $versions = Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
-            Where-Object Name -Match '^\d+\.\d+(\.\d+){0,2}$' |
-            Sort-Object { [version]$_.Name } -Descending
-        foreach ($version in $versions) {
-            $candidate = Join-Path $version.FullName $relativeDxc
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-        }
-    }
-
-    $command = Get-Command -Name dxc.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
-    throw 'DXC could not be found. Install the Windows or Vulkan SDK, or set DXC to dxc.exe.'
 }
 
 # The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
@@ -141,33 +122,18 @@ if ($SkipBuild) {
     $buildId = $ids[0]
 } else {
     $buildId = $commit.Substring(0, 12) + '-' + (Get-Date).ToUniversalTime().ToString('yyyyMMddHHmmss')
-    $dxc = Find-Dxc
-    & $dxc -help | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "DXC failed to start at '$dxc'." }
-
-    # pnpm builds the launcher's web UI: check for it (or corepack's) before the long fat-LTO
-    # build rather than failing after it (#128).
-    $pnpm = @(if (Get-Command pnpm -ErrorAction SilentlyContinue) {
-        'pnpm'
-    } elseif (Get-Command corepack -ErrorAction SilentlyContinue) {
-        'corepack', 'pnpm'
-    } else {
-        throw "pnpm not found on PATH, and corepack is unavailable. Install pnpm or run 'corepack enable' before building a release."
-    })
+    # Everything both builds need (Visual C++, the Windows SDK, DXC, the Rust release, pnpm for
+    # the launcher's web UI), checked before the long fat-LTO build rather than failing after
+    # it (#128). The builds name the Rust toolchain: rust-toolchain.toml gives no host, and with
+    # rustup's default host GNU the launcher, built for the host, would need MinGW-w64.
+    $deps = & (Join-Path $PSScriptRoot 'build-deps.ps1') -Toolchain msvc -Launcher -Install:$InstallMissing -PassThru
+    $dxc = $deps.Dxc
+    $pnpm = @($deps.Pnpm)
     $pnpmArgs = @($pnpm | Select-Object -Skip 1)
-    # (judged by the exit code alone, as Invoke-Build does: corepack's pnpm writes a download
-    # notice to stderr on first use)
-    $preference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        & $pnpm[0] @pnpmArgs --version | Out-Null
-    } finally {
-        $ErrorActionPreference = $preference
-    }
-    if ($LASTEXITCODE -ne 0) { throw "pnpm failed to start ('$($pnpm -join ' ') --version')." }
 
     # vodka.exe: fat LTO and one codegen unit, as the published builds are.
     Invoke-Build $repo @{
+        RUSTUP_TOOLCHAIN = $deps.Toolchain
         DXC = $dxc
         RUSTFLAGS = '-C target-cpu=x86-64-v3'
         CARGO_ENCODED_RUSTFLAGS = $null
@@ -181,6 +147,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{} { & $pnpm[0] @pnpmArgs build }
     Invoke-Build (Join-Path $launcherDir 'src-tauri') @{
+        RUSTUP_TOOLCHAIN = $deps.Toolchain
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir

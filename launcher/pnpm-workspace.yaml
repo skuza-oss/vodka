@@ -1,2 +1,5 @@
 nodeLinker: hoisted
 storeDir: .pnpm-store
+# pnpm 11 and later fail an install on a dependency's unapproved build script
+# (esbuild's), where pnpm 10 only warns. Neither runs it; Vite works without it.
+strictDepBuilds: false

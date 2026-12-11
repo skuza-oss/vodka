@@ -150,13 +150,25 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 
 Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and Windows SDK, and an x64 DirectX Shader Compiler. This checkout specifies its Rust toolchain in `rust-toolchain.toml`. The packaging script looks for DXC in `DXC`, the Windows Kits, the Vulkan SDK under `C:\VulkanSDK`, and PATH, in that order. Set `DXC` explicitly if you need a specific compiler version.
 
+`scripts\build-deps.ps1` checks all of these in seconds and says how to get whatever is missing; with `-Install` it installs only the missing parts (winget packages and rustup; installers that need administrator rights ask for them), and running it again installs nothing. `-Launcher` adds Node.js and pnpm. The packaging script runs the same check before its long build, and installs what is missing when given `-InstallMissing`.
+
 ```powershell
+.\scripts\build-deps.ps1 -Launcher -Install
 .\scripts\build-release.ps1
 ```
 
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, compiles the replacement shaders through Cargo, and writes `dist\vodka-win64`, its ZIP, and `dist\SHA256SUMS.txt`. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
-For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
+`rust-toolchain.toml` names a Rust release but no host, so rustup uses that release for its default host. Where the default host is `x86_64-pc-windows-gnu`, a plain `cargo build` builds for MinGW-w64 even with Visual Studio installed. The packaging script always builds with the MSVC toolchain; to build `vodka.exe` alone, name the toolchain and target (`build-deps.ps1` prints this command with the release filled in):
+
+```powershell
+$env:RUSTFLAGS = '-C target-cpu=x86-64-v3'
+cargo +<release>-x86_64-pc-windows-msvc build --release --locked -p larp --target x86_64-pc-windows-msvc
+```
+
+MinGW-w64 (`x86_64-pc-windows-gnu`) builds work too, for development; releases are built with MSVC. They need gcc, g++, and binutils, such as MSYS2's UCRT64 toolchain. `.\scripts\build-deps.ps1 -Toolchain gnu` finds MSYS2 in any folder (or takes `-MsysRoot`) and puts its compilers first on the current session's PATH only; with `-Install` it installs MSYS2 and `mingw-w64-ucrt-x86_64-gcc` if they are missing. Then build with `cargo +<release>-x86_64-pc-windows-gnu build --release --locked -p larp --target x86_64-pc-windows-gnu`.
+
+For a launcher build, install Node.js, pnpm, and WebView2. Node.js 25 and later no longer ship corepack, so install pnpm itself there. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
 
 ## License and credits
 
