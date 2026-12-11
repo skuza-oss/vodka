@@ -24,15 +24,23 @@ fn set_env(k: &str, v: &str) {
     unsafe { SetEnvironmentVariableW(wide(k).as_ptr(), wide(v).as_ptr()) };
 }
 
-/// What [`start`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
-    /// The resolution the title is patched for, when one is set (res_x/res_y or auto_res).
     pub res: Option<(u32, u32)>,
-    /// True when any memory patch was asked for (and the patcher thread started).
+    pub ui: Option<(u32, u32)>,
     pub patching: bool,
-    /// The options file.
+    pub hosted: bool,
     pub ini: PathBuf,
+}
+
+fn resolve_options(
+    hosted: Option<(u32, u32)>,
+    ini: impl FnOnce() -> options::Options,
+) -> options::Options {
+    match hosted {
+        Some(res) => options::Options { res: Some(res), hosted: true, ..Default::default() },
+        None => options::Options { hosted: true, ..ini() },
+    }
 }
 
 /// Reads `uw-options.ini` in `dir` (created there on first start) and starts
@@ -58,10 +66,8 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
         set_env("VICTORY_GAME_DIR", &game.to_string_lossy());
     }
     patches::restore_exe();
-    let o = match hosted {
-        Some(res) => options::Options { res: Some(res), hosted: true, ..Default::default() },
-        None => options::options(),
-    };
+    let o = resolve_options(hosted, options::options);
+    let ui = patches::ui_size(&o);
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
     }
@@ -80,7 +86,7 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
             .spawn(move || window::borderless_watcher(mode, res))
             .ok();
     }
-    Started { res: o.res, patching, ini: dir.join("uw-options.ini") }
+    Started { res: o.res, ui, patching, hosted: o.hosted, ini: dir.join("uw-options.ini") }
 }
 
 /// VODKA: whether the patches [`start_at`] asked for are in the game, for
@@ -103,4 +109,42 @@ pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
         ..Default::default()
     };
     patches::ui_size(&o).unwrap_or(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{options, patches, resolve_options};
+
+    #[test]
+    fn toggle_path_is_hosted_while_preserving_ini_options() {
+        let ini_opts = options::Options {
+            res: Some((5120, 2160)),
+            fov: Some(1.15),
+            hud_scale: Some(0.8),
+            loading_fill: true,
+            hosted: false,
+            ..Default::default()
+        };
+        let resolved = resolve_options(None, || ini_opts.clone());
+        assert!(resolved.hosted);
+        assert_eq!(resolved.res, Some((5120, 2160)));
+        assert_eq!(resolved.fov, Some(1.15));
+        assert_eq!(resolved.hud_scale, Some(0.8));
+        assert!(resolved.loading_fill);
+        assert_eq!(patches::ui_size(&resolved), Some((6400, 2700)));
+    }
+
+    #[test]
+    fn explicit_hosted_size_ignores_ini_options() {
+        let mut called = false;
+        let resolved = resolve_options(Some((2560, 1600)), || {
+            called = true;
+            options::Options { res: Some((5120, 2160)), ..Default::default() }
+        });
+        assert!(!called);
+        assert!(resolved.hosted);
+        assert_eq!(resolved.res, Some((2560, 1600)));
+        assert_eq!(resolved.hud_scale, None);
+        assert_eq!(patches::ui_size(&resolved), Some((3840, 2400)));
+    }
 }

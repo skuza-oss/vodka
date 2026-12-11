@@ -142,6 +142,12 @@ fn mod_dirs() -> Vec<PathBuf> {
 /// then, and the back-buffer block, heaps and page pool stay this layer's
 /// (`hooks` capacities and `backbuffer_budget`, sized from that output).
 /// `game_dir` is the title's folder (its version check).
+static ULTRAWIDE_TARGET: std::sync::OnceLock<((u32, u32), (u32, u32))> = std::sync::OnceLock::new();
+
+pub fn ultrawide_target() -> Option<((u32, u32), (u32, u32))> {
+    ULTRAWIDE_TARGET.get().copied()
+}
+
 pub fn start_ultrawide(game_dir: Option<&Path>) {
     let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
     let custom = unlisted_resolution();
@@ -152,13 +158,15 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
         return;
     };
     let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
-    if started.patching && started.res.is_some() {
-        // Asked at the title's first settings apply: whether the patches went
-        // in, which the output size and the back-buffer budget follow.
+    if started.patching
+        && let Some(res) = started.res
+    {
+        let ui = started.ui.unwrap_or(res);
+        let _ = ULTRAWIDE_TARGET.set((res, ui));
         larp_hle::settings::any_size_patches(larp_ultrawide::settle);
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
-    tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide on");
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = started.hosted, "ultrawide on");
     match custom {
         Some(_) if toggled => eprintln!(
             "Resolution {res} is not one the title lists: its any-resolution patches (VI-Ultrawide by outcome) are on at that size; uw-options.ini is not used with a 16:10 Resolution."
