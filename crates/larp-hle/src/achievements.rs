@@ -2703,7 +2703,8 @@ fn paint_board(d: &BoardData, w: u32, h: u32) -> Option<larp_gpu::overlay::Image
         let t = format!("{have}/{all} {}", words.points);
         c.text_right(right, 76.0 * k, &t, small_f, MUTED);
         right -= c.width(&t, small_f) + 6.0 * k;
-        let cy = 86.0 * k;
+        // On the middle of the digits beside it.
+        let cy = 89.0 * k;
         c.disc(right - 8.0 * k, cy, 8.0 * k, accent);
         c.star(right - 8.0 * k, cy, 5.0 * k, PILL);
         right -= 16.0 * k;

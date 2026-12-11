@@ -1,4 +1,4 @@
-# VODKA's built-in list of GTA VI's achievements (title 7952987A), Polish (English where no Polish name is known):
+# VODKA's built-in list of GTA VI's achievements (title 7952987A), Polish (49 as publicly listed, six translated for VODKA where no Polish name is known):
 # names, descriptions and points as publicly listed. No pictures.
 # One per line: <number>=<name> | <description> | <points> | /<goal> | secret
 # The user's own achievements-names.txt (or -en / -pl) replaces any of them.
@@ -50,10 +50,10 @@
 46=Rekord osobisty | Masywna współpraca. | 5 | secret
 47=Czyny, nie słowa | Dokonano wyborów (lepszych lub gorszych). | 5 | secret
 48=Bo miałam pecha | Do dwóch razy sztuka. | 5 | secret
-49=The Truth Is Out There | What the hell just happened? | 5 | secret
-50=Ten Pin | Bowl 'em over with a melee drive-by. | 5 | secret
-51=Dime on the Dollar | Earn $250,000 laundering Marked Bills through your contacts. | 20
-52=Treat Yo Self | Spend $100,000 across all shops. | 15
-53=Little Boxes | Purchase all garage properties. | 15
-54=On the Spot | Register 10 vehicles to the Scooter Bros app. | 15
+49=Prawda jest gdzieś tam | Co tu się, do diabła, stało? | 5 | secret
+50=Strike! | Powal ich ciosem wręcz z jadącego pojazdu. | 5 | secret
+51=Grosz do grosza | Wypierz 250 000 $ w oznaczonych banknotach przez swoje kontakty. | 20
+52=Należy ci się | Wydaj łącznie 100 000 $ we wszystkich sklepach. | 15
+53=Małe pudełka | Kup wszystkie nieruchomości z garażami. | 15
+54=Na miejscu | Zarejestruj 10 pojazdów w aplikacji Scooter Bros. | 15
 55=Vice ma swoją cenę! | Gratulacje! Jesteś legendą Leonidy! | 0

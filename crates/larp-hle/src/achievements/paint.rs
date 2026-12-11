@@ -226,8 +226,10 @@ impl Canvas {
         );
     }
 
-    /// A five-pointed star of outer radius `r`.
+    /// A five-pointed star of outer radius `r`, its points' height centred
+    /// on `cy` (the lower points reach only 0.81 r below the middle).
     pub(crate) fn star(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
+        let cy = cy + r * 0.095;
         let points: Vec<(f32, f32)> = (0..10)
             .map(|i| {
                 let a = std::f32::consts::PI * (i as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
