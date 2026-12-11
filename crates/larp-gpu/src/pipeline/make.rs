@@ -135,7 +135,8 @@ impl Pending {
         // start after the first, the listed ones with a blob on disk are passed
         // over undescribed (no shader translation, no root signature). A draw
         // asking for it since makes it now; one asking later finds it released.
-        let warming = !self.computes() && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let retain = keep_graphics_pipelines() || (keep_world_load() && !holding_input() && !WORLD_LOADED.load(Ordering::Relaxed));
+        let warming = !retain && !self.computes() && self.asked.load(Ordering::Relaxed) == u64::MAX;
         let expected = if warming { super::manifest::expected(&self.key) } else { None };
         let decision = super::manifest::warm_decision(
             super::manifest::mode(),
@@ -186,7 +187,7 @@ impl Pending {
             return;
         };
         let compute = made.is_some() && self.computes();
-        let keep = made.is_none() || compute || {
+        let keep = made.is_none() || compute || retain || {
             let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
             let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
             if !asked {
@@ -465,6 +466,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         super::created::note_quad(&base.key);
     }
     start(p, REQUESTED);
+    if async_mesh(p) {
+        // Made by a worker; its draws are dropped until then (`LARP_ASYNC_MESH`).
+        return p.made.get()?.as_ref();
+    }
     if p.shaders.iter().any(|shader| shader.cull) {
         wait_for(p, frame);
     } else if waits_for_all() {
@@ -482,6 +487,26 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     p.made.get()?.as_ref()
+}
+
+/// `LARP_ASYNC_MESH` (GTX 10 pack, any value but `0`; off by default): a
+/// pipeline with a mesh stage is never waited for on the title's thread: a
+/// worker makes it, and its draws are dropped until it is made. Under the
+/// mesh shader patch an emulated mesh pipeline takes 0.1 to 2.7 s to make on
+/// a GTX 1080; each one the world met first held the frame that long, and the
+/// object now shows a few frames late instead. Compute and lasting pipelines
+/// are always waited for. (The pack's larp build waited up to the given ms a
+/// frame first; vodka has no shared frame budget, so this never waits.)
+fn async_mesh(p: &Pending) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("LARP_ASYNC_MESH").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
+        if on {
+            tracing::info!("pipelines: mesh pipelines are made by the workers, their draws dropped until made (LARP_ASYNC_MESH)");
+        }
+        on
+    });
+    on && !p.lasting() && p.shaders.iter().any(|s| s.stage == "mesh")
 }
 
 /// `LARP_WAIT_PIPELINES=1` forces synchronous waits even on depth-tested world
@@ -870,7 +895,7 @@ fn make_here(p: &Pending) {
 }
 
 /// Pipelines made by the title's threads that waited for them ([`claim`]).
-static MADE_HERE: AtomicU64 = AtomicU64::new(0);
+pub(super) static MADE_HERE: AtomicU64 = AtomicU64::new(0);
 /// Title threads making a pipeline now ([`make_here`]), workers making one
 /// now, and workers started ([`workers`]).
 static HERE_NOW: AtomicU64 = AtomicU64::new(0);
@@ -1127,6 +1152,26 @@ const HOLD_EMPTY: Duration = Duration::from_secs(3);
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
+// The render-phase wait closes the world-load retention window.
+static WORLD_LOADED: AtomicBool = AtomicBool::new(false);
+
+fn keep_graphics_pipelines() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| keep_switch("LARP_KEEP_GRAPHICS_PIPELINES"))
+}
+
+fn keep_world_load() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| keep_switch("LARP_KEEP_WORLD_LOAD"))
+}
+
+fn keep_switch(name: &str) -> bool {
+    let enabled = std::env::var(name).is_ok_and(|v| v.trim() == "1");
+    if enabled {
+        tracing::info!(name, "pipelines: retention enabled");
+    }
+    enabled
+}
 
 /// Returns when no pipeline is queued or being made: called on the
 /// title's thread where the title itself waits for all its pipeline jobs,
@@ -1150,6 +1195,7 @@ pub fn wait_until_all_made() {
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
+    WORLD_LOADED.store(true, Ordering::Relaxed);
     AT_PHASES.store(false, Ordering::Relaxed);
     sync_driver_compiler_priority(false);
     tracing::info!(

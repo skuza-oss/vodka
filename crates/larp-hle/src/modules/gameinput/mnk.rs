@@ -1814,9 +1814,9 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
             let is_repeat = (lparam & (1 << 30)) != 0;
             if !is_repeat && !MENU_OPEN.load(Relaxed) {
                 match wparam {
-                    0x74 /* VK_F5 */ => {
+                    key if foot_mode_hotkey(key) => {
                         let next = !FORCE_ON_FOOT_MODE.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-                        tracing::info!(active = next, "mouse and keyboard: force on-foot mode toggled (F5)");
+                        tracing::info!(active = next, "mouse and keyboard: force on-foot mode toggled");
                     }
                     0x75 /* VK_F6 */ => {
                         let unlocked = !USER_UNLOCKED.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
@@ -2267,4 +2267,15 @@ mod tests {
             .map(|(_, v)| v)
             .unwrap_or_default()
     }
+}
+
+// The Pascal profile leaves unmodified F5 to the Kerosene menu.
+fn foot_mode_hotkey(key: usize) -> bool {
+    if !matches!(key, 0x74 | 0x75) {
+        return false;
+    }
+    static RESERVED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let reserved = *RESERVED.get_or_init(|| std::env::var_os("LARP_RESERVE_F5").is_some_and(|v| v == "1"));
+    // SAFETY: querying the current modifier state is a plain Win32 call.
+    if reserved { key == 0x75 && (unsafe { GetAsyncKeyState(0x10) } < 0) } else { key == 0x74 }
 }

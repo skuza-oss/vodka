@@ -1693,7 +1693,15 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        if let Some((adapter, name, memory)) = larp_shader::emit::host::hardware_adapter() {
+            match D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device) {
+                Ok(()) => tracing::info!(adapter = %name, memory_mb = memory >> 20, "host device: selected adapter"),
+                Err(error) => tracing::warn!(adapter = %name, %error, "host device: falling back to the default adapter"),
+            }
+        }
+        if device.is_none() {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
@@ -1895,6 +1903,7 @@ pub(crate) struct HostList {
     /// to the textures when the list is submitted
     /// ([`HostList::layouts_submitted`]).
     entries: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, [u32; 6], u32)>>,
+    hudless: AtomicU64,
     /// The textures of the layer's own that the list has out of their
     /// resting state now, each with the state it is in
     /// ([`HostList::own_use`]): back there before the list closes.
@@ -6815,6 +6824,7 @@ impl Host {
                 scratch: Mutex::default(),
                 named: Mutex::default(),
                 entries: Mutex::default(),
+                hudless: AtomicU64::new(0),
                 away: Mutex::default(),
                 twins: Mutex::default(),
                 pass_state: std::sync::atomic::AtomicBool::new(false),
@@ -10257,6 +10267,7 @@ impl Host {
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
                 list.layouts_submitted();
+                crate::hudless::submitted(list.hudless.swap(0, Ordering::Relaxed));
                 lists.push(Some((*list.list).clone()));
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
@@ -11023,6 +11034,14 @@ impl Drop for HostList {
 }
 
 impl HostList {
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
     #[cfg(feature = "diagnostics")]
     fn stamps(&self) -> Option<&(ID3D12QueryHeap, ID3D12Resource)> {
@@ -11174,6 +11193,50 @@ impl HostList {
         }
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
+            // Pack GTX10: what the list held, to name the invalid command
+            // (with LARP_D3D12_DRED=1 every command, or every title program,
+            // is noted).
+            {
+                let notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+                let pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // SAFETY: a plain query of our list.
+                let kind = unsafe { self.list.GetType() }.0;
+                tracing::error!(commands = notes.len(), kind, "list that did not close: pipelines {pipelines:?}");
+                // Pack GTX10: whose DispatchMesh (slot 79) the list calls: D3D12Core.dll
+                // rather than meshemu's d3d12.dll is a list meshemu did not hook.
+                {
+                    use windows_sys::Win32::System::LibraryLoader::{
+                        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+                        GetModuleHandleExW,
+                    };
+                    let name = |p: *const std::ffi::c_void| -> String {
+                        let mut m = std::ptr::null_mut();
+                        // SAFETY: a lookup of the module holding the address.
+                        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, p.cast(), &mut m) } == 0 {
+                            return format!("{p:?}");
+                        }
+                        let mut buf = [0u16; 260];
+                        // SAFETY: a buffer of its size.
+                        let n = unsafe { GetModuleFileNameW(m, buf.as_mut_ptr(), 260) } as usize;
+                        format!("{}+{:#x}", String::from_utf16_lossy(&buf[..n]), p as usize - m as usize)
+                    };
+                    let slots = |raw: *mut std::ffi::c_void| -> String {
+                        // SAFETY: a live COM object: its first word is its vtable.
+                        let vt = unsafe { *(raw as *const *const *const std::ffi::c_void) };
+                        // SAFETY: a command list vtable has these slots.
+                        let (s79, s80, s12) = unsafe { (*vt.add(79), *vt.add(80), *vt.add(12)) };
+                        format!("obj {raw:?} vtable {vt:?} DispatchMesh {} Barrier {} DrawInstanced {}", name(s79), name(s80), name(s12))
+                    };
+                    tracing::error!("list that did not close, as held: {}", slots(self.list.as_raw()));
+                    if let Ok(l6) = self.list.cast::<ID3D12GraphicsCommandList6>() {
+                        tracing::error!("list that did not close, as List6: {}", slots(l6.as_raw()));
+                    }
+                }
+                let from = notes.len().saturating_sub(600);
+                for (n, note) in notes.iter().enumerate().skip(from) {
+                    tracing::error!("list that did not close, command {n}: {}", note.0.chars().take(4000).collect::<String>());
+                }
+            }
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -11257,6 +11320,7 @@ impl HostList {
     /// What the list kept for its last recording goes. Only after the
     /// list's last submission finished.
     fn clear(&self) {
+        crate::hudless::discard(self.hudless.swap(0, Ordering::Relaxed));
         self._alive.used();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.gpu_work.store(GPU_EMPTY, Ordering::Relaxed);
@@ -11792,7 +11856,15 @@ impl HostList {
     #[cfg(feature = "diagnostics")]
     fn note(&self, what: impl FnOnce() -> String, range: Option<(u64, u64)>) {
         if !dred_on() {
-            crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            // Pack GTX10 (diagnostics): LARP_GTX10_NOTES=1 keeps the texts
+            // without markers, for the dump of a list that does not close.
+            if std::env::var_os("LARP_GTX10_NOTES").is_some() {
+                let what = what();
+                crate::capture::op(std::ptr::from_ref(self) as usize, || what.clone());
+                self.notes.lock().unwrap_or_else(|e| e.into_inner()).push((what, range));
+            } else {
+                crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            }
             return;
         }
         {
@@ -13746,7 +13818,7 @@ impl Host {
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
-fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format.0 {
         27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
         87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -13926,6 +13998,61 @@ impl Plots {
     }
 }
 
+const HITCH_COUNTERS: usize = 8;
+
+/// What a long time between two of the title's presents went to: ms
+/// preparing submissions, ms waiting for the card, ms comparing and copying
+/// back (those three since the last second's line, set to zero there),
+/// title memory copied (ms), then draws, submissions started, pipelines
+/// made on a title thread that waited, host pipelines made.
+fn hitch_read() -> [u64; HITCH_COUNTERS] {
+    let (here, made) = crate::pipeline::hitch_counters();
+    [
+        SUBMISSION_US[0].load(Ordering::Relaxed),
+        SUBMISSION_US[1].load(Ordering::Relaxed),
+        COPY_BACK[0].load(Ordering::Relaxed),
+        PREPARING[0].load(Ordering::Relaxed),
+        crate::draw::drawn(),
+        STARTED.load(Ordering::Relaxed),
+        here,
+        made,
+    ]
+}
+
+/// `LARP_HITCH_MS` (default off): each time between two of the title's
+/// presents at or above this many ms is logged with where its time went;
+/// what is left over (`other`) is outside our submissions: the title's own
+/// threads, our locks, the present.
+fn hitch_line(last: &mut [u64; HITCH_COUNTERS], gap_ms: f64) {
+    static LIMIT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let limit = *LIMIT.get_or_init(|| {
+        std::env::var("LARP_HITCH_MS").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(0.0)
+    });
+    if limit <= 0.0 {
+        return;
+    }
+    let now = hitch_read();
+    if gap_ms >= limit {
+        let d: [u64; HITCH_COUNTERS] = std::array::from_fn(|i| now[i].saturating_sub(last[i]));
+        let ms = |us: u64| us as f64 / 1e3;
+        let ours = ms(d[0]) + ms(d[1]) + ms(d[2]);
+        tracing::info!(
+            "hitch: {gap_ms:.1} ms between presents: preparing {:.1} ms (title memory copies {:.1}), waiting for the card {:.1}, \
+             copying back {:.1}, other {:.1}; {} draws, {} submissions, {} pipelines made on a waiting title thread, {} made in all",
+            ms(d[0]),
+            ms(d[3]),
+            ms(d[1]),
+            ms(d[2]),
+            (gap_ms - ours).max(0.0),
+            d[4],
+            d[5],
+            d[6],
+            d[7],
+        );
+    }
+    *last = now;
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -13940,6 +14067,8 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    /// [`hitch_read`]'s counters at the present before (`LARP_HITCH_MS`).
+    hitch: [u64; HITCH_COUNTERS],
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -13957,6 +14086,7 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            hitch: hitch_read(),
             caption: None,
             plots: Plots::new(),
         }
@@ -14000,6 +14130,7 @@ impl Meter {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            hitch_line(&mut self.hitch, (now - before).as_secs_f64() * 1e3);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -14035,6 +14166,8 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
+        // Those counters start again from zero: so do the hitch line's marks of them.
+        self.hitch[..4].fill(0);
         let dropped = crate::draw::take_dropped() as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
@@ -14291,6 +14424,8 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
+            // Pack GTX10: the far-cascade mesh draws LARP_SKIP_SHADOW_MESH left out.
+            crate::draw::shadow_line(frames);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
@@ -14471,7 +14606,8 @@ impl Host {
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
-        if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
+        let hudless = crate::hudless::presented(texture);
+        if !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, hudless) {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
@@ -14507,7 +14643,9 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let exposure = !xefg && crate::planes::exposure_active();
+            let access = if exposure { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE };
+            let (mut read, mut unread) = crate::barriers::bracket(shown, access);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
@@ -14522,22 +14660,38 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
-            to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-            list.CopyResource(&back, texture);
+            if exposure {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if !crate::planes::record(self, list, &back, size, format, texture, format, false) {
+                    // If the colour pass failed, use the unadjusted image.
+                    let (there, from) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+                    crate::barriers::record_textures(list, &unread);
+                    crate::barriers::record_textures(list, &there);
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    list.CopyResource(&back, texture);
+                    crate::barriers::record_textures(list, &from);
+                    crate::barriers::record_textures(list, &read);
+                }
+            } else {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                list.CopyResource(&back, texture);
+            }
             if xefg {
                 if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
                     copy.hold(Box::new(inputs));
                 }
             }
             if drawn {
-                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
                 }
             }
             let capture = crate::capture::wanted(frame)
                 .then(|| {
-                    if drawn && !crate::capture::scene_only() {
+                    if exposure || (drawn && !crate::capture::scene_only()) {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                         crate::capture::read_back(&self.device, list, &back)
                     } else {

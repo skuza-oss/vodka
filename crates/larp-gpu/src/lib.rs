@@ -20,6 +20,7 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod ambient;
 mod askwhy;
 mod texheap;
 mod barriers;
@@ -88,6 +89,8 @@ mod formatviews;
 mod halves;
 mod host;
 mod indirect;
+mod meshemu;
+mod mvfg;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
@@ -126,7 +129,8 @@ mod pickwatch;
 mod texlevels;
 mod texture;
 mod titleviews;
-mod planes;
+pub mod planes;
+mod hudless;
 mod stall;
 pub mod streamed;
 pub mod tablefill;
