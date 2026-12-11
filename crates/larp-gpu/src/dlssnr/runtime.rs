@@ -9,7 +9,7 @@
 //!   `compat-fp16-310.9.16` for RTX 40/30/20), verifies its SHA-256 against known
 //!   golden digests, patches **only** that loaded DLL's own `GetModuleFileNameW` /
 //!   `GetModuleFileNameA` IAT slots to a thread-scoped trampoline returning
-//!   `"nvngx.dll"` strictly for `larp.exe`'s module handle during NR calls, and
+//!   `"nvngx.dll"` strictly for the host executable's module handle during NR calls, and
 //!   invokes its `NVSDK_NGX_D3D12_{Init_Ext,CreateFeature,EvaluateFeature,ReleaseFeature,Shutdown1}`
 //!   exports using parameter maps allocated by `crate::dlss::ngx()`.
 
@@ -100,7 +100,12 @@ pub(crate) fn discover_dll(explicit: Option<&Path>, data_dir: Option<&Path>) -> 
         && let Some(exe_dir) = exe.parent()
     {
         candidates.push(exe_dir.join("nvngx_dlssnr.dll"));
-        candidates.push(exe_dir.join("runtime").join("nvidia-nr").join("nvngx_dlssnr.dll"));
+        candidates.push(
+            exe_dir
+                .join("runtime")
+                .join("nvidia-nr")
+                .join("nvngx_dlssnr.dll"),
+        );
     }
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -140,7 +145,10 @@ pub(crate) fn probe_official_ngx() -> Result<bool, String> {
     if !succeeded(result) || caps.is_null() {
         return Err(format!("GetCapabilityParameters failed ({result:#x})"));
     }
-    let map = Map { params: caps, layout: ngx.layout };
+    let map = Map {
+        params: caps,
+        layout: ngx.layout,
+    };
     let available = map.get_i32(c"DLSSNR.Available");
     let needs_driver = map.get_i32(c"DLSSNR.NeedsUpdatedDriver");
     // SAFETY: capability map returned by `ngx.capability`.
@@ -174,7 +182,8 @@ fn own_module_handle() -> usize {
         // SAFETY: valid address within this module; unchanged refcount.
         let ok = unsafe {
             GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                 caller_path_w as *const u16,
                 &mut h,
             )
@@ -205,12 +214,24 @@ impl Drop for CallerScope {
     }
 }
 
-unsafe extern "system" fn caller_path_w(queried: *mut c_void, path: *mut u16, capacity: u32) -> u32 {
+unsafe extern "system" fn caller_path_w(
+    queried: *mut c_void,
+    path: *mut u16,
+    capacity: u32,
+) -> u32 {
     let alias = CALLER_ALIAS.with(Cell::get);
     if alias != 0 && queried as usize == alias {
         const ALIAS: [u16; 10] = [
-            b'n' as u16, b'v' as u16, b'n' as u16, b'g' as u16, b'x' as u16,
-            b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            b'n' as u16,
+            b'v' as u16,
+            b'n' as u16,
+            b'g' as u16,
+            b'x' as u16,
+            b'.' as u16,
+            b'd' as u16,
+            b'l' as u16,
+            b'l' as u16,
+            0,
         ];
         if capacity == 0 || path.is_null() {
             // SAFETY: thread-local last error.
@@ -237,7 +258,9 @@ unsafe extern "system" fn caller_path_w(queried: *mut c_void, path: *mut u16, ca
         return unsafe { f(queried, path, capacity) };
     }
     // SAFETY: fallback to kernel32 directly.
-    unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(queried, path, capacity) }
+    unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(queried, path, capacity)
+    }
 }
 
 unsafe extern "system" fn caller_path_a(queried: *mut c_void, path: *mut u8, capacity: u32) -> u32 {
@@ -269,7 +292,9 @@ unsafe extern "system" fn caller_path_a(queried: *mut c_void, path: *mut u8, cap
         return unsafe { f(queried, path, capacity) };
     }
     // SAFETY: fallback to kernel32 directly.
-    unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleFileNameA(queried, path, capacity) }
+    unsafe {
+        windows_sys::Win32::System::LibraryLoader::GetModuleFileNameA(queried, path, capacity)
+    }
 }
 
 /// Location of a `GetModuleFileNameW` or `GetModuleFileNameA` IAT slot in a PE32+ image.
@@ -326,7 +351,11 @@ pub(crate) fn find_caller_path_iat_slots(image: &[u8]) -> Result<Vec<IatSlot>, S
         if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
             break;
         }
-        let lookup_base = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
+        let lookup_base = if orig_first_thunk != 0 {
+            orig_first_thunk
+        } else {
+            first_thunk
+        };
         if lookup_base != 0 && first_thunk != 0 {
             let mut idx = 0usize;
             while let Some(entry) = u64_at(lookup_base + idx * 8) {
@@ -343,9 +372,15 @@ pub(crate) fn find_caller_path_iat_slots(image: &[u8]) -> Result<Vec<IatSlot>, S
                         let iat_rva = first_thunk + idx * 8;
                         if iat_rva + 8 <= image.len() {
                             if name == b"GetModuleFileNameW" {
-                                slots.push(IatSlot { rva: iat_rva, wide: true });
+                                slots.push(IatSlot {
+                                    rva: iat_rva,
+                                    wide: true,
+                                });
                             } else if name == b"GetModuleFileNameA" {
-                                slots.push(IatSlot { rva: iat_rva, wide: false });
+                                slots.push(IatSlot {
+                                    rva: iat_rva,
+                                    wide: false,
+                                });
                             }
                         }
                     }
@@ -358,7 +393,11 @@ pub(crate) fn find_caller_path_iat_slots(image: &[u8]) -> Result<Vec<IatSlot>, S
     Ok(slots)
 }
 
-unsafe fn patch_iat_slot(slot_ptr: *mut usize, expected: usize, replacement: usize) -> Result<(), String> {
+unsafe fn patch_iat_slot(
+    slot_ptr: *mut usize,
+    expected: usize,
+    replacement: usize,
+) -> Result<(), String> {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
     // SAFETY: `slot_ptr` points into the loaded module's IAT.
     let current = unsafe { slot_ptr.read() };
@@ -367,7 +406,15 @@ unsafe fn patch_iat_slot(slot_ptr: *mut usize, expected: usize, replacement: usi
     }
     let mut old_prot = 0u32;
     // SAFETY: changing page protection on one pointer-sized IAT slot.
-    if unsafe { VirtualProtect(slot_ptr.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old_prot) } == 0 {
+    if unsafe {
+        VirtualProtect(
+            slot_ptr.cast(),
+            size_of::<usize>(),
+            PAGE_READWRITE,
+            &mut old_prot,
+        )
+    } == 0
+    {
         return Err("VirtualProtect(PAGE_READWRITE) failed on IAT slot".to_owned());
     }
     // SAFETY: slot is now writable and aligned.
@@ -380,15 +427,10 @@ unsafe fn patch_iat_slot(slot_ptr: *mut usize, expected: usize, replacement: usi
 
 // ---------- Direct-loaded nvngx_dlssnr.dll function pointers ----------
 
-type DirectInitExt = unsafe extern "C" fn(
-    u64,
-    *const u16,
-    *mut c_void,
-    u32,
-    *mut Params,
-) -> u32;
+type DirectInitExt = unsafe extern "C" fn(u64, *const u16, *mut c_void, u32, *mut Params) -> u32;
 type DirectCreate = unsafe extern "C" fn(*mut c_void, i32, *mut Params, *mut *mut c_void) -> u32;
-type DirectEvaluate = unsafe extern "C" fn(*mut c_void, *const c_void, *mut Params, *const c_void) -> u32;
+type DirectEvaluate =
+    unsafe extern "C" fn(*mut c_void, *const c_void, *mut Params, *const c_void) -> u32;
 type DirectRelease = unsafe extern "C" fn(*mut c_void) -> u32;
 type DirectShutdown1 = unsafe extern "C" fn(*mut c_void) -> u32;
 
@@ -418,7 +460,10 @@ pub(crate) enum Runtime {
 
 impl Runtime {
     /// Initializes the selected backend on `host.device`.
-    pub(crate) fn open(config: &Config, discovered: Option<&DiscoveredDll>) -> Result<Self, String> {
+    pub(crate) fn open(
+        config: &Config,
+        discovered: Option<&DiscoveredDll>,
+    ) -> Result<Self, String> {
         match config.backend {
             Backend::Ngx => {
                 if probe_official_ngx()? {
@@ -440,7 +485,10 @@ impl Runtime {
 
     fn open_direct(config: &Config, discovered: Option<&DiscoveredDll>) -> Result<Self, String> {
         let Some(ngx) = crate::dlss::ngx() else {
-            return Err("NGX core not ready (DLSS must be available to allocate NGX parameter maps)".to_owned());
+            return Err(
+                "NGX core not ready (DLSS must be available to allocate NGX parameter maps)"
+                    .to_owned(),
+            );
         };
         let Some(host) = crate::host::host() else {
             return Err("no host D3D12 device".to_owned());
@@ -460,7 +508,12 @@ impl Runtime {
             );
         }
 
-        let wide_path: Vec<u16> = info.path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        let wide_path: Vec<u16> = info
+            .path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         // SAFETY: null-terminated UTF-16 path; LOAD_WITH_ALTERED_SEARCH_PATH = 0x8.
         let module = unsafe {
             windows_sys::Win32::System::LibraryLoader::LoadLibraryExW(
@@ -472,14 +525,26 @@ impl Runtime {
         if module.is_null() {
             // SAFETY: thread-local Win32 error code.
             let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-            return Err(format!("LoadLibraryExW({}) failed (Win32 error {err})", info.path.display()));
+            return Err(format!(
+                "LoadLibraryExW({}) failed (Win32 error {err})",
+                info.path.display()
+            ));
         }
 
         let load_export = |name: &std::ffi::CStr| -> Result<usize, String> {
             // SAFETY: loaded module and terminated ASCII symbol name.
-            match unsafe { windows_sys::Win32::System::LibraryLoader::GetProcAddress(module, name.as_ptr().cast()) } {
+            match unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                    module,
+                    name.as_ptr().cast(),
+                )
+            } {
                 Some(f) => Ok(f as usize),
-                None => Err(format!("{} missing export {}", info.path.display(), name.to_string_lossy())),
+                None => Err(format!(
+                    "{} missing export {}",
+                    info.path.display(),
+                    name.to_string_lossy()
+                )),
             }
         };
 
@@ -509,18 +574,35 @@ impl Runtime {
         }
         // SAFETY: loaded PE image mapped for `SizeOfImage` bytes at `lpBaseOfDll`.
         let image = unsafe {
-            std::slice::from_raw_parts(mod_info.lpBaseOfDll as *const u8, mod_info.SizeOfImage as usize)
+            std::slice::from_raw_parts(
+                mod_info.lpBaseOfDll as *const u8,
+                mod_info.SizeOfImage as usize,
+            )
         };
         let slots = find_caller_path_iat_slots(image)?;
         for slot in &slots {
             // SAFETY: `slot.rva` was bounds-checked against `SizeOfImage`.
-            let slot_ptr = unsafe { (mod_info.lpBaseOfDll as *mut u8).add(slot.rva).cast::<usize>() };
+            let slot_ptr = unsafe {
+                (mod_info.lpBaseOfDll as *mut u8)
+                    .add(slot.rva)
+                    .cast::<usize>()
+            };
             let orig = unsafe { slot_ptr.read() };
             let replacement = if slot.wide {
-                let _ = ORIG_GET_MODULE_FILE_NAME_W.compare_exchange(0, orig, Ordering::AcqRel, Ordering::Acquire);
+                let _ = ORIG_GET_MODULE_FILE_NAME_W.compare_exchange(
+                    0,
+                    orig,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
                 caller_path_w as *const () as usize
             } else {
-                let _ = ORIG_GET_MODULE_FILE_NAME_A.compare_exchange(0, orig, Ordering::AcqRel, Ordering::Acquire);
+                let _ = ORIG_GET_MODULE_FILE_NAME_A.compare_exchange(
+                    0,
+                    orig,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
                 caller_path_a as *const () as usize
             };
             if orig != replacement {
@@ -545,11 +627,11 @@ impl Runtime {
             DirectShutdown1,
         ) = unsafe {
             (
-                std::mem::transmute(init_ptr),
-                std::mem::transmute(create_ptr),
-                std::mem::transmute(eval_ptr),
-                std::mem::transmute(release_ptr),
-                std::mem::transmute(shutdown_ptr),
+                std::mem::transmute::<usize, DirectInitExt>(init_ptr),
+                std::mem::transmute::<usize, DirectCreate>(create_ptr),
+                std::mem::transmute::<usize, DirectEvaluate>(eval_ptr),
+                std::mem::transmute::<usize, DirectRelease>(release_ptr),
+                std::mem::transmute::<usize, DirectShutdown1>(shutdown_ptr),
             )
         };
 
@@ -561,18 +643,35 @@ impl Runtime {
         if !succeeded(cap_res) || caps.is_null() {
             return Err(format!("NGX GetCapabilityParameters failed ({cap_res:#x})"));
         }
-        let data_dir: Vec<u16> = std::env::temp_dir().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        let data_dir: Vec<u16> = std::env::temp_dir()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let init_res = {
             let _scope = CallerScope::enter();
             // SAFETY: live device, writable temp path, capability map, and scoped caller alias.
-            unsafe { init(DIRECT_APP_ID, data_dir.as_ptr(), host.device.as_raw(), NGX_VERSION_API, caps) }
+            unsafe {
+                init(
+                    DIRECT_APP_ID,
+                    data_dir.as_ptr(),
+                    host.device.as_raw(),
+                    NGX_VERSION_API,
+                    caps,
+                )
+            }
         };
         if !succeeded(init_res) {
             // SAFETY: map allocated by `ngx.capability`.
             unsafe { (ngx.destroy)(caps) };
-            return Err(format!("nvngx_dlssnr NVSDK_NGX_D3D12_Init_Ext failed ({init_res:#x})"));
+            return Err(format!(
+                "nvngx_dlssnr NVSDK_NGX_D3D12_Init_Ext failed ({init_res:#x})"
+            ));
         }
-        tracing::info!(result = format_args!("{init_res:#x}"), "dlssnr: direct Init_Ext succeeded");
+        tracing::info!(
+            result = format_args!("{init_res:#x}"),
+            "dlssnr: direct Init_Ext succeeded"
+        );
         Ok(Self::Direct(DirectModule {
             handle: module as usize,
             create,
@@ -603,14 +702,22 @@ impl Runtime {
         // SAFETY: NGX core export called under `crate::dlss::lock()`.
         let cap_res = unsafe { (ngx.capability)(&mut params) };
         if succeeded(cap_res) && !params.is_null() {
-            return Ok(Map { params, layout: ngx.layout });
+            return Ok(Map {
+                params,
+                layout: ngx.layout,
+            });
         }
         // SAFETY: fallback to empty parameter map.
         let result = unsafe { (ngx.allocate)(&mut params) };
         if !succeeded(result) || params.is_null() {
-            return Err(format!("GetCapabilityParameters ({cap_res:#x}) / AllocateParameters ({result:#x}) failed"));
+            return Err(format!(
+                "GetCapabilityParameters ({cap_res:#x}) / AllocateParameters ({result:#x}) failed"
+            ));
         }
-        Ok(Map { params, layout: ngx.layout })
+        Ok(Map {
+            params,
+            layout: ngx.layout,
+        })
     }
 
     pub(crate) fn destroy_params(&self, params: *mut Params) {
@@ -631,7 +738,9 @@ impl Runtime {
         let mut handle = std::ptr::null_mut();
         let result = match self {
             Self::OfficialNgx => {
-                let Some(ngx) = crate::dlss::ngx() else { return Err(0xBAD0_0007) };
+                let Some(ngx) = crate::dlss::ngx() else {
+                    return Err(0xBAD0_0007);
+                };
                 // SAFETY: open command list, feature 18, live parameter map.
                 unsafe { (ngx.create)(list.as_raw(), NGX_FEATURE_DLSSNR, params, &mut handle) }
             }
@@ -657,14 +766,30 @@ impl Runtime {
     ) -> u32 {
         match self {
             Self::OfficialNgx => {
-                let Some(ngx) = crate::dlss::ngx() else { return 0xBAD0_0007 };
+                let Some(ngx) = crate::dlss::ngx() else {
+                    return 0xBAD0_0007;
+                };
                 // SAFETY: open command list, live feature handle and parameter map.
-                unsafe { (ngx.evaluate)(list.as_raw(), handle as *const c_void, params, std::ptr::null()) }
+                unsafe {
+                    (ngx.evaluate)(
+                        list.as_raw(),
+                        handle as *const c_void,
+                        params,
+                        std::ptr::null(),
+                    )
+                }
             }
             Self::Direct(m) => {
                 let _scope = CallerScope::enter();
                 // SAFETY: open command list, live feature handle and parameter map under caller scope.
-                unsafe { (m.evaluate)(list.as_raw(), handle as *const c_void, params, std::ptr::null()) }
+                unsafe {
+                    (m.evaluate)(
+                        list.as_raw(),
+                        handle as *const c_void,
+                        params,
+                        std::ptr::null(),
+                    )
+                }
             }
         }
     }
@@ -704,8 +829,8 @@ impl Sha256 {
     const fn new() -> Self {
         Self {
             state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
             ],
             buf: [0; 64],
             buf_len: 0,
@@ -763,14 +888,16 @@ impl Sha256 {
 
     fn compress(&mut self, block: &[u8; 64]) {
         const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
         ];
         let mut w = [0u32; 64];
         for i in 0..16 {
@@ -779,13 +906,20 @@ impl Sha256 {
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
             let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
         }
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -843,9 +977,18 @@ mod tests {
             sha256_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248D6A61D20638B8E5C026930C3E6039A33CE45964FF2167F6ECEDD419DB06C1"
         );
-        assert_eq!(KnownBuild::classify(SHA256_OPENNR_310_9_16), KnownBuild::OpenNr310_9_16);
-        assert_eq!(KnownBuild::classify(SHA256_OFFICIAL_310_9_16), KnownBuild::Official310_9_16);
-        assert_eq!(KnownBuild::classify(SHA256_OPENNR_310_8), KnownBuild::OpenNr310_8);
+        assert_eq!(
+            KnownBuild::classify(SHA256_OPENNR_310_9_16),
+            KnownBuild::OpenNr310_9_16
+        );
+        assert_eq!(
+            KnownBuild::classify(SHA256_OFFICIAL_310_9_16),
+            KnownBuild::Official310_9_16
+        );
+        assert_eq!(
+            KnownBuild::classify(SHA256_OPENNR_310_8),
+            KnownBuild::OpenNr310_8
+        );
         assert_eq!(KnownBuild::classify("0000"), KnownBuild::Unknown);
     }
 
@@ -906,8 +1049,14 @@ mod tests {
         assert_eq!(
             slots,
             vec![
-                IatSlot { rva: 0x300, wide: true },
-                IatSlot { rva: 0x318, wide: false },
+                IatSlot {
+                    rva: 0x300,
+                    wide: true
+                },
+                IatSlot {
+                    rva: 0x318,
+                    wide: false
+                },
             ]
         );
     }

@@ -10,8 +10,8 @@
 //!   `mvfg.hlsl` `PASS 7`), and renders an optional live split-screen A/B
 //!   divider (`compare_split > 0`).
 
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;

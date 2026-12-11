@@ -14479,6 +14479,7 @@ impl Host {
         let xefg = crate::xefg::presents();
         // DLSS 5 Neural Rendering: the picture enhanced ahead of frame
         // generation and the copy below, which read it in the title's place.
+        crate::dlssnr::poll();
         let enhanced = if read_now || !crate::dlssnr::active() {
             None
         } else {

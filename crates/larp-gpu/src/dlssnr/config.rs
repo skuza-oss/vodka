@@ -383,7 +383,10 @@ impl Config {
         if let Some(v) = get("LARP_DLSS_NR").and_then(|s| parse_bool(&s)) {
             self.enabled = v;
         }
-        if let Some(v) = get("LARP_DLSS_NR_PATH").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        if let Some(v) = get("LARP_DLSS_NR_PATH")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
             self.dll_path = Some(PathBuf::from(v));
         }
     }
@@ -394,44 +397,140 @@ impl Config {
         let mut force_rebuild = false;
         let mut force_reset = false;
         for raw in text.lines() {
-            let line = raw.split('#').next().unwrap_or("").split(';').next().unwrap_or("").trim();
+            let line = raw
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim();
             if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim();
-            if val.is_empty() || val.eq_ignore_ascii_case("default") && matches!(key.as_str(), "dll_path" | "control_mask_rgb") {
+            if val.is_empty()
+                || val.eq_ignore_ascii_case("default")
+                    && matches!(key.as_str(), "dll_path" | "control_mask_rgb")
+            {
                 continue;
             }
             match key.as_str() {
-                "enabled" => if let Some(b) = parse_bool(val) { self.enabled = b; },
-                "backend" => if let Some(b) = Backend::parse(val) { self.backend = b; },
+                "enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.enabled = b;
+                    }
+                }
+                "backend" => {
+                    if let Some(b) = Backend::parse(val) {
+                        self.backend = b;
+                    }
+                }
                 "dll_path" => {
                     let trimmed = val.trim_matches('"');
                     if !trimmed.is_empty() {
                         self.dll_path = Some(PathBuf::from(trimmed));
                     }
                 }
-                "allow_unverified" => if let Some(b) = parse_bool(val) { self.allow_unverified = b; },
-                "preset" => if let Some(p) = Preset::parse(val) { self.preset = p; },
-                "style" => if let Some(s) = Style::parse(val) { self.style = s; },
-                "intensity" => if let Some(f) = parse_strength(val) { self.intensity = f; },
-                "local_tone" => if let Some(f) = parse_strength(val) { self.local_tone = f; },
-                "local_structure" => if let Some(f) = parse_strength(val) { self.local_structure = f; },
-                "auto_mask" => if let Some(b) = parse_bool(val) { self.auto_mask = b; },
-                "skin_structure" => if let Some(f) = parse_skin(val) { self.skin_structure = f; },
-                "mask_blend" => if let Some(m) = MaskBlend::parse(val) { self.mask_blend = m; },
-                "passes" => if let Some(n) = val.parse::<u32>().ok() { self.passes = n.clamp(1, 2); },
-                "color_format" => if let Some(f) = ColorFormat::parse(val) { self.color_format = f; },
-                "blend_mode" => if let Some(m) = BlendMode::parse(val) { self.blend_mode = m; },
-                "mix_amount" => if let Some(f) = parse_unit(val) { self.mix_amount = f; },
-                "depth_mode" => if let Some(m) = DepthMode::parse(val) { self.depth_mode = m; },
-                "mvec_mode" => if let Some(m) = MvecMode::parse(val) { self.mvec_mode = m; },
-                "mvec_scale_x" => if let Some(f) = parse_finite(val) { self.mvec_scale_mul[0] = f.clamp(-16.0, 16.0); },
-                "mvec_scale_y" => if let Some(f) = parse_finite(val) { self.mvec_scale_mul[1] = f.clamp(-16.0, 16.0); },
-                "compare_split" => if let Some(f) = parse_unit(val) { self.compare_split = f; },
-                "hud_delta_gain" => if let Some(f) = parse_finite(val) { self.hud_delta_gain = f.clamp(1.0, 256.0); },
+                "allow_unverified" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.allow_unverified = b;
+                    }
+                }
+                "preset" => {
+                    if let Some(p) = Preset::parse(val) {
+                        self.preset = p;
+                    }
+                }
+                "style" => {
+                    if let Some(s) = Style::parse(val) {
+                        self.style = s;
+                    }
+                }
+                "intensity" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.intensity = f;
+                    }
+                }
+                "local_tone" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.local_tone = f;
+                    }
+                }
+                "local_structure" => {
+                    if let Some(f) = parse_strength(val) {
+                        self.local_structure = f;
+                    }
+                }
+                "auto_mask" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.auto_mask = b;
+                    }
+                }
+                "skin_structure" => {
+                    if let Some(f) = parse_skin(val) {
+                        self.skin_structure = f;
+                    }
+                }
+                "mask_blend" => {
+                    if let Some(m) = MaskBlend::parse(val) {
+                        self.mask_blend = m;
+                    }
+                }
+                "passes" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        self.passes = n.clamp(1, 2);
+                    }
+                }
+                "color_format" => {
+                    if let Some(f) = ColorFormat::parse(val) {
+                        self.color_format = f;
+                    }
+                }
+                "blend_mode" => {
+                    if let Some(m) = BlendMode::parse(val) {
+                        self.blend_mode = m;
+                    }
+                }
+                "mix_amount" => {
+                    if let Some(f) = parse_unit(val) {
+                        self.mix_amount = f;
+                    }
+                }
+                "depth_mode" => {
+                    if let Some(m) = DepthMode::parse(val) {
+                        self.depth_mode = m;
+                    }
+                }
+                "mvec_mode" => {
+                    if let Some(m) = MvecMode::parse(val) {
+                        self.mvec_mode = m;
+                    }
+                }
+                "mvec_scale_x" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.mvec_scale_mul[0] = f.clamp(-16.0, 16.0);
+                    }
+                }
+                "mvec_scale_y" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.mvec_scale_mul[1] = f.clamp(-16.0, 16.0);
+                    }
+                }
+                "compare_split" => {
+                    if let Some(f) = parse_unit(val) {
+                        self.compare_split = f;
+                    }
+                }
+                "hud_delta_gain" => {
+                    if let Some(f) = parse_finite(val) {
+                        self.hud_delta_gain = f.clamp(1.0, 256.0);
+                    }
+                }
                 "control_mask_rgb" => {
                     if matches!(val.to_ascii_lowercase().as_str(), "off" | "none" | "0") {
                         self.control_mask_rgb = None;
@@ -439,8 +538,16 @@ impl Config {
                         self.control_mask_rgb = Some(rgb);
                     }
                 }
-                "force_rebuild" => if parse_bool(val) == Some(true) { force_rebuild = true; },
-                "force_reset" => if parse_bool(val) == Some(true) { force_reset = true; },
+                "force_rebuild" => {
+                    if parse_bool(val) == Some(true) {
+                        force_rebuild = true;
+                    }
+                }
+                "force_reset" => {
+                    if parse_bool(val) == Some(true) {
+                        force_reset = true;
+                    }
+                }
                 _ => {}
             }
         }
@@ -502,7 +609,7 @@ fn parse_rgb(s: &str) -> Option<[f32; 3]> {
 /// Default template written to `dlss5.ini` on first enable if the file does
 /// not already exist, so every live-tunable variable is self-documented.
 pub(crate) const INI_TEMPLATE: &str = "\
-# DLSS 5 Neural Rendering (DLSS-NR) live configuration for larp
+# DLSS 5 Neural Rendering (DLSS-NR) live configuration for VODKA
 # Edited values reload automatically within ~1 second while the game is running.
 # Lines starting with '#' are comments; leave commented to follow F10 / settings.ini.
 
@@ -517,13 +624,13 @@ pub(crate) const INI_TEMPLATE: &str = "\
 # passes = 1                 # 1 | 2
 # color_format = fp16        # fp16 | rgba8
 
-# Appearance (live per-frame; pulses 1-frame reset on change)
+# Appearance (model tuning rebuilds after a 250ms debounce)
 # style = natural            # default | natural | cinematic
-# intensity = 1.00           # 0.00..1.00
-# local_tone = 0.00          # 0.00..1.00
-# local_structure = 0.80     # 0.00..1.00
+# intensity = 1.00           # 0.00..2.00
+# local_tone = 0.00          # 0.00..2.00
+# local_structure = 0.80     # 0.00..2.00
 # auto_mask = on             # on | off (built-in character/skin mask)
-# skin_structure = 0.50      # follow (-1) | 0.00..1.00
+# skin_structure = 0.50      # follow (-1) | 0.00..2.00
 # mask_blend = min           # min | none | mean | max
 # control_mask_rgb = off     # off | r,g,b (e.g. 1.0,1.0,1.0)
 
@@ -589,7 +696,13 @@ impl Store {
         self.record_diff(&before, now, false, false);
     }
 
-    fn record_diff(&mut self, before: &Config, now: Instant, force_rebuild: bool, force_reset: bool) {
+    fn record_diff(
+        &mut self,
+        before: &Config,
+        now: Instant,
+        force_rebuild: bool,
+        force_reset: bool,
+    ) {
         if self.config.eval_changed(before) || force_reset {
             self.eval_epoch = self.eval_epoch.wrapping_add(1);
             self.force_reset |= force_reset;
@@ -607,7 +720,9 @@ impl Store {
     /// Called once per frame on the present path: polls `dlss5.ini` at most
     /// once per second and advances debounced rebuilds when due.
     pub(crate) fn poll(&mut self, now: Instant) {
-        let should_poll = self.last_poll.is_none_or(|t| now.duration_since(t) >= INI_POLL_INTERVAL);
+        let should_poll = self
+            .last_poll
+            .is_none_or(|t| now.duration_since(t) >= INI_POLL_INTERVAL);
         if should_poll {
             self.last_poll = Some(now);
             self.reload_ini_if_changed(now);
@@ -646,13 +761,19 @@ impl Store {
     }
 
     fn reload_ini_if_changed(&mut self, now: Instant) {
-        let Some(path) = self.ini_path.clone() else { return };
-        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let Some(path) = self.ini_path.clone() else {
+            return;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
         let Ok(mtime) = meta.modified() else { return };
         if self.ini_mtime == Some(mtime) {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
         self.ini_mtime = Some(mtime);
         let before = self.config.clone();
         let (force_rebuild, force_reset) = self.config.apply_ini_text(&text);
@@ -673,7 +794,7 @@ impl Store {
     }
 }
 
-/// Fast lock-free check used on hot paths (`dlssfg::dispatched`, `hudless::wanted`).
+/// Fast lock-free check used on dispatch and present paths.
 static ENABLED_FAST: AtomicBool = AtomicBool::new(false);
 
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -707,21 +828,81 @@ pub(crate) fn changes(before: &Config, after: &Config) -> String {
             out.push(format!("{name} {a} -> {b}"));
         }
     };
-    f("enabled", before.enabled.to_string(), after.enabled.to_string());
-    f("preset", before.preset.short_name().into(), after.preset.short_name().into());
-    f("style", before.style.short_name().into(), after.style.short_name().into());
-    f("intensity", format!("{:.2}", before.intensity), format!("{:.2}", after.intensity));
-    f("local_tone", format!("{:.2}", before.local_tone), format!("{:.2}", after.local_tone));
-    f("local_structure", format!("{:.2}", before.local_structure), format!("{:.2}", after.local_structure));
-    f("auto_mask", before.auto_mask.to_string(), after.auto_mask.to_string());
-    f("skin_structure", format!("{:.2}", before.skin_structure), format!("{:.2}", after.skin_structure));
-    f("mask_blend", format!("{:?}", before.mask_blend), format!("{:?}", after.mask_blend));
-    f("passes", before.passes.to_string(), after.passes.to_string());
-    f("blend_mode", format!("{:?}", before.blend_mode), format!("{:?}", after.blend_mode));
-    f("mix_amount", format!("{:.2}", before.mix_amount), format!("{:.2}", after.mix_amount));
-    f("depth_mode", format!("{:?}", before.depth_mode), format!("{:?}", after.depth_mode));
-    f("mvec_mode", format!("{:?}", before.mvec_mode), format!("{:?}", after.mvec_mode));
-    f("compare_split", format!("{:.2}", before.compare_split), format!("{:.2}", after.compare_split));
+    f(
+        "enabled",
+        before.enabled.to_string(),
+        after.enabled.to_string(),
+    );
+    f(
+        "preset",
+        before.preset.short_name().into(),
+        after.preset.short_name().into(),
+    );
+    f(
+        "style",
+        before.style.short_name().into(),
+        after.style.short_name().into(),
+    );
+    f(
+        "intensity",
+        format!("{:.2}", before.intensity),
+        format!("{:.2}", after.intensity),
+    );
+    f(
+        "local_tone",
+        format!("{:.2}", before.local_tone),
+        format!("{:.2}", after.local_tone),
+    );
+    f(
+        "local_structure",
+        format!("{:.2}", before.local_structure),
+        format!("{:.2}", after.local_structure),
+    );
+    f(
+        "auto_mask",
+        before.auto_mask.to_string(),
+        after.auto_mask.to_string(),
+    );
+    f(
+        "skin_structure",
+        format!("{:.2}", before.skin_structure),
+        format!("{:.2}", after.skin_structure),
+    );
+    f(
+        "mask_blend",
+        format!("{:?}", before.mask_blend),
+        format!("{:?}", after.mask_blend),
+    );
+    f(
+        "passes",
+        before.passes.to_string(),
+        after.passes.to_string(),
+    );
+    f(
+        "blend_mode",
+        format!("{:?}", before.blend_mode),
+        format!("{:?}", after.blend_mode),
+    );
+    f(
+        "mix_amount",
+        format!("{:.2}", before.mix_amount),
+        format!("{:.2}", after.mix_amount),
+    );
+    f(
+        "depth_mode",
+        format!("{:?}", before.depth_mode),
+        format!("{:?}", after.depth_mode),
+    );
+    f(
+        "mvec_mode",
+        format!("{:?}", before.mvec_mode),
+        format!("{:?}", after.mvec_mode),
+    );
+    f(
+        "compare_split",
+        format!("{:.2}", before.compare_split),
+        format!("{:.2}", after.compare_split),
+    );
     out.join(", ")
 }
 
@@ -738,12 +919,22 @@ mod tests {
         let mut store = Store::new();
         let t0 = Instant::now();
         store.update(t0, |c| c.local_tone = 0.2);
-        assert!(store.pending_rebuild_at.is_some(), "local tone latches at CreateFeature: rebuild");
+        assert!(
+            store.pending_rebuild_at.is_some(),
+            "local tone latches at CreateFeature: rebuild"
+        );
         store.poll(t0 + REBUILD_DEBOUNCE);
-        assert_eq!(store.applied_build, store.snapshot().build_key(), "the rebuild takes the new value");
+        assert_eq!(
+            store.applied_build,
+            store.snapshot().build_key(),
+            "the rebuild takes the new value"
+        );
         let epoch = store.rebuild_epoch;
         store.update(t0, |c| c.mix_amount = 0.85);
-        assert!(store.pending_rebuild_at.is_none(), "mix is applied at evaluate, no rebuild");
+        assert!(
+            store.pending_rebuild_at.is_none(),
+            "mix is applied at evaluate, no rebuild"
+        );
         assert_eq!(store.rebuild_epoch, epoch);
         assert!((store.snapshot().mix_amount - 0.85).abs() < 1e-6);
     }
@@ -754,7 +945,10 @@ mod tests {
         let mut b = a.clone();
         b.local_tone = 0.2;
         b.mix_amount = 0.85;
-        assert_eq!(changes(&a, &b), "local_tone 0.00 -> 0.20, mix_amount 0.60 -> 0.85");
+        assert_eq!(
+            changes(&a, &b),
+            "local_tone 0.00 -> 0.20, mix_amount 0.60 -> 0.85"
+        );
         assert_eq!(changes(&a, &a), "");
     }
 
