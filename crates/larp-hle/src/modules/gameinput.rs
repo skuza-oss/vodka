@@ -419,10 +419,29 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Check each controller before merging so two players cannot form a shortcut together.
+fn menu_chord(pads: &[Option<PadState>], hid: Option<PadState>) -> bool {
+    const SHOULDERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+    pads.iter().flatten().chain(hid.iter()).any(|pad| {
+        pad.buttons & VIEW != 0 && (pad.buttons & MENU != 0 || pad.buttons & SHOULDERS == SHOULDERS)
+    })
+}
+
+#[test]
+fn menu_chords_require_one_controller() {
+    let pad = |buttons| Some(PadState { buttons, ..Default::default() });
+    assert!(menu_chord(&[None, pad(VIEW | MENU)], None));
+    assert!(menu_chord(&[], pad(VIEW | MENU)));
+    assert!(menu_chord(&[pad(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW)], None));
+    assert!(!menu_chord(&[pad(VIEW), pad(MENU)], None));
+    assert!(!menu_chord(&[pad(VIEW | LEFT_SHOULDER)], pad(RIGHT_SHOULDER)));
+    assert!(!menu_chord(&[pad(LEFT_SHOULDER | RIGHT_SHOULDER)], None));
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
 /// input the title gets a pad at rest and no keys.
-fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
+fn menu_input(pad: PadState, mut keys: Vec<KeyState>, chord: bool) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
     const KEYS: [(u8, u32); 11] = [
@@ -453,6 +472,9 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+    if chord {
+        held |= menu::TOGGLE;
+    }
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
         if on {
@@ -829,7 +851,7 @@ impl Hub {
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
-        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys), menu_chord(&pads, hid_ps_pad)));
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);

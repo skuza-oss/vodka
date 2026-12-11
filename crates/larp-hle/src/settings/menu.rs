@@ -184,6 +184,11 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
     {
+        if held & !s.menu.held & TOGGLE != 0 {
+            close(s);
+            s.menu.held = held;
+            return true;
+        }
         if rb.wait_release {
             mnk::set_capturing_rebind(false);
             let _ = mnk::take_rebind_mouse_vk();
