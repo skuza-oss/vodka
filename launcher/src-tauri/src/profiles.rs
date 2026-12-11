@@ -26,12 +26,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 use crate::pcsetup::{TITLE, story_slots};
 
-/// Longest profile name, in characters.
-pub const MAX_NAME: usize = 40;
+pub use larp_profile::MAX_NAME;
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,7 +85,7 @@ fn title_dir(data_dir: &Path) -> PathBuf {
 }
 
 pub(crate) fn profiles_dir(data_dir: &Path) -> PathBuf {
-    title_dir(data_dir).join("profiles")
+    title_dir(data_dir).join(larp_profile::PROFILES)
 }
 
 /// The folder with profile `name`'s look, picture and mods (empty: the
@@ -108,11 +108,7 @@ pub fn mods_dir(data_dir: &Path, name: &str) -> PathBuf {
 /// default profile, `profiles\<name>\storage` for a named one (see
 /// `larp_hle::runtime::Title::profile_storage`).
 pub fn storage_dir(data_dir: &Path, name: &str) -> PathBuf {
-    if name.is_empty() {
-        title_dir(data_dir).join("storage")
-    } else {
-        profiles_dir(data_dir).join(name).join("storage")
-    }
+    larp_profile::path(&title_dir(data_dir), name, larp_profile::STORAGE)
 }
 
 /// Gives profile `to`, which has no storage yet, a copy of profile `from`'s,
@@ -142,46 +138,21 @@ pub fn copy_storage(data_dir: &Path, from: &str, to: &str) -> Result<()> {
 
 /// The saves folder of profile `name` (empty: the default profile).
 pub fn saves_dir(data_dir: &Path, name: &str) -> PathBuf {
-    if name.is_empty() {
-        title_dir(data_dir).join("saves")
-    } else {
-        profiles_dir(data_dir).join(name).join("saves")
-    }
+    larp_profile::path(&title_dir(data_dir), name, larp_profile::SAVES)
 }
 
-/// `name` trimmed, if it can name a profile folder: the same rule as
-/// `larp_hle::runtime::valid_save_profile`, which the game checks again.
+/// Profile `name`'s graphics settings file (empty: the default profile).
+pub fn settings_file(data_dir: &Path, name: &str) -> PathBuf {
+    larp_profile::path(&title_dir(data_dir), name, larp_profile::SETTINGS)
+}
+
+/// `name` trimmed, if it can name a profile folder: the rule the game
+/// checks again ([`larp_profile::name_problem`]).
 pub fn check_name(name: &str) -> Result<String> {
     let name = name.trim();
-    ensure!(!name.is_empty(), "Give the profile a name");
-    ensure!(
-        name.chars().count() <= MAX_NAME,
-        "Profile names can be at most {MAX_NAME} characters"
-    );
-    ensure!(
-        name.chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')),
-        "Use letters, digits, spaces, - _ and . in profile names"
-    );
-    ensure!(
-        !name.starts_with('.') && !name.ends_with('.'),
-        "Profile names cannot start or end with a dot"
-    );
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .trim_end()
-        .to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    ensure!(!reserved, "Windows reserves the name {name}; pick another");
-    ensure!(
-        !name.eq_ignore_ascii_case("default"),
-        "\"Default\" is the built-in profile; pick another name"
-    );
+    if let Some(problem) = larp_profile::name_problem(name) {
+        bail!(problem);
+    }
     Ok(name.to_owned())
 }
 
@@ -465,26 +436,11 @@ fn picture_url(data_dir: &Path, name: &str) -> Option<String> {
         }
         let bytes = fs::read(&path).ok()?;
         let (_, mime) = image_kind(&bytes)?;
-        Some(format!("data:{mime};base64,{}", base64(&bytes)))
+        Some(format!(
+            "data:{mime};base64,{}",
+            BASE64_STANDARD.encode(&bytes)
+        ))
     })
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// The `.dll` and `.asi` mods directly in `dir`, the files the game loads.
@@ -654,8 +610,6 @@ mod tests {
 
         set_picture(data, "", None).unwrap();
         assert!(list(data)[0].picture.is_none());
-        assert_eq!(base64(b"Ma"), "TWE=");
-        assert_eq!(base64(b"Man"), "TWFu");
     }
 
     #[test]

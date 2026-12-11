@@ -1,4 +1,5 @@
 import { extraLocales, zhCNExtra } from './locales/extra'
+import { profileLocales } from './locales/profiles'
 import { zhCN } from './locales/zh-CN'
 import type { Language } from './types'
 
@@ -34,11 +35,10 @@ export function getLanguage(): Language {
 
 function lookup(source: string): string {
   if (language === 'en') return source
-  if (language === 'zh-CN') {
-    return Object.hasOwn(ZH_CN_MERGED, source) ? ZH_CN_MERGED[source] : source
-  }
-  const table = extraLocales[language]
-  return table && Object.hasOwn(table, source) ? table[source] : source
+  const table = language === 'zh-CN' ? ZH_CN_MERGED : extraLocales[language]
+  if (table && Object.hasOwn(table, source)) return table[source]
+  const profiles = profileLocales[language]
+  return profiles && Object.hasOwn(profiles, source) ? profiles[source] : source
 }
 
 /** Translates `source` into the active launcher language, falling back to English. */

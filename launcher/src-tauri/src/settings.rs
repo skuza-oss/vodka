@@ -115,11 +115,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
 /// `7952987A\settings.ini`; a named one keeps its own in its folder, see
 /// `crate::profiles`).
 pub fn path(data_dir: &Path, profile: &str) -> std::path::PathBuf {
-    if profile.is_empty() {
-        data_dir.join("7952987A").join("settings.ini")
-    } else {
-        crate::profiles::meta_dir(data_dir, profile).join("settings.ini")
-    }
+    crate::profiles::settings_file(data_dir, profile)
 }
 
 /// The text `profile`'s settings start from: its own file, or, for a named

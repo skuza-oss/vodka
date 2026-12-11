@@ -1333,13 +1333,22 @@ function renderPlay(): string {
  * ============================================================================ */
 
 function profileLabel(name: string): string {
-  return name || 'Default'
+  return name || t('Default')
+}
+
+function savesCount(n: number): string {
+  if (!n) return t('No saves yet')
+  return n === 1 ? t('1 save') : t('{0} saves', n)
+}
+
+function modsCount(n: number): string {
+  return n === 1 ? t('1 mod') : t('{0} mods', n)
 }
 
 function describeProfile(p: SaveProfile | undefined): string {
-  if (!p) return 'No saves yet'
-  const saves = p.slots ? `${p.slots} save${p.slots === 1 ? '' : 's'}` : 'No saves yet'
-  return p.newest ? `${saves} · last saved ${new Date(p.newest * 1000).toLocaleString()}` : saves
+  if (!p) return t('No saves yet')
+  const saves = savesCount(p.slots)
+  return p.newest ? t('{0} · last saved {1}', saves, new Date(p.newest * 1000).toLocaleString()) : saves
 }
 
 /**
@@ -1430,9 +1439,9 @@ function profileArt(p: SaveProfile, size: 'lg' | 'sm' = 'lg'): string {
 }
 
 function profileModsLine(p: SaveProfile): string {
-  const own = p.mods ? `${p.mods} mod${p.mods === 1 ? '' : 's'}` : ''
-  if (p.sharedMods) return own ? `${own} + shared mods` : 'Shared mods'
-  return own ? `Only its ${own}` : 'No mods'
+  const own = p.mods ? modsCount(p.mods) : ''
+  if (p.sharedMods) return own ? t('{0} + shared mods', own) : t('Shared mods')
+  return own ? t('Only its {0}', own) : t('No mods')
 }
 
 function renderProfileTile(p: SaveProfile, active: string, locked: boolean): string {
@@ -1446,12 +1455,12 @@ function renderProfileTile(p: SaveProfile, active: string, locked: boolean): str
         ${profileArt(p)}
         <span class="profile-tile-text">
           <span class="profile-tile-name">${esc(label)}${isActive ? `<span class="profile-active-mark">${icons.check}</span>` : ''}</span>
-          <span class="profile-tile-meta">${p.slots ? `${p.slots} save${p.slots === 1 ? '' : 's'}` : 'No saves yet'}</span>
+          <span class="profile-tile-meta">${esc(savesCount(p.slots))}</span>
           <span class="profile-tile-meta">${esc(profileModsLine(p))}</span>
         </span>
       </button>
       <button type="button" class="profile-more" data-profile-manage="${esc(p.name)}" aria-expanded="${managing}"
-        aria-label="Manage ${esc(label)}" title="Picture, mods, rename, delete"${profileBusy ? ' disabled' : ''}>
+        aria-label="${esc(t('Manage {0}', label))}" title="${esc(t('Picture, mods, rename, delete'))}"${profileBusy ? ' disabled' : ''}>
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>
       </button>
     </div>`
@@ -1460,26 +1469,31 @@ function renderProfileTile(p: SaveProfile, active: string, locked: boolean): str
 function renderProfileEditor(active: string, locked: boolean): string {
   if (!profileEdit) return ''
   const target = profileEdit.target
-  const verb =
-    profileEdit.mode === 'rename' ? `Rename ${esc(target)}` : profileEdit.mode === 'duplicate' ? `Copy of ${esc(profileLabel(target))}` : 'New profile'
-  const hint = profileEdit.error
-    ? esc(profileEdit.error)
-    : profileEdit.mode === 'new'
-      ? 'Starts with no saves and no mods of its own, and a copy of the current graphics settings and in-game options.'
+  const verb = esc(
+    profileEdit.mode === 'rename'
+      ? t('Rename {0}', target)
       : profileEdit.mode === 'duplicate'
-        ? 'Copies the saves, graphics settings, in-game options, picture and mods into a new profile.'
-        : target === active
-          ? 'Its saves, settings, picture and mods move with it.'
-          : 'Its saves, settings, picture and mods move with it.'
+        ? t('Copy of {0}', profileLabel(target))
+        : t('New profile'),
+  )
+  const hint = esc(
+    profileEdit.error
+      ? profileEdit.error
+      : profileEdit.mode === 'new'
+        ? t('Starts with no saves and no mods of its own, and a copy of the current graphics settings and in-game options.')
+        : profileEdit.mode === 'duplicate'
+          ? t('Copies the saves, graphics settings, in-game options, picture and mods into a new profile.')
+          : t('Its saves, settings, picture and mods move with it.'),
+  )
   const dis = locked ? ' disabled' : ''
   return `
     <div class="profile-panel profile-edit">
       <div class="profile-edit-row">
         <label class="quick-label" for="profile-name">${verb}</label>
         <input class="input profile-input" id="profile-name" data-profile-name maxlength="40" spellcheck="false"
-          value="${esc(profileEdit.value)}" placeholder="e.g. Modded run"${profileEdit.error ? ' aria-invalid="true"' : ''}${dis}>
-        <button type="button" class="btn sm primary" data-action="profile-commit"${dis}>${icons.check}<span>Save</span></button>
-        <button type="button" class="btn sm" data-action="profile-cancel"${dis}><span>Cancel</span></button>
+          value="${esc(profileEdit.value)}" placeholder="${esc(t('e.g. Modded run'))}"${profileEdit.error ? ' aria-invalid="true"' : ''}${dis}>
+        <button type="button" class="btn sm primary" data-action="profile-commit"${dis}>${icons.check}<span>${t('Save')}</span></button>
+        <button type="button" class="btn sm" data-action="profile-cancel"${dis}><span>${t('Cancel')}</span></button>
       </div>
       <small class="quick-hint${profileEdit.error ? ' is-error' : ''}">${hint}</small>
     </div>`
@@ -1496,7 +1510,8 @@ function renderProfileManager(p: SaveProfile, running: boolean): string {
       .filter(([id]) => p.name || id !== DEFAULT_PROFILE_ICON)
       .map(([id, icon]) => [id, icon.label]),
   ]
-    .map(([id, title]) => {
+    .map(([id, iconName]) => {
+      const title = t(iconName)
       const pressed = !p.picture && (p.icon === id || (!profileIcons[p.icon] && id === ''))
       const preview = profileArt({ ...p, picture: null, icon: id }, 'sm')
       return `<button type="button" class="profile-choice" data-profile-icon="${esc(id)}" aria-pressed="${pressed}" title="${esc(title)}" aria-label="${esc(title)}"${busy}>${preview}</button>`
@@ -1505,69 +1520,69 @@ function renderProfileManager(p: SaveProfile, running: boolean): string {
   const swatches = Object.entries(profileColors)
     .map(
       ([id, c]) =>
-        `<button type="button" class="profile-swatch" data-profile-color="${id}" aria-pressed="${id === color}" title="${c.label}" aria-label="${c.label}" style="--tile:${c.hex}"${busy}></button>`,
+        `<button type="button" class="profile-swatch" data-profile-color="${id}" aria-pressed="${id === color}" title="${esc(t(c.label))}" aria-label="${esc(t(c.label))}" style="--tile:${c.hex}"${busy}></button>`,
     )
     .join('')
   const deleting = profileDeleteArmed
   return `
-    <div class="profile-panel" role="region" aria-label="Manage ${esc(label)}">
+    <div class="profile-panel" role="region" aria-label="${esc(t('Manage {0}', label))}">
       <div class="profile-panel-head">
         ${profileArt(p, 'sm')}
         <div class="profile-panel-title">
           <span class="quick-label">${esc(label)}</span>
           <small class="quick-hint">${esc(describeProfile(p))}</small>
         </div>
-        <button type="button" class="btn sm ghost" data-action="profile-close-manage" aria-label="Close">${icons.close}</button>
+        <button type="button" class="btn sm ghost" data-action="profile-close-manage" aria-label="${esc(t('Close'))}">${icons.close}</button>
       </div>
 
       <div class="profile-panel-grid">
         <div class="profile-panel-section">
-          <span class="profile-section-label">Picture</span>
+          <span class="profile-section-label">${t('Picture')}</span>
           <div class="profile-choices">${iconButtons}</div>
           <div class="profile-swatches">${swatches}</div>
           <div class="profile-row-actions">
-            <button type="button" class="btn sm" data-action="profile-picture"${busy}>${icons.upload}<span>${p.picture ? 'Change image…' : 'Use your own image…'}</span></button>
-            ${p.picture ? `<button type="button" class="btn sm" data-action="profile-picture-clear"${busy}><span>Remove image</span></button>` : ''}
+            <button type="button" class="btn sm" data-action="profile-picture"${busy}>${icons.upload}<span>${p.picture ? t('Change image…') : t('Use your own image…')}</span></button>
+            ${p.picture ? `<button type="button" class="btn sm" data-action="profile-picture-clear"${busy}><span>${t('Remove image')}</span></button>` : ''}
           </div>
-          <small class="quick-hint">PNG, JPEG, WebP or GIF up to 4 MB. A copy is kept with the profile.</small>
+          <small class="quick-hint">${t('PNG, JPEG, WebP or GIF up to 4 MB. A copy is kept with the profile.')}</small>
         </div>
 
         <div class="profile-panel-section">
-          <span class="profile-section-label">Mods</span>
+          <span class="profile-section-label">${t('Mods')}</span>
           <div class="profile-row-actions">
-            <button type="button" class="btn sm" data-action="profile-open-mods"${busy}>${icons.folder}<span>Open mods folder</span></button>
-            <span class="quick-hint">${p.mods ? `${p.mods} mod${p.mods === 1 ? '' : 's'} of its own` : 'No mods of its own yet'}</span>
+            <button type="button" class="btn sm" data-action="profile-open-mods"${busy}>${icons.folder}<span>${t('Open mods folder')}</span></button>
+            <span class="quick-hint">${p.mods ? t('{0} of its own', modsCount(p.mods)) : t('No mods of its own yet')}</span>
           </div>
           <div class="profile-shared">
-            <span class="quick-hint">Also load the shared mods (the <code>mods</code> folder beside vodka.exe)</span>
-            <div class="segmented" role="group" aria-label="Shared mods">
-              <button type="button" class="seg-btn" data-profile-shared="1" aria-pressed="${p.sharedMods}"${stopped}>On</button>
-              <button type="button" class="seg-btn" data-profile-shared="0" aria-pressed="${!p.sharedMods}"${stopped}>Off</button>
+            <span class="quick-hint">${t('Also load the shared mods (the {0} folder beside vodka.exe)', '<code>mods</code>')}</span>
+            <div class="segmented" role="group" aria-label="${esc(t('Shared mods'))}">
+              <button type="button" class="seg-btn" data-profile-shared="1" aria-pressed="${p.sharedMods}"${stopped}>${t('On')}</button>
+              <button type="button" class="seg-btn" data-profile-shared="0" aria-pressed="${!p.sharedMods}"${stopped}>${t('Off')}</button>
             </div>
           </div>
-          <small class="quick-hint">Turn shared mods off for a clean, unmodded playthrough. Updates never touch either mods folder.</small>
+          <small class="quick-hint">${t('Turn shared mods off for a clean, unmodded playthrough. Updates never touch either mods folder.')}</small>
         </div>
 
         <div class="profile-panel-section profile-export">
-          <span class="profile-section-label">Export to ZIP</span>
+          <span class="profile-section-label">${t('Export to ZIP')}</span>
           <div class="profile-row-actions">
-            <button type="button" class="btn sm" data-action="profile-export-saves"${stopped} title="Only the story saves, as the game's saves folder">${icons.download}<span>Export saves…</span></button>
-            <button type="button" class="btn sm" data-action="profile-export-full"${stopped} title="Saves plus VODKA's graphics settings, in-game options and picture">${icons.download}<span>Export full VODKA profile…</span></button>
-            <label class="profile-check"><input type="checkbox" data-profile-export-mods${profileExportMods ? ' checked' : ''}${stopped}> Include its mods in the full export</label>
+            <button type="button" class="btn sm" data-action="profile-export-saves"${stopped} title="${esc(t("Only the story saves, as the game's saves folder"))}">${icons.download}<span>${t('Export saves…')}</span></button>
+            <button type="button" class="btn sm" data-action="profile-export-full"${stopped} title="${esc(t("Saves plus VODKA's graphics settings, in-game options and picture"))}">${icons.download}<span>${t('Export full VODKA profile…')}</span></button>
+            <label class="profile-check"><input type="checkbox" data-profile-export-mods${profileExportMods ? ' checked' : ''}${stopped}> ${t('Include its mods in the full export')}</label>
           </div>
-          <small class="quick-hint"><b>Saves</b> is the standard export: just the story saves, to back up or copy anywhere. <b>Full VODKA profile</b> also takes the graphics settings, in-game options and picture, and imports as a complete profile.</small>
+          <small class="quick-hint">${t('<b>Saves</b> is the standard export: just the story saves, to back up or copy anywhere. <b>Full VODKA profile</b> also takes the graphics settings, in-game options and picture, and imports as a complete profile.')}</small>
         </div>
       </div>
 
       <div class="profile-panel-foot">
-        <button type="button" class="btn sm" data-action="profile-duplicate"${stopped}>${icons.copy}<span>Duplicate</span></button>
-        ${p.name ? `<button type="button" class="btn sm" data-action="profile-rename"${stopped}><span>Rename</span></button>` : ''}
+        <button type="button" class="btn sm" data-action="profile-duplicate"${stopped}>${icons.copy}<span>${t('Duplicate')}</span></button>
+        ${p.name ? `<button type="button" class="btn sm" data-action="profile-rename"${stopped}><span>${t('Rename')}</span></button>` : ''}
         ${
           p.name
             ? `<button type="button" class="btn sm${deleting ? ' danger' : ''}" data-action="profile-delete"${stopped}
-                title="Moves the profile to profiles-deleted in your data folder; nothing is erased"><span>${deleting ? 'Confirm delete' : 'Delete'}</span></button>
-               ${deleting ? `<button type="button" class="btn sm" data-action="profile-cancel"><span>Keep</span></button>` : ''}`
-            : '<small class="quick-hint">The default profile uses your usual saves folder, so it cannot be renamed or deleted.</small>'
+                title="${esc(t('Moves the profile to profiles-deleted in your data folder; nothing is erased'))}"><span>${deleting ? t('Confirm delete') : t('Delete')}</span></button>
+               ${deleting ? `<button type="button" class="btn sm" data-action="profile-cancel"><span>${t('Keep')}</span></button>` : ''}`
+            : `<small class="quick-hint">${t('The default profile uses your usual saves folder, so it cannot be renamed or deleted.')}</small>`
         }
       </div>
     </div>`
@@ -1582,17 +1597,17 @@ function renderSaveProfilesInner(): string {
   const missing = saveProfiles !== null && !!active && !current
 
   const hint = missing
-    ? `${esc(active)} is no longer in your data folder. Pick another profile before playing.`
+    ? esc(t('{0} is no longer in your data folder. Pick another profile before playing.', active))
     : running
-      ? 'Stop the game to switch or change profiles.'
-      : 'Each profile keeps its own story saves, mods, graphics settings and in-game options. The shader cache is shared.'
+      ? t('Stop the game to switch or change profiles.')
+      : t('Each profile keeps its own story saves, mods, graphics settings and in-game options. The shader cache is shared.')
 
   const tiles = saveProfiles === null
-    ? '<div class="profile-tile is-loading"><span class="quick-hint">Loading profiles…</span></div>'
+    ? `<div class="profile-tile is-loading"><span class="quick-hint">${t('Loading profiles…')}</span></div>`
     : list.map(p => renderProfileTile(p, active, locked)).join('')
   const add = `
     <button type="button" class="profile-tile profile-add" data-action="profile-new"${locked ? ' disabled' : ''}>
-      <span class="profile-add-plus" aria-hidden="true">+</span><span>New profile</span>
+      <span class="profile-add-plus" aria-hidden="true">+</span><span>${t('New profile')}</span>
     </button>`
 
   const managed = profileManage !== null ? list.find(p => p.name === profileManage) : undefined
@@ -1603,18 +1618,18 @@ function renderSaveProfilesInner(): string {
   return `
     <div class="section-head profile-head">
       <div>
-        <h2 class="section-title">Save profile</h2>
+        <h2 class="section-title">${t('Save profile')}</h2>
         <small class="quick-hint${missing ? ' is-error' : ''}">${hint}</small>
       </div>
-      <button type="button" class="btn sm" data-action="profile-import"${profileBusy || saveProfiles === null ? ' disabled' : ''} title="Make a new profile from a VODKA export or a ZIP of game saves">${icons.upload}<span>Import ZIP…</span></button>
+      <button type="button" class="btn sm" data-action="profile-import"${profileBusy || saveProfiles === null ? ' disabled' : ''} title="${esc(t('Make a new profile from a VODKA export or a ZIP of game saves'))}">${icons.upload}<span>${t('Import ZIP…')}</span></button>
     </div>
-    <div class="profile-strip" role="radiogroup" aria-label="Save profiles">${tiles}${add}</div>
+    <div class="profile-strip" role="radiogroup" aria-label="${esc(t('Save profiles'))}">${tiles}${add}</div>
     ${panel}${message}`
 }
 
 /** "for <profile>", shown beside the graphics settings headings. */
 function profileForLabel(): string {
-  return `for ${profileLabel(config.launch.saveProfile ?? '')}`
+  return t('for {0}', profileLabel(config.launch.saveProfile ?? ''))
 }
 
 function drawSaveProfiles(): void {
@@ -1674,7 +1689,7 @@ async function selectSaveProfile(name: string): Promise<void> {
   profileDeleteArmed = false
   if (profileManage !== null) profileManage = name
   profileMessage = {
-    text: `Next time you press Play, the game loads the saves, mods and graphics settings of ${profileLabel(name)}.`,
+    text: t('Next time you press Play, the game loads the saves, mods and graphics settings of {0}.', profileLabel(name)),
     error: false,
   }
   drawSaveProfiles()
@@ -1715,13 +1730,13 @@ async function exportManagedProfile(kind: 'saves' | 'full'): Promise<void> {
   const name = profileManage
   const label = profileLabel(name)
   const path = await save({
-    title: kind === 'saves' ? `Export the saves of ${label}` : `Export ${label} as a full VODKA profile`,
+    title: kind === 'saves' ? t('Export the saves of {0}', label) : t('Export {0} as a full VODKA profile', label),
     defaultPath: `${label} ${kind === 'saves' ? 'saves' : 'profile'}.zip`,
-    filters: [{ name: 'ZIP file', extensions: ['zip'] }],
+    filters: [{ name: t('ZIP file'), extensions: ['zip'] }],
   })
   if (!path) return
   profileBusy = true
-  profileMessage = { text: 'Exporting…', error: false }
+  profileMessage = { text: t('Exporting…'), error: false }
   drawSaveProfiles()
   try {
     const text = await invoke<string>('export_save_profile', {
@@ -1743,15 +1758,15 @@ async function exportManagedProfile(kind: 'saves' | 'full'): Promise<void> {
 /** Makes a new profile from a ZIP file the player picks. */
 async function importProfileZip(): Promise<void> {
   const chosen = await open({
-    title: 'Import saves or a VODKA profile',
+    title: t('Import saves or a VODKA profile'),
     multiple: false,
     directory: false,
-    filters: [{ name: 'ZIP file', extensions: ['zip'] }],
+    filters: [{ name: t('ZIP file'), extensions: ['zip'] }],
   })
   if (typeof chosen !== 'string') return
   profileBusy = true
   profileEdit = null
-  profileMessage = { text: 'Importing…', error: false }
+  profileMessage = { text: t('Importing…'), error: false }
   drawSaveProfiles()
   try {
     const imported = await invoke<{ name: string; message: string }>('import_save_profile', {
@@ -1761,7 +1776,7 @@ async function importProfileZip(): Promise<void> {
     await refreshSaveProfiles()
     profileManage = imported.name
     profileDeleteArmed = false
-    profileMessage = { text: `${imported.message} Click its card to play it.`, error: false }
+    profileMessage = { text: t('{0} Click its card to play it.', imported.message), error: false }
   } catch (error) {
     profileMessage = { text: String(error), error: true }
   } finally {
@@ -1772,10 +1787,10 @@ async function importProfileZip(): Promise<void> {
 
 async function pickProfilePicture(): Promise<void> {
   const chosen = await open({
-    title: 'Pick a picture for this profile',
+    title: t('Pick a picture for this profile'),
     multiple: false,
     directory: false,
-    filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    filters: [{ name: t('Images'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
   })
   if (typeof chosen !== 'string') return
   await changeManagedProfile((name, dataDir) => invoke('set_save_profile_picture', { dataDir, name, path: chosen }))
@@ -1794,7 +1809,7 @@ async function commitProfileEdit(): Promise<void> {
     let name: string
     if (profileEdit.mode === 'rename') {
       name = await invoke<string>('rename_save_profile', { dataDir, from: target, to: profileEdit.value })
-      profileMessage = { text: `Renamed ${target} to ${name}.`, error: false }
+      profileMessage = { text: t('Renamed {0} to {1}.', target, name), error: false }
       if (target === active) {
         config.launch.saveProfile = name
         await saveConfig(`Save profile: ${name}`)
@@ -1806,8 +1821,8 @@ async function commitProfileEdit(): Promise<void> {
       profileMessage = {
         text:
           copyFrom !== null
-            ? `Made ${name} with a copy of ${profileLabel(copyFrom)}'s saves, picture and mods. It is now the active profile.`
-            : `Made ${name}. The game starts it with no saves. It is now the active profile.`,
+            ? t("Made {0} with a copy of {1}'s saves, picture and mods. It is now the active profile.", name, profileLabel(copyFrom))
+            : t('Made {0}. The game starts it with no saves. It is now the active profile.', name),
         error: false,
       }
       config.launch.saveProfile = name
@@ -1833,7 +1848,7 @@ async function deleteManagedProfile(): Promise<void> {
   drawSaveProfiles()
   try {
     const text = await invoke<string>('delete_save_profile', { dataDir: config.paths.dataDir, name })
-    profileMessage = { text: wasActive ? `${text}. Switched to Default.` : `${text}.`, error: false }
+    profileMessage = { text: wasActive ? t('{0}. Switched to Default.', text) : `${text}.`, error: false }
     profileManage = null
     if (wasActive) {
       config.launch.saveProfile = ''
@@ -3990,11 +4005,11 @@ function renderSaves(): string {
               </div>
               <div class="runtime-actions">
                 <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}
-                  title="Into the save profile picked on the Play screen (${esc(profileLabel(config.launch.saveProfile ?? ''))})">
-                  ${icons.download}<span>Import into ${esc(profileLabel(config.launch.saveProfile ?? ''))}</span>
+                  title="${esc(t('Into the save profile picked on the Play screen ({0})', profileLabel(config.launch.saveProfile ?? '')))}">
+                  ${icons.download}<span>${esc(t('Import into {0}', profileLabel(config.launch.saveProfile ?? '')))}</span>
                 </button>
                 <button type="button" class="btn sm" data-action="saves-import-new" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}>
-                  <span>Import as new profile</span>
+                  <span>${t('Import as new profile')}</span>
                 </button>
               </div>
             </article>`
@@ -4131,7 +4146,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       } else if (profileManage) {
         profileDeleteArmed = true
         profileMessage = {
-          text: `Click again to delete ${profileManage}. Its saves, picture and mods move to the profiles-deleted folder in your data folder, so you can still get them back.`,
+          text: t('Click again to delete {0}. Its saves, picture and mods move to the profiles-deleted folder in your data folder, so you can still get them back.', profileManage),
           error: false,
         }
         drawSaveProfiles()

@@ -125,31 +125,23 @@ impl Title {
         }
     }
 
-    /// The folder `file` of the save profile: `<data>/<id>/<file>` for the
-    /// default one, `<data>/<id>/profiles/<name>/<file>` for a named one.
+    /// The save profile's `file`: `<data>/<id>/<file>` for the default
+    /// profile, `<data>/<id>/profiles/<name>/<file>` for a named one.
     fn in_profile(&self, file: &str) -> PathBuf {
-        if self.save_profile.is_empty() {
-            self.data.join(file)
-        } else {
-            self.data.join("profiles").join(&self.save_profile).join(file)
-        }
+        larp_profile::path(&self.data, &self.save_profile, file)
     }
 
     /// Where the save profile's persistent local storage lives, relative to
     /// the data directory (for `larp_core::Config::data_subdir`).
     pub fn profile_storage(id: u32, save_profile: &str) -> String {
-        if save_profile.is_empty() {
-            format!("{id:08X}/storage")
-        } else {
-            format!("{id:08X}/profiles/{save_profile}/storage")
-        }
+        format!("{id:08X}/{}", larp_profile::relative(save_profile, larp_profile::STORAGE))
     }
 
     /// Where game saves live: under the data directory, never the cache.
     /// The default profile keeps them in `saves`, a named one in
     /// `profiles/<name>/saves`.
     pub fn saves(&self) -> PathBuf {
-        self.in_profile("saves")
+        self.in_profile(larp_profile::SAVES)
     }
 
     /// The layer's settings file for the title (`crate::settings`): the
@@ -157,7 +149,7 @@ impl Title {
     /// (`profiles/<name>/settings.ini`), so each profile keeps its own
     /// graphics settings and the F10 overlay writes back to the right one.
     pub fn settings_file(&self) -> PathBuf {
-        self.in_profile("settings.ini")
+        self.in_profile(larp_profile::SETTINGS)
     }
 
     /// For a named profile without its own settings file or storage yet (one
@@ -168,7 +160,7 @@ impl Title {
         if self.save_profile.is_empty() {
             return;
         }
-        let default_settings = self.data.join("settings.ini");
+        let default_settings = self.data.join(larp_profile::SETTINGS);
         let own_settings = self.settings_file();
         if default_settings.is_file() && !own_settings.exists() {
             let copied = own_settings
@@ -179,8 +171,8 @@ impl Title {
                 tracing::warn!(%error, path = %own_settings.display(), "could not start the save profile's settings file");
             }
         }
-        let default_storage = self.data.join("storage");
-        let own_storage = self.in_profile("storage");
+        let default_storage = self.data.join(larp_profile::STORAGE);
+        let own_storage = self.in_profile(larp_profile::STORAGE);
         if default_storage.is_dir()
             && !own_storage.exists()
             && let Err(error) = copy_tree(&default_storage, &own_storage)
@@ -226,27 +218,10 @@ pub fn save_profile_problem(id: u32, name: &str) -> Option<String> {
     }
 }
 
-/// Whether `name` can name a save profile's folder: 1 to 40 letters,
-/// digits, spaces, `-`, `_` or `.`, not starting or ending with a space or
-/// `.`, and not a name Windows reserves (`CON`, `COM1`, ...) or `default`
-/// (the folder-less default profile). The launcher applies the same rule.
+/// Whether `name` can name a save profile's folder: the rule the launcher
+/// uses too ([`larp_profile::name_problem`]).
 pub fn valid_save_profile(name: &str) -> bool {
-    let chars = name.chars().count();
-    if chars == 0 || chars > 40 {
-        return false;
-    }
-    if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')) {
-        return false;
-    }
-    if name.starts_with([' ', '.']) || name.ends_with([' ', '.']) {
-        return false;
-    }
-    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    !reserved && !name.eq_ignore_ascii_case("default")
+    larp_profile::valid_name(name)
 }
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
