@@ -33,6 +33,7 @@ use crate::{HleExport, HleModule};
 
 pub(crate) mod menumouse;
 pub mod mnk;
+mod taps;
 pub mod playstation;
 mod haptics;
 mod ps5_trigger;
@@ -664,6 +665,7 @@ struct Slot {
 
 struct State {
     slots: [Slot; DEVICES],
+    taps: taps::Taps,
     callbacks: Vec<Registration>,
     /// Asynchronous enumerations, delivered by the next poll.
     pending: Vec<Event>,
@@ -717,6 +719,7 @@ impl Hub {
             source: Mutex::new(source),
             state: Mutex::new(State {
                 slots: Default::default(),
+                taps: Default::default(),
                 callbacks: Vec::new(),
                 pending: Vec::new(),
                 running: Vec::new(),
@@ -880,14 +883,15 @@ impl State {
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
-        let typed = match mnk::sample(&keys) {
-            Some(pad) => pad,
-            None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
-            None => fallback(&keys),
+        let (typed, retain_taps) = match mnk::sample(&keys) {
+            Some(sample) => (sample.pad, sample.retain_taps),
+            None if HOST_PAD_USED.load(Ordering::Relaxed) => (PadState::default(), false),
+            None => (fallback(&keys), false),
         };
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
+        let typed = self.taps.poll(typed, retain_taps, now);
         self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1020,7 +1024,7 @@ extern "system" fn current_reading(
 ) -> HRESULT {
     let hub = hub(this);
     stats::call(stats::Call::Current, hub.index(device));
-    let state = hub.state();
+    let mut state = hub.state();
     let newest = |i: usize| {
         state.slots[i]
             .history
@@ -1046,7 +1050,15 @@ extern "system" fn current_reading(
         "input: current reading"
     );
     counted(&state, hub.index(device), found, true);
-    hand(out, found)
+    let seen = found.and_then(|reading| match reading.value {
+        Value::Pad(pad) => Some(pad),
+        Value::Keys(_) => None,
+    });
+    let result = hand(out, found);
+    if result == S_OK && let Some(pad) = seen {
+        state.taps.read(pad);
+    }
+    result
 }
 
 /// Counts what a reading call on `device` answers (`stats`).
