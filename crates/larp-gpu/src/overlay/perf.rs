@@ -1,4 +1,4 @@
-//! The performance panel, in the output's top left corner
+//! The performance panel, in the corner selected by `LARP_PANEL_CORNER`
 //! ([`super::show_in_corner`]): the title's frame rate and frame time over
 //! the last second (with the rate frame generation presents at, while it
 //! runs, in brackets after the title's) and a graph of the last frames'
@@ -19,6 +19,38 @@
 //! frame line's figures ([`second`]), and the system's memory queries.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+fn position(corner: &str, free_x: u32, free_y: u32, inset: u32) -> (u32, u32) {
+    let right = free_x - inset;
+    let bottom = free_y - inset;
+    match corner {
+        "top-right" => (right, inset),
+        "bottom-left" => (inset, bottom),
+        "bottom-right" => (right, bottom),
+        _ => (inset, inset),
+    }
+}
+
+/// The caller has checked that the panel and its inset fit in the output.
+pub(super) fn origin(free_x: u32, free_y: u32, inset: u32) -> (u32, u32) {
+    static CORNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let corner = CORNER.get_or_init(|| {
+        std::env::var("LARP_PANEL_CORNER").unwrap_or_default().trim().to_ascii_lowercase()
+    });
+    position(corner, free_x, free_y, inset)
+}
+
+#[test]
+fn performance_panel_corners() {
+    let at = |name| position(name, 1500, 750, 10);
+    assert_eq!(at("top-left"), (10, 10));
+    assert_eq!(at("top-right"), (1490, 10));
+    assert_eq!(at("bottom-left"), (10, 740));
+    assert_eq!(at("bottom-right"), (1490, 740));
+    assert_eq!(at(""), at("top-left"));
+    assert_eq!(at("unknown"), at("top-left"));
+    assert_eq!(position("bottom-right", 10, 10, 10), (0, 0));
+}
 
 /// The panel's size: off, simple (FPS, frame time, 1% low), or full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
