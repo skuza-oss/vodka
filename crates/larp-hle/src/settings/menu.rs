@@ -486,6 +486,10 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
+        if *crate::modules::gameinput::PAD_ONLY {
+            s.menu.note = None;
+            return;
+        }
         if !mnk::enabled() {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
@@ -794,7 +798,9 @@ fn show_controls(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
-    let effect_text = if s.menu.rebind.is_some() {
+    let effect_text = if *crate::modules::gameinput::PAD_ONLY {
+        "Remove LARP_CONTROLS=pad and restart to edit keyboard and mouse controls.".to_owned()
+    } else if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
@@ -812,6 +818,7 @@ fn show_controls(s: &State) {
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
         Some(p) => format!("File: {}", p.display()),
+        None if *crate::modules::gameinput::PAD_ONLY => "Mouse and keyboard gameplay disabled by LARP_CONTROLS=pad.".to_owned(),
         None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
     });
     let max_status = (COLUMNS - 2) as usize;

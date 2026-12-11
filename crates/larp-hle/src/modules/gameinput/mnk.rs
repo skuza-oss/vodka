@@ -847,6 +847,9 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
     static STORE: OnceLock<Option<Mutex<LiveStore>>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            if *super::PAD_ONLY {
+                return None;
+            }
             if std::env::var("LARP_MNK")
                 .ok()
                 .and_then(|v| flag(&v))

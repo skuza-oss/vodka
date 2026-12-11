@@ -322,6 +322,33 @@ trait Source: Send {
 
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
+pub(crate) static PAD_ONLY: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("LARP_CONTROLS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pad"))
+});
+
+/// The overlay has already seen these keys. Keep both the keyboard device
+/// and the fallback keyboard-to-pad mapping quiet in controller-only mode.
+fn gameplay_keyboard(keys: Vec<KeyState>, pad_only: bool) -> (PadState, Vec<KeyState>) {
+    if pad_only {
+        return (PadState::default(), Vec::new());
+    }
+    let typed = match mnk::sample(&keys) {
+        Some(pad) => pad,
+        None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
+        None => fallback(&keys),
+    };
+    (typed, keys)
+}
+
+#[test]
+fn pad_only_skips_keyboard_and_fallback_before_first_pad_press() {
+    let keys = vec![KeyState { virtual_key: b'W', ..Default::default() }];
+    assert!(fallback(&keys).pressed());
+    let (typed, keys) = gameplay_keyboard(keys, true);
+    assert!(!typed.pressed());
+    assert!(keys.is_empty());
+}
+
 fn fallback(keys: &[KeyState]) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
@@ -458,6 +485,9 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         if on {
             held |= action;
         }
+    }
+    if *PAD_ONLY {
+        held &= !menu::FIRST_PERSON;
     }
     let anything = !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
@@ -892,11 +922,7 @@ impl State {
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
-        let typed = match mnk::sample(&keys) {
-            Some(pad) => pad,
-            None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
-            None => fallback(&keys),
-        };
+        let (typed, keys) = gameplay_keyboard(keys, *PAD_ONLY);
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
