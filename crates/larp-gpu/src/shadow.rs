@@ -3451,9 +3451,26 @@ impl Shadow {
     }
 
     /// Copies title memory `[from, to)`, cut to the buffer, into the copy.
+    /// Loose windows skip any sub-ranges owned by taken GPU buffers so stale
+    /// CPU bytes are never copied over GPU-owned memory.
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        if from >= to {
+            return 0;
+        }
+        if self.window && crate::regions::touches_taken(from, to - from) {
+            let taken = crate::regions::taken_ranges_in(from, to);
+            let mut copied = 0;
+            for (a, b) in outside(from, to, taken) {
+                copied += self.copy_clean(a, b, start);
+            }
+            return copied;
+        }
+        self.copy_clean(from, to, start)
+    }
+
+    fn copy_clean(&self, from: usize, to: usize, start: usize) -> usize {
         #[cfg(feature = "diagnostics")]
         if from < to {
             crate::regions::read(from, to);
@@ -5309,7 +5326,7 @@ static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::ne
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-    let (start, len) = window_of(address, end, WINDOW);
+    let (mut start, mut len) = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
     // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
@@ -5340,6 +5357,16 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         note(shadow);
         return Some(shadow.clone());
     }
+    if let Some(shadow) = map
+        .range(..=(address, u64::MAX))
+        .rev()
+        .take(8)
+        .find(|&(&(ws, wl), _)| ws <= address && end <= ws + wl)
+        .map(|(_, s)| s)
+    {
+        note(shadow);
+        return Some(shadow.clone());
+    }
     // Memory the GPU owns: a window of its own in the card's memory, kept
     // for the run. Outside buffers there it shows bytes no buffer's copy
     // shares (said once: no such ask is expected, the title's pool holds
@@ -5352,16 +5379,29 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
         crate::descriptor::stage::changed(start, start + len);
         return Some(shadow);
     }
-    // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
-    // its bytes there title memory's (counted, and said).
+    // Partly over a taken buffer (`crate::wcheap`): shrink the window around
+    // `[address, end)` if the ask itself is outside taken buffers; otherwise
+    // mirror as before and report the real overlap.
     if crate::regions::touches_taken(start as usize, len as usize) {
-        crate::regions::window_over_taken(
-            address as usize,
-            (end - address) as usize,
-            start as usize,
-            len as usize,
-            std::panic::Location::caller(),
-        );
+        if let Some((c_start, c_end)) =
+            crate::regions::clamp_outside_taken(address as usize, end as usize, start as usize, (start + len) as usize)
+            && c_start as u64 >= NULL_PAGE
+        {
+            start = c_start as u64;
+            len = (c_end - c_start) as u64;
+            if let Some(shadow) = map.get(&(start, len)) {
+                note(shadow);
+                return Some(shadow.clone());
+            }
+        } else {
+            crate::regions::window_over_taken(
+                address as usize,
+                (end - address) as usize,
+                start as usize,
+                len as usize,
+                std::panic::Location::caller(),
+            );
+        }
     }
     let shadow = Arc::new(window_mirror(start, len, false)?);
     #[cfg(feature = "diagnostics")]
