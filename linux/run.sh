@@ -24,6 +24,12 @@ while (($#)); do
   esac
   shift
 done
+if ((!execute)); then
+  for arg in "$@"; do
+    [[ $arg != -- ]] || break
+    [[ $arg != --execute ]] || die '--dry-run cannot be combined with --execute'
+  done
+fi
 load_config
 game=${game:-${LARP_GAME_EXE:-}}
 [[ -n $game ]] || die 'Pass the game executable or directory, or set LARP_GAME_EXE.'

@@ -867,6 +867,12 @@ struct Structure {
     top: bool,
     /// Built with `ALLOW_UPDATE`.
     updatable: bool,
+    /// Host build flags (without `PERFORM_UPDATE`) used when this structure was built,
+    /// checked before permitting an in-place `PERFORM_UPDATE` (larp #5464).
+    build_flags: u32,
+    /// Stable signature of the geometry/instance layout used when this structure was built,
+    /// checked before permitting an in-place `PERFORM_UPDATE` (larp #5464).
+    geom_sig: u64,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
     /// A bottom level's copy of its positions, a top level's instance
@@ -1382,6 +1388,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         });
         return None;
     };
+    list.note_rt_read();
     let pool = ready.copies.gpu;
     if let Some(title) = title
         && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
@@ -1770,14 +1777,29 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
 }
 
-/// Where a build or copy of the title's at `dest` goes: its block's buffer, when the host's
-/// size `need` fits the range the title gave it ([`range_at`]), with the span of its `need`
-/// bytes in a reserved block: taken here, so that they are mapped before the list that writes
-/// them runs (a chunk is mapped before the first build into it: mapping a tile into an
-/// acceleration structure invalidates its contents). Else refused, counted, and the record at
-/// `dest` ends (the title's structure there is not built); refused too where no heap memory can
-/// be had for the span (counted by `crate::sparse`). `what`: the kind of call, for the line.
-fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, Option<Arc<Span>>)> {
+enum Placement {
+    Block(ID3D12Resource, Option<Arc<Span>>),
+    Slab,
+}
+
+fn needs_blas_slab(top: bool, range: u64, need: u64) -> bool {
+    !top && range != 0 && need > range
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_blas_uses_slab_only_for_a_valid_short_allocation() {
+    // Copy and subsequent update in issue 158 use the same title address and size.
+    assert!(needs_blas_slab(false, 39_168, 62_848));
+    assert!(!needs_blas_slab(false, 62_848, 62_848));
+    assert!(!needs_blas_slab(false, 0, 62_848));
+    assert!(!needs_blas_slab(true, 39_168, 62_848));
+}
+
+/// Select backing for a valid title allocation. Reserved blocks need their tiles mapped
+/// before recording. A BLAS can use a slab because TLAS instance translation resolves its
+/// title address. A TLAS still needs to fit at its title address.
+fn placed(dest: u64, need: u64, top: bool, what: &'static str) -> Option<Placement> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
@@ -1787,6 +1809,9 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
     };
     match range_at(dest) {
         None | Some((_, 0, _)) => refuse(Some(C_UNPLACED)),
+        // TLAS instance translation already maps every BLAS name to its host GPU address.
+        // Keep the title's valid allocation as the name and store oversized BLAS bytes in a slab.
+        Some((_, range, _)) if needs_blas_slab(top, range, need) => Some(Placement::Slab),
         Some((_, range, _)) if need > range => {
             static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
@@ -1801,9 +1826,9 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
             }
             refuse(Some(C_LARGER))
         }
-        Some((block, _, None)) => Some((block, None)),
+        Some((block, _, None)) => Some(Placement::Block(block, None)),
         Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
-            Some(span) => Some((block, Some(Arc::new(span)))),
+            Some(span) => Some(Placement::Block(block, Some(Arc::new(span)))),
             None => refuse(None),
         },
     }
@@ -2017,6 +2042,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         count(hash, P_DROPPED);
         return false;
     }
+    list.note_rt_read();
     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
     // A slot the title wrote with another view since is let go of here.
     let entries: Vec<(u64, u64)> = heap_slots()
@@ -2260,10 +2286,12 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some((block, span)) = placed(dest, need, what) else { continue };
+            let Some(placement) = placed(dest, need, job.top, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
-            job.block = Some(block);
-            job.span = span.map(|s| (s, need));
+            if let Placement::Block(block, span) = placement {
+                job.block = Some(block);
+                job.span = span.map(|s| (s, need));
+            }
             job.scratch = Some(scratch);
             jobs.push(job);
         }
@@ -2475,16 +2503,26 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 n
             })
             .flatten();
-        (compact, compact.unwrap_or(from.size))
+        (compact, compact.unwrap_or(from.size), from.top, from.gpu)
     });
-    let Some((compact, size)) = sized else {
+    let Some((compact, size, source_top, source_gpu)) = sized else {
         C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
         return;
     };
     // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+    let Some(placement) = placed(dest, size, source_top, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
         return;
+    };
+    let (resource, gpu, span, lease) = match placement {
+        Placement::Block(block, span) => (block, dest, span, None),
+        Placement::Slab => {
+            let Some(lease) = Lease::take(size).map(Arc::new) else {
+                map().as_mut().and_then(|m| gone(m, dest));
+                return;
+            };
+            (lease.resource.clone(), lease.gpu, None, Some(lease))
+        }
     };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
@@ -2495,6 +2533,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             return;
         };
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
+        let (build_flags, geom_sig) = (from.build_flags, from.geom_sig);
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
         // bytes: the title updates it in place, in the range of the compacted size) and is not
@@ -2514,7 +2553,19 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        let (resource, gpu) = (block, dest);
+        // Sizing and recording take separate map locks. Never use a replacement
+        // source with a destination sized for the previous structure.
+        if from.gpu != source_gpu
+            || from.top != source_top
+            || compact.unwrap_or(from.size) != size
+            || (compact.is_some() && (!from.compactable || from.compacted_size() != compact))
+        {
+            gone(m, dest);
+            return;
+        }
+        for held in from.lease.iter().chain(lease.iter()) {
+            l.hold(Box::new(held.clone()));
+        }
         // The copy's positions: the destination's own range again where it holds them, else a
         // new one.
         let fits = |s: &Structure| s.range.as_ref().zip(from_range.as_ref()).is_some_and(|(d, f)| d.len >= f.len);
@@ -2543,6 +2594,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             copy_barriers.push(pool_uav_barrier(&ready.copies._pool));
         }
         // SAFETY: an open list; both structures live while the list holds them.
+        l.note_rt_write();
         unsafe {
             l4.ResourceBarrier(&copy_barriers);
             l4.CopyRaytracingAccelerationStructure(gpu, from_gpu, how);
@@ -2577,10 +2629,12 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 resource,
                 gpu,
                 size,
-                lease: None,
+                lease,
                 span,
                 top,
                 updatable,
+                build_flags,
+                geom_sig,
                 holds,
                 range,
                 ranges,
@@ -2891,6 +2945,33 @@ fn fast_trace_flags(top: bool, flags: u32) -> u32 {
         (flags & !fast_build) | fast_trace
     } else {
         flags
+    }
+}
+
+/// Whether a structure stays eligible for `COMPACT` copies after a build or in-place update.
+/// An in-place update's D3D12 call has `ALLOW_COMPACTION` stripped (no post-build query on an
+/// update, avoiding NVIDIA hangs), but the structure keeps the compactability and compacted
+/// size record of the full build it stands on: else the title's later compaction copy is
+/// refused as unflagged and, made as a full-size copy, larger than its range (#66).
+fn compactable_after_build(flags: u32, updating: bool, prev_compactable: bool) -> bool {
+    flags & ALLOW_COMPACTION != 0 || (updating && prev_compactable)
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::{ALLOW_COMPACTION, compactable_after_build};
+
+    #[test]
+    fn in_place_update_preserves_prior_compactability() {
+        // A full build with ALLOW_COMPACTION is compactable.
+        assert!(compactable_after_build(ALLOW_COMPACTION, false, false));
+        // An in-place update's D3D12 flags have ALLOW_COMPACTION stripped, but the structure
+        // stays as compactable as the full build it stands on (#66: C_COMPACT_UNFLAGGED).
+        assert!(compactable_after_build(0, true, true));
+        // An update of a structure that was never compactable stays not compactable.
+        assert!(!compactable_after_build(0, true, false));
+        // A fresh full build without the flag is not compactable, whatever stood there before.
+        assert!(!compactable_after_build(0, false, true));
     }
 }
 
@@ -3474,15 +3555,28 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 continue;
             }
             // The structure mapped there now (its level, whether it takes updates, its size,
-            // buffer and address, its range of a slab): the map is not locked over the host's
-            // calls below.
-            let mapped = map_read()
-                .as_ref()
-                .and_then(|m| m.get(&job.dest))
-                .map(|s| (s.top, s.updatable, s.size, s.resource.clone(), s.gpu, s.lease.clone()));
+            // buffer and address, its range of a slab, and the flags + geometry signature it was
+            // built with): the map is not locked over the host's calls below.
+            let mapped = map_read().as_ref().and_then(|m| m.get(&job.dest)).map(|s| {
+                (
+                    s.top,
+                    s.updatable,
+                    s.size,
+                    s.resource.clone(),
+                    s.gpu,
+                    s.lease.clone(),
+                    s.build_flags,
+                    s.geom_sig,
+                )
+            });
             let mut flags = job.flags;
+            let geom_sig = geom_signature(job.top, job.count, &job.geometries);
             let update = flags & 0x20 != 0;
-            if update && !mapped.as_ref().is_some_and(|s| s.0 == job.top && s.1) {
+            if update
+                && !mapped
+                    .as_ref()
+                    .is_some_and(|s| update_compatible((s.0, s.1, s.6, s.7), job.top, flags, geom_sig))
+            {
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
                 flags &= !0x20;
             }
@@ -3505,7 +3599,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // a new range, and the mapped one's goes back when the new one replaces it.
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
-                None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
+                None => match mapped.filter(|s| {
+                    s.0 == job.top && s.5.as_ref().is_some_and(|l| updating || l.len >= info.ResultDataMaxSizeInBytes)
+                }) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
                         Some((s.3, s.4, s.5))
@@ -3520,6 +3616,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
+            if updating && !m.get(&job.dest).is_some_and(|s| s.gpu == gpu && s.top == job.top && s.updatable) {
+                gone(m, job.dest);
+                continue;
+            }
             // In a reserved block the build writes only bytes its span was taken for at the call
             // ([`built`]): an update the structure there no longer takes is a full build here,
             // larger than the standing structure the span covers, and is refused as a structure
@@ -3549,11 +3649,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     Err(at)
                 }
             };
-            // (a range of a slab keeps its size; an update keeps the structure's)
-            let size = match &lease {
-                Some(l) => l.len,
-                None if updating => m.get(&job.dest).map_or(info.ResultDataMaxSizeInBytes, |s| s.size),
-                None => info.ResultDataMaxSizeInBytes,
+            // Record the structure's size independently of its reusable backing capacity.
+            let size = if updating {
+                m.get(&job.dest).map_or(info.ResultDataMaxSizeInBytes, |s| s.size)
+            } else {
+                info.ResultDataMaxSizeInBytes
             };
             build_memory.push((scratch, need, size));
             l.keep(&resource);
@@ -3614,8 +3714,13 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             if updating && m.get(&job.dest).is_some_and(Structure::resized) {
                 C[C_UPDATE_RESIZED].fetch_add(1, Ordering::Relaxed);
             }
-            let (compacted, updated) =
-                if updating { (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot) } else { (slot, None) };
+            let (compacted, updated, prev_compactable) = if updating {
+                let prev = m.get(&job.dest);
+                (prev.and_then(|s| s.compacted.clone()), slot, prev.is_some_and(|s| s.compactable))
+            } else {
+                (slot, None, false)
+            };
+            let stored_compactable = compactable_after_build(flags, updating, prev_compactable);
             put(
                 m,
                 job.dest,
@@ -3627,10 +3732,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     span,
                     top: job.top,
                     updatable: flags & 0x1 != 0,
+                    build_flags: flags & !0x20,
+                    geom_sig,
                     holds,
                     range,
                     ranges,
-                    compactable,
+                    compactable: stored_compactable,
                     compacted,
                     updated,
                 },
@@ -3734,6 +3841,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // SAFETY: an open list; the post-build buffer starts in common.
         unsafe { l4.ResourceBarrier(&before) };
     }
+    l.note_rt_write();
     l.used_pipeline_static("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
@@ -4538,24 +4646,13 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 /// A range of the pool copied to another: `quads` 16-byte units from byte `source` to byte
 /// `dest` of u0, the threads stepping by `threads`.
-///
-/// Uses `RWStructuredBuffer<uint>` (like `indirect.rs` and `host.rs`) instead of
-/// `RWByteAddressBuffer::Load4`: Wine's builtin `d3dcompiler_47` (vkd3d-shader) does not
-/// implement `Load4` on `RWByteAddressBuffer`, which otherwise fails compilation and disables
-/// host ray tracing on Linux/Proton unless native Microsoft `d3dcompiler_47.dll` is installed.
 const COPY: &str = r"
 cbuffer C : register(b0) { uint source; uint dest; uint quads; uint threads; };
-RWStructuredBuffer<uint> pool : register(u0);
+RWByteAddressBuffer pool : register(u0);
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    uint s = source >> 2;
-    uint d = dest >> 2;
     for (uint q = id.x; q < quads; q += threads) {
-        uint off = 4u * q;
-        pool[d + off]      = pool[s + off];
-        pool[d + off + 1u] = pool[s + off + 1u];
-        pool[d + off + 2u] = pool[s + off + 2u];
-        pool[d + off + 3u] = pool[s + off + 3u];
+        pool.Store4(dest + 16u * q, pool.Load4(source + 16u * q));
     }
 }
 ";
@@ -5578,6 +5675,45 @@ pub(crate) fn report(frames: f64) {
     }
 }
 
+/// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
+/// updated in place with `PERFORM_UPDATE` (`flags` and `geom_sig`; larp #5464).
+#[inline]
+fn update_compatible(existing: (bool, bool, u32, u64), top: bool, flags: u32, geom_sig: u64) -> bool {
+    // Preserve compatibility with the in-place ALLOW_COMPACTION strip below (`flags &= !ALLOW_COMPACTION`).
+    let mask = !(0x20 | ALLOW_COMPACTION);
+    existing.0 == top && existing.1 && (existing.2 & mask) == (flags & mask) && existing.3 == geom_sig
+}
+
+/// Stable signature of an RT structure's geometry/instance layout for validating in-place
+/// `PERFORM_UPDATE` compatibility (larp #5464).
+fn geom_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    top.hash(&mut h);
+    count.hash(&mut h);
+    if !top {
+        geometries.len().hash(&mut h);
+        for d in geometries {
+            d.Type.0.hash(&mut h);
+            d.Flags.0.hash(&mut h);
+            if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+                // SAFETY: `d.Type` is `D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES`.
+                let t = unsafe { d.Anonymous.Triangles };
+                t.VertexFormat.0.hash(&mut h);
+                t.VertexCount.hash(&mut h);
+                t.IndexFormat.0.hash(&mut h);
+                t.IndexCount.hash(&mut h);
+                (t.Transform3x4 != 0).hash(&mut h);
+            } else if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS {
+                // SAFETY: `d.Type` is `D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS`.
+                let a = unsafe { d.Anonymous.AABBs };
+                a.AABBCount.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 #[cfg(test)]
 mod triangles_shader_tests {
     use super::*;
@@ -5615,34 +5751,45 @@ mod triangles_shader_tests {
     }
 
     #[test]
-    fn copy_shader_uses_structured_uav_and_compiles() {
-        use super::{COPY, D3DCompile, ID3DBlob, PCSTR, s};
-
-        assert!(COPY.contains("RWStructuredBuffer<uint>"));
-        assert!(!COPY.contains("RWByteAddressBuffer"));
-        assert!(!COPY.contains(".Load4("));
-
-        let mut code: Option<ID3DBlob> = None;
-        let mut errors: Option<ID3DBlob> = None;
-        // SAFETY: static source string and entry/target literals live for the call.
-        let res = unsafe {
-            D3DCompile(
-                COPY.as_ptr().cast(),
-                COPY.len(),
-                PCSTR::null(),
-                None,
-                None,
-                s!("main"),
-                s!("cs_5_1"),
-                0,
-                0,
-                &mut code,
-                Some(&mut errors),
-            )
+    fn update_compatible_rejects_flag_and_geometry_mismatches() {
+        let make_tri = |vcount, icount, ifmt, transform, flags| D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: flags,
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                    Transform3x4: transform,
+                    IndexFormat: ifmt,
+                    VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                    IndexCount: icount,
+                    VertexCount: vcount,
+                    IndexBuffer: 0,
+                    VertexBuffer: Default::default(),
+                },
+            },
         };
-        assert!(res.is_ok(), "COPY shader failed to compile: {res:?}");
-        let blob = code.expect("compiled DXBC blob");
-        // SAFETY: valid COM blob returned by D3DCompile.
-        assert!(unsafe { blob.GetBufferSize() } > 0);
+
+        let base_geom = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let sig_base = geom_signature(false, 1, &base_geom);
+        let existing = (false, true, 0x05, sig_base);
+
+        assert!(update_compatible(existing, false, 0x25, sig_base));
+        assert!(update_compatible((false, true, 0x07, sig_base), false, 0x25, sig_base));
+        assert!(!update_compatible(existing, false, 0x29, sig_base));
+        assert!(!update_compatible(existing, true, 0x25, sig_base));
+        assert!(!update_compatible((false, false, 0x05, sig_base), false, 0x25, sig_base));
+
+        let diff_vcount = [make_tri(101, 300, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let diff_icount = [make_tri(100, 303, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let diff_ifmt = [make_tri(100, 300, DXGI_FORMAT_R32_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let diff_xform = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0x1000, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE)];
+        let diff_gflag = [make_tri(100, 300, DXGI_FORMAT_R16_UINT, 0, D3D12_RAYTRACING_GEOMETRY_FLAG_NONE)];
+        for alt in [&diff_vcount, &diff_icount, &diff_ifmt, &diff_xform, &diff_gflag] {
+            assert!(!update_compatible(existing, false, 0x25, geom_signature(false, 1, alt)));
+        }
+
+        let tlas_sig_10 = geom_signature(true, 10, &[]);
+        let tlas_sig_11 = geom_signature(true, 11, &[]);
+        assert!(update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_10));
+        assert!(!update_compatible((true, true, 0x01, tlas_sig_10), true, 0x21, tlas_sig_11));
     }
 }

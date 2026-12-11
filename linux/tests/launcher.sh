@@ -32,6 +32,16 @@ grep -Fq 'shader-replace' "$scratch/env"
 grep -Fq 'LARP_DLSS_PATH=Z:' "$scratch/env"
 [[ ! -e $LARP_HOME && ! -e $RECORD ]]
 
+if bash "$run" --dry-run "$game" -- --console series-s --execute >"$scratch/rejected" 2>&1; then
+  echo 'Dry run accepted a forwarded --execute' >&2
+  exit 1
+fi
+grep -Fq -- '--dry-run cannot be combined with --execute' "$scratch/rejected"
+[[ ! -e $LARP_HOME && ! -e $RECORD ]]
+bash "$run" --dry-run --no-tail "$game" -- -- --execute
+mapfile -d '' -t args < "$RECORD"
+[[ ${args[3]} == -- && ${args[4]} == --execute ]]
+
 bash "$run" --dry-run --no-tail "$scratch/Title %1" -- --console series-s
 mapfile -d '' -t args < "$RECORD"
 [[ ${#args[@]} == 5 && ${args[0]} == "Z:${package//\//\\}\\vodka.exe" && ${args[1]} == run ]]
