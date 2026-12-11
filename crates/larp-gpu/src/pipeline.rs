@@ -753,10 +753,28 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
-        let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
+        let value = std::env::var("LARP_LEAVE_OUT")
+            .or_else(|_| std::env::var("LARP_SKIP_PIPELINES"))
+            .unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() || shaders.iter().any(|shader| shader.cull) {
+    if shaders.iter().any(|shader| shader.cull) {
+        return None;
+    }
+    // AMD's compiler faults on the breakable-glass alpha prepass. The AMD
+    // runtime leaves this program out by default, including on RDNA 3.
+    const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+    if crate::host::is_amd()
+        && std::env::var_os("LARP_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+    {
+        if let Some(shader) = shaders
+            .iter()
+            .find(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+        {
+            return Some(shader.hash.as_str());
+        }
+    }
+    if hashes.is_empty() {
         return None;
     }
     shaders

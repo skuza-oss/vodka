@@ -1641,6 +1641,14 @@ pub(crate) fn host() -> Option<&'static Host> {
     .as_ref()
 }
 
+/// Whether the D3D12 device belongs to AMD, by its adapter vendor ID.
+pub(crate) fn is_amd() -> bool {
+    host()
+        .and_then(|h| h.adapter.as_ref())
+        .and_then(|adapter| unsafe { adapter.GetDesc1().ok() })
+        .is_some_and(|desc| desc.VendorId == 0x1002)
+}
+
 fn create() -> windows::core::Result<Host> {
     // Before the device: vkd3d-proton reads its options when it is made.
     crate::pipeline::prepare_host();
@@ -1748,6 +1756,12 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|a| a.GetDesc1().ok())
             .is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
+        larp_shader::emit::set_host_amd(
+            adapter
+                .as_ref()
+                .and_then(|a| a.GetDesc1().ok())
+                .is_some_and(|d| d.VendorId == 0x1002),
+        );
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),

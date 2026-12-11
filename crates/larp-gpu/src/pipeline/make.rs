@@ -117,16 +117,29 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let host = || match &self.base {
-            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
-            Some(base) => {
-                let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
-                if let Some(p) = &made {
-                    tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
-                    #[cfg(feature = "diagnostics")]
-                    crate::draw::quad_variant_made(p.quad_stage);
+        let host = || {
+            static TRACE_AMD: OnceLock<bool> = OnceLock::new();
+            if *TRACE_AMD.get_or_init(|| {
+                crate::host::is_amd()
+                    && std::env::var_os("LARP_TRACE_AMD_PIPELINES").is_some_and(|v| v == "1")
+            }) {
+                tracing::info!(
+                    key = %self.key,
+                    shaders = ?self.shaders.iter().map(|s| (&s.stage, &s.hash)).collect::<Vec<_>>(),
+                    "AMD pipeline compile starting"
+                );
+            }
+            match &self.base {
+                None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+                Some(base) => {
+                    let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
+                    if let Some(p) = &made {
+                        tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
+                        #[cfg(feature = "diagnostics")]
+                        crate::draw::quad_variant_made(p.quad_stage);
+                    }
+                    made
                 }
-                made
             }
         };
         // A graphics pipeline nothing has asked for is made only for its
@@ -1598,10 +1611,16 @@ fn worker_count() -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let (workers, while_held) = match asked {
+    let (mut workers, mut while_held) = match asked {
         Some(n) => (n, n),
         None => (default_workers_for(logical, ram_gib), hold_workers_for(logical, ram_gib)),
     };
+    // AMD's shader compiler can fault under a large parallel compile burst.
+    // Keep the explicit override for diagnosis and slower/faster hosts.
+    if asked.is_none() && crate::host::is_amd() {
+        workers = workers.min(8);
+        while_held = while_held.min(8);
+    }
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
 }
