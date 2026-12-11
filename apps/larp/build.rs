@@ -26,8 +26,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+#[path = "build_support/shader_output.rs"]
+mod shader_output;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support/shader_output.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
@@ -114,8 +118,29 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
+/// The loader checks beside the executable and two directories above it.
+/// Only the usual `target/<triple>/<profile>` layout reaches the packager's
+/// shader folder that way. Stage the same files beside other Cargo builds.
+fn stage_replacements(out: &Path, built: &[PathBuf]) {
+    let cargo_out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    // <profile>/build/larp-<hash>/out
+    let Some(bin) = cargo_out.ancestors().nth(2)
+        .filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+        println!("cargo:warning=Cannot locate the profile folder from {}", cargo_out.display());
+        return;
+    };
+    if bin.ancestors().nth(2) == out.parent() {
+        return;
+    }
+    let dir = bin.join("shader-replace");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if !shader_output::stage(&dir, built).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+        println!("cargo:warning=Leaving custom shader folder intact: {}", dir.display());
+    }
+}
+
 fn replacements() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
@@ -132,6 +157,7 @@ fn replacements() {
     newest_include(&shaders, &mut include);
     let mut compiler: Option<PathBuf> = None;
     let mut failed: Vec<String> = Vec::new();
+    let mut built = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -146,8 +172,10 @@ fn replacements() {
             continue;
         };
         let from = modified(path);
+        let extension = if kind == "hlsl" { "dxil" } else { kind };
+        let to = out.join(format!("{name}.{extension}"));
+        built.push(to.clone());
         if kind != "hlsl" {
-            let to = out.join(format!("{name}.{kind}"));
             if modified(&to) < from
                 && let Err(e) = std::fs::copy(path, &to)
             {
@@ -155,7 +183,6 @@ fn replacements() {
             }
             continue;
         }
-        let to = out.join(format!("{name}.dxil"));
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
         }
@@ -164,4 +191,5 @@ fn replacements() {
         }
     }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    stage_replacements(&out, &built);
 }
