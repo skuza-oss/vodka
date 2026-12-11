@@ -166,6 +166,19 @@ pub(crate) fn with_state(this: This, f: impl FnOnce(&crate::host::HostList, &mut
     crate::copystat::recorded(started);
 }
 
+/// The title's list may write buffers from here on, or waits for earlier
+/// writes (a copy, a barrier, a pipeline sync, a wait): the open batch of
+/// indirect mesh records drawn as corners ends
+/// (`crate::draw::State::corner_close`, `crate::meshemu`).
+fn corner_ends(this: This) {
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists; no caller holds its state.
+    let state = unsafe { &(*this.cast::<List>()).state };
+    state.lock().unwrap_or_else(|e| e.into_inner()).corner_close();
+}
+
 /// The submission of `lists` has run: each gives its descriptor tables'
 /// slots back ([`crate::draw::State::tables_done`]). A list cut at waits
 /// keeps them: its state goes with its last part.
@@ -1050,6 +1063,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     thread_local! {
         static LEGACY: std::cell::RefCell<Vec<Barrier>> = const { std::cell::RefCell::new(Vec::new()) };
     }
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && !barriers.is_null()
         && count != 0
@@ -1223,6 +1237,7 @@ extern "system" fn copy_buffer_region(
     len: u64,
 ) {
     let _zone = larp_tracy::zone_fine!("list: copy buffer region");
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
@@ -1249,6 +1264,7 @@ fn unlike(dst: This, src: This) -> bool {
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let _zone = larp_tracy::zone_fine!("list: copy resource");
+    corner_ends(this);
     let Some(list) = host_list(this) else {
         return;
     };
@@ -1310,6 +1326,7 @@ extern "system" fn copy_texture_region(
     source_box: *const [u32; 6],
 ) {
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
+    corner_ends(this);
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
     const FOOTPRINT: u32 = 1;
@@ -1861,6 +1878,7 @@ extern "system" fn clear_dsv(
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
     let _zone = larp_tracy::zone_fine!("list: copy memory");
+    corner_ends(this);
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0
@@ -2024,6 +2042,7 @@ extern "system" fn resolve_queries(
     offset: u64,
 ) {
     let _zone = larp_tracy::zone_fine!("list: resolve queries");
+    corner_ends(this);
     use crate::query::{BINARY_OCCLUSION as BINARY, OCCLUSION, PIPELINE_STATISTICS, TIMESTAMP};
     let Some((data, size)) = crate::resource::buffer_bytes(buffer) else {
         return;
@@ -2088,6 +2107,7 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
 /// uses barriers). The cache action records nothing (the host's barriers
 /// make memory visible).
 extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u64, _size: u64) {
+    corner_ends(this);
     #[cfg(feature = "diagnostics")]
     if let Some(list) = host_list(this) {
         crate::barriers::sync_seen(list, true, flags, control, "nothing recorded");
@@ -2098,6 +2118,7 @@ extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u6
 /// The wait for earlier work of the pipeline syncs ([`sync_cache`]): a
 /// global barrier ALL / COMMON to ALL / COMMON (`crate::barriers::sync_wait`).
 extern "system" fn sync_wait(this: This, flags: u32, control: u32, _address: u64, _size: u64) {
+    corner_ends(this);
     if !this.is_null() {
         // SAFETY: the title passes one of our lists.
         unsafe { &*this.cast::<List>() }.syncs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2617,6 +2638,7 @@ impl ValueWait {
 
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Option<u32>) {
     let _zone = larp_tracy::zone_fine!("list: wait for a memory value");
+    corner_ends(this);
     let wait = ValueWait {
         address,
         comparison,
@@ -2673,6 +2695,7 @@ extern "system" fn wait_value64(
 /// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let _zone = larp_tracy::zone_fine!("list: barrier groups");
+    corner_ends(this);
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]
     if count > 0 {

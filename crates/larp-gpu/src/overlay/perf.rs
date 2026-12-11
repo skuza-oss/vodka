@@ -590,6 +590,65 @@ mod sampler {
         bytes as f64 / f64::from(1u32 << 30)
     }
 
+    /// `FILETIME`, and `MEMORYSTATUSEX` (kernel32).
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatus {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page: u64,
+        avail_page: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemTimes(idle: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+    }
+
+    /// `LARP_PERF_OVERLAY_COMPACT=1`: the panel without the card's memory by
+    /// pool and the count of pipelines (those being made still show).
+    fn compact() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("LARP_PERF_OVERLAY_COMPACT").is_ok_and(|v| !matches!(v.trim(), "" | "0")))
+    }
+
+    /// How busy the PC's processors were, all of them, since the last call
+    /// (`GetSystemTimes`: kernel time holds idle time). `None` the first time.
+    fn cpu_busy() -> Option<f32> {
+        static LAST: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+        let (mut idle, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default());
+        // SAFETY: three out-parameters of this frame.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return None;
+        }
+        let v = |t: &FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
+        let (idle, total) = (v(&idle), v(&kernel) + v(&user));
+        let (last_idle, last_total) =
+            std::mem::replace(&mut *LAST.lock().unwrap_or_else(|e| e.into_inner()), (idle, total));
+        let span = total.checked_sub(last_total).filter(|&d| d > 0 && last_total > 0)?;
+        let rest = idle.saturating_sub(last_idle).min(span);
+        Some(100.0 * (1.0 - rest as f32 / span as f32))
+    }
+
+    /// The PC's physical memory in use and all of it (`GlobalMemoryStatusEx`).
+    fn pc_memory() -> Option<(u64, u64)> {
+        let mut s = MemoryStatus { length: size_of::<MemoryStatus>() as u32, ..Default::default() };
+        // SAFETY: an out-parameter of this frame, its length set.
+        (unsafe { GlobalMemoryStatusEx(&mut s) } != 0)
+            .then(|| (s.total_phys.saturating_sub(s.avail_phys), s.total_phys))
+    }
+
     /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
     /// else MB.
     fn size(bytes: u64) -> String {
@@ -773,7 +832,9 @@ mod sampler {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
-                memory(&mut rows, g[0][0], g[0][1]);
+                if !compact() {
+                    memory(&mut rows, g[0][0], g[0][1]);
+                }
                 if g[1][1] >= 1 << 29 {
                     rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), over(g[1])));
                 }

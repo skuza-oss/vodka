@@ -67,7 +67,19 @@ use crate::ShaderError;
 /// Whether the sites with a candidate body count their lanes, candidates, commits and hits
 /// and keep samples of the hits ([`SLOT_RT_COUNTS`]; diagnostics builds).
 pub fn counted() -> bool {
-    cfg!(feature = "diagnostics")
+    cfg!(feature = "diagnostics") && !missed()
+}
+
+/// `LARP_RT_MISS=1` (off by default): every query of a substituted site misses, with no
+/// host structure bound and no ray query in the program (`rayquery`, `synthetic_missed`).
+/// For cards below ray-tracing tier 1.1 (GTX 10 / Pascal): there a program with host
+/// queries is refused and its dispatches dropped, and what it writes (reflections and the
+/// like) is left as whatever the memory held: rainbow specks on glossy surfaces, eyes and
+/// lights. A miss gives what the title's own fallbacks draw where a ray finds nothing.
+/// One of [`crate::SWITCHES`].
+pub fn missed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_RT_MISS").is_some_and(|v| v == "1"))
 }
 
 /// D3D12 ray flags.

@@ -299,3 +299,10 @@ pub(crate) fn record(
     }
     true
 }
+
+/// Pack GTX10 port: the light stand-in's `evsoft=` (ambient-live.txt) set the
+/// shoulder of larp's raised exposure; vodka has no exposure offset, so it is
+/// accepted and ignored.
+pub(crate) fn set_exposure_soft_live(spec: &str) {
+    let _ = spec;
+}

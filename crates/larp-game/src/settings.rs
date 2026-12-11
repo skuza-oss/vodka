@@ -427,6 +427,10 @@ pub const SETTINGS: &[Setting] = &[
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
+            // Patch GTX 10: steps between performance and ultra performance, for cards where the frame's
+            // cost does not follow the render size much (GTX 1080: 0.5 ~21, 0.4 ~22.6, 0.333 ~23 frames a second).
+            c("0.45", 0.45),
+            c("0.4", 0.4),
             c("ultra performance", 1.0 / 3.0),
         ],
         when: When::Reset,
