@@ -97,6 +97,18 @@ In **Settings → Graphics → Post-Processing & Screen Effects** (also in `sett
 
 All five shader/hook toggles default to **On** (leaving the title's look and full shader cache untouched until toggled off).
 
+### FSR 3.1 frame generation fixes
+
+With FSR 3.1 frame generation (not FSR 4's ML generator), three of AMD's passes are swapped for patched builds while the frame generation context is made. Each is on by default and has its own off switch:
+
+| Variable | What it fixes |
+|---|---|
+| `LARP_FG_CAR_FIX=0` | The player's car smearing across the road behind it: the car is marked each frame and handed to a patched disocclusion pass (`patches/fsr3-car-disocclusion.patch`). |
+| `LARP_FG_CAR_SHADOW=0` | With the car fix: the car's shadow edge drawn twice at speed (`patches/fsr3-car-shadow.patch`). |
+| `LARP_FG_EDGE_FIX=0` | The smeared band along the screen's edges while the camera moves (`patches/fsr3-edge-fade.patch`). |
+
+They need the shipped `amd_fidelityfx_framegeneration_dx12.dll` 4.0.2.4555 (the one `get-runtimes.ps1` installs). The log says whether AMD's passes were swapped (`FSR frame generation fixes: AMD's passes swapped for ours`) or not found, in which case AMD's own passes run. The build fetches the 13 FidelityFX SDK v2.4.0 source files these passes are made from (pinned BLAKE3, see `patches/README.md`), or reads them from `LARP_FFX_DIR` (`tools/fetch-ffx.ps1`).
+
 ## Performance
 
 Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
@@ -197,3 +209,4 @@ VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its ups
 - **Upstream `larpcity/larp`** contributors (GPL-3.0-or-later) provided dozens of ported CPU/GPU/DXR/shader/correctness improvements integrated across `v0.3.0`–`v0.4.0` (including `#930`, `#1017`, `#1092`, `#1127`, `#1140`, `#1400`, `#1403`, `#1418`, `#1432`, `#1436`, `#1437`, `#1444`, `#1447`, `#1459`, `#1465`, `#1477`, `#1526`, `#1549`, `#1585`, `#1640`, `#1679`, `#1684`, `#1700`, `#1712`, `#1713`, `#1716`, `#1717`, `#1719`, `#1735`, `#1755`, `#1769`, `#1774`, `#1818`, `#1820`, `#1837`, `#1860`, `#1864`, `#1874`, `#1965`, `#2458`, `#3096`, `#3121`, `#3145`, `#3251`, `#3531`). [larpcity/larp](https://github.com/larpcity/larp).
 - **GIMZZY** (`GimzzyLarpSrcV3.0.0`, GPL-3.0-or-later) provided the audio crackling fix suite (MMCSS `"Pro Audio"` + `THREAD_PRIORITY_TIME_CRITICAL`, x86_64 MXCSR FTZ+DAZ denormal flushing, 60 ms XMA decoded-ahead lead buffer, pooled XMA/Opus buffers, non-blocking refill, 50 ms dry-hold), RAM/VRAM leak & settle-hitch cures (`drivercache` NVIDIA DXCache working-set trimmer, `sweepfree`, `cardwait`, placed-view shape ring & descriptor normalization), GPU overlap/RT improvements (`sendprep`, `placeline`, `cullfirst`, `LARP_RT_FAST_TRACE`), and `larp-shader` passes (`meshexact`, `interphigh`, `f16native`).
 - **DropItLikeItsHot** (`RicerBoy/DropItLikeItsHot`, GPL-3.0-or-later), **MiniXS** (`Androtim/MiniXS`, GPL-3.0-or-later), and **Boxon** (`CaullenOmdahl/Boxon`, GPL-3.0-or-later) provided `LARP_FILLED_LEVELS` (`#764`), the `descriptor::remake` / `with_host_or_pending` fixes (`#469`/`#471`), 64-way address-striped `watch.rs` + 4 KiB dirty tracking + 2 MiB `cold_skip` + hybrid `frame.rs` spin-sleep + dynamic MMCSS `"Games"` worker boost (`MiniXS #482`).
+- **FSR 3.1 frame generation fixes**, by c0ldpiston (screen-edge fade, the car and its shadow; [larpcity/larp#3968](https://github.com/larpcity/larp/pull/3968), [#3969](https://github.com/larpcity/larp/pull/3969)) and P2xe1 (the car's mark between real frames, the bottom edge and the shadow at low frame rates; [larpcity/larp#4130](https://github.com/larpcity/larp/pull/4130)), GPL-3.0-or-later: `crates/larp-gpu/src/fgcar`, `crates/larp-gpu/build.rs`, `patches/`.
