@@ -888,7 +888,9 @@ impl State {
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
-        self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
+        let pad = with_keys(pad, &typed);
+        larp_gpu::sharpen::note_scroll_axis(pad.right_y);
+        self.update(devices, PAD, Some(Value::Pad(pad)), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }

@@ -95,9 +95,80 @@ pub fn mode() -> Mode {
 
 const GROUP_DIM: u32 = 8;
 
-/// Views in our heap, used as a ring: a pass writes two (our scratch texture's
-/// SRV, the title output's UAV), which last until its list has run.
-const VIEWS: u32 = 64;
+/// Keep 32 dispatches in flight as before. Three SRVs and one UAV per dispatch.
+const VIEWS: u32 = 128;
+
+// The conversation continues to coast after releasing the stick. Express
+// this window in real time so it also covers higher frame rates.
+const COAST_MS: u64 = 450;
+static LAST_SCROLL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn clock_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn scrolling(now: u64, last: u64) -> bool {
+    last != 0 && now.saturating_sub(last) <= COAST_MS
+}
+
+static LAST_PHONE: AtomicU64 = AtomicU64::new(0);
+
+/// The title scrolls with the right stick, including emulated pad input.
+pub fn note_scroll_axis(y: f32) {
+    if y.abs() > 0.2 {
+        LAST_SCROLL_MS.store(clock_ms(), Relaxed);
+    }
+}
+
+pub(crate) fn note_phone_draw(texture: &ID3D12Resource) {
+    // SAFETY: the draw owns the live render target.
+    let d = unsafe { texture.GetDesc() };
+    if (d.Width, d.Height, d.Format) == (512, 1024, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+        LAST_PHONE.store(crate::frame::current(), Relaxed);
+    }
+}
+
+pub(crate) struct Scroll {
+    color: ID3D12Resource,
+    depth: ID3D12Resource,
+    depth_format: DXGI_FORMAT,
+    render: [u32; 2],
+    jitter: [f32; 2],
+}
+
+impl Scroll {
+    pub(crate) fn for_frame(color: *mut c_void, depth: *mut c_void, render: [u32; 2], jitter: [f32; 2]) -> Option<Self> {
+        let frame = crate::frame::current();
+        // Frame waits can advance twice between the UI draw and DLSS.
+        let draw_age = frame.abs_diff(LAST_PHONE.load(Relaxed));
+        if frame < 4 || draw_age > 3 || !scrolling(clock_ms(), LAST_SCROLL_MS.load(Relaxed)) {
+            return None;
+        }
+        // SAFETY: the same live SRVs passed to NGX by this dispatch.
+        let (color, depth) = unsafe {
+            (ID3D12Resource::from_raw_borrowed(&color)?, ID3D12Resource::from_raw_borrowed(&depth)?)
+        };
+        // SAFETY: both resources remain live through the dispatch.
+        let (c, d) = unsafe { (color.GetDesc(), depth.GetDesc()) };
+        let compatible = |t: &D3D12_RESOURCE_DESC| {
+            t.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && t.DepthOrArraySize == 1 && t.SampleDesc.Count == 1
+                && t.Width >= u64::from(render[0]) && t.Height >= render[1]
+                && !t.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+        };
+        if !compatible(&c) || !compatible(&d) || render[0] < 128 || render[1] < 128
+            || !matches!(c.Format, DXGI_FORMAT_R16G16B16A16_FLOAT | DXGI_FORMAT_R16G16B16A16_TYPELESS)
+        {
+            return None;
+        }
+        let depth_format = match d.Format {
+            DXGI_FORMAT_R32G8X24_TYPELESS => DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+            DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => DXGI_FORMAT_R32_FLOAT,
+            _ => return None,
+        };
+        Some(Self { color: color.clone(), depth: depth.clone(), depth_format, render, jitter })
+    }
+}
 
 /// The first subresource, as a barrier's range.
 const FIRST: [u32; 6] = [0; 6];
@@ -124,21 +195,27 @@ struct Params {
     width: u32,
     height: u32,
     strength: f32,
-    _pad: u32,
+    scrolling: u32,
+    render: [u32; 2],
+    jitter: [f32; 2],
 }
 
 const CONSTANTS: u32 = (size_of::<Params>() / 4) as u32;
-const _: () = assert!(CONSTANTS == 4);
+const _: () = assert!(CONSTANTS == 8);
 
 const SHADER_BODY: &str = r#"
 cbuffer Params : register(b0) {
     uint g_width;
     uint g_height;
     float g_strength;
-    uint g_pad;
+    uint g_scrolling;
+    uint2 g_render;
+    float2 g_jitter;
 };
 
 Texture2D<float4> g_src : register(t0);
+Texture2D<float4> g_current : register(t1);
+Texture2D<float> g_depth : register(t2);
 RWTexture2D<float4> g_dst : register(u0);
 
 float3 sanitize(float3 c) {
@@ -195,6 +272,39 @@ float max3(float3 v) {
     return max(v.r, max(v.g, v.b));
 }
 
+// The phone mesh writes motion for the handset, not the contents of
+// its animated texture. Fit its plane in device depth and require a
+// contiguous patch around the centre before replacing any history.
+bool on_display(int2 q) {
+    int2 mid = int2(g_render / 2);
+    int step = int(g_render.y / 18);
+    int2 x = int2(step, 0), y = int2(0, step);
+    float z = g_depth[mid];
+    float2 lo = float2(g_depth[mid-x], g_depth[mid-y]);
+    float2 hi = float2(g_depth[mid+x], g_depth[mid+y]);
+    float tolerance = z * 0.000012;
+    if (z <= 0 || any(abs(hi + lo - 2*z) > tolerance)) return false;
+    float2 gradient = (hi - lo) / (2.0 * step);
+    float plane = z + dot(float2(q - mid), gradient);
+    return abs(g_depth[q] - plane) < tolerance
+        && abs(g_depth[q + int2(1,0)] - plane - gradient.x) < tolerance
+        && abs(g_depth[q + int2(0,1)] - plane - gradient.y) < tolerance;
+}
+
+// Reconstruct from the current jittered samples. Keep the title's
+// linear HDR color and limit sharpening to the local sample range.
+float3 display_color(float2 coord) {
+    int2 p = int2(floor(coord));
+    float2 f = frac(coord);
+    float3 a = g_current[p].rgb;
+    float3 b = g_current[p + int2(1,0)].rgb;
+    float3 c = g_current[p + int2(0,1)].rgb;
+    float3 d = g_current[p + int2(1,1)].rgb;
+    float3 rgb = lerp(lerp(a,b,f.x), lerp(c,d,f.x), f.y);
+    float3 mean = 0.25 * (a + b + c + d);
+    return sanitize(clamp(rgb + 0.5 * g_strength * (rgb - mean), min(min(a,b),min(c,d)), max(max(a,b),max(c,d))));
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= g_width || tid.y >= g_height) {
@@ -202,6 +312,31 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
     int2 pos = int2(tid.xy);
     float4 center = load_clamped(pos);
+    if (g_scrolling != 0) {
+        float2 uv = (float2(pos) + 0.5) / float2(g_width, g_height);
+        // A positive projection offset puts the current color sample at
+        // +jitter in the input grid. Use the same offset for color and depth.
+        float2 coord = uv * g_render - 0.5 + g_jitter;
+        // Preserve the temporal result on the bezel and stationary title
+        // bar. Probe towards the top along the inclined display, with a
+        // narrower inset at the sides and bottom to avoid mixing the bezel
+        // into the reconstructed color.
+        int2 q = int2(round(coord));
+        int pad = max(4, int(g_render.y / 120));
+        int height = int(round(g_render.y * 0.055));
+        int2 top = int2(round(0.155 * height), -height);
+        if (all(q >= int2(pad, height)) && all(q < int2(g_render) - pad - 2)
+            && q.x + top.x < int(g_render.x) - 2 && on_display(q)
+            && on_display(q + top) && on_display(q + int2(pad, 0))
+            && on_display(q - int2(pad, 0)) && on_display(q + int2(0, pad))) {
+            g_dst[pos] = float4(display_color(coord), center.a);
+            return;
+        }
+    }
+    if (g_strength == 0) {
+        g_dst[pos] = center;
+        return;
+    }
     float3 b_lin = sanitize(load_clamped(pos + int2( 0, -1)).rgb);
     float3 d_lin = sanitize(load_clamped(pos + int2(-1,  0)).rgb);
     float3 e_lin = sanitize(center.rgb);
@@ -314,15 +449,15 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
 impl Pass {
     fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        let range = |kind, at| D3D12_DESCRIPTOR_RANGE {
+        let range = |kind, at, count| D3D12_DESCRIPTOR_RANGE {
             RangeType: kind,
-            NumDescriptors: 1,
+            NumDescriptors: count,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: at,
         };
-        // t0, then u0.
-        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1)];
+        // DLSS output, current color, depth, then the title output.
+        let ranges = [range(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 3), range(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 3, 1)];
         let params = [
             crate::host::root_param_constants(0, CONSTANTS),
             D3D12_ROOT_PARAMETER {
@@ -474,11 +609,11 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
 /// on the title's output texture. Returns the scratch texture paired with the
 /// captured strength and filter mode so `record_from` always runs with the
 /// exact pipeline validated here.
-pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool) -> Option<(ID3D12Resource, f32, Mode)> {
+pub(crate) fn prepare_dlss_target(output: *mut c_void, hdr: bool, scrolling: bool) -> Option<(ID3D12Resource, f32, Mode)> {
     LAST_DLSS.store(crate::frame::current().max(1), Relaxed);
     HDR.store(hdr, Relaxed);
     let strength = strength();
-    if strength <= 0.0 || GIVEN_UP.get().is_some() {
+    if (strength <= 0.0 && !scrolling) || GIVEN_UP.get().is_some() {
         return None;
     }
     let mode = mode();
@@ -503,6 +638,7 @@ pub(crate) fn record_from(
     hdr: bool,
     strength: f32,
     mode: Mode,
+    scroll: Option<&Scroll>,
 ) {
     if GIVEN_UP.get().is_some() {
         return;
@@ -515,8 +651,13 @@ pub(crate) fn record_from(
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     let (width, height) = (desc.Width as u32, desc.Height);
-    let params = Params { width, height, strength, _pad: 0 };
-    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
+    let params = Params {
+        width, height, strength,
+        scrolling: u32::from(scroll.is_some()),
+        render: scroll.map_or([0; 2], |s| s.render),
+        jitter: scroll.map_or([0.0; 2], |s| s.jitter),
+    };
+    let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 4) * 4;
     let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
     let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: desc.Format,
@@ -545,8 +686,12 @@ pub(crate) fn record_from(
     unsafe {
         host.device.CreateShaderResourceView(src, Some(&read), cpu(0));
         crate::shows::wrote(cpu(0), Some(src), "as sharpener's view of DLSS's direct scratch output");
-        host.device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&write), cpu(1));
-        crate::shows::wrote(cpu(1), Some(output), "as sharpener's view of the upscaled picture");
+        let color_view = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: DXGI_FORMAT_R16G16B16A16_FLOAT, ..read };
+        let depth_view = D3D12_SHADER_RESOURCE_VIEW_DESC { Format: scroll.map_or(DXGI_FORMAT_R32_FLOAT, |s| s.depth_format), ..read };
+        host.device.CreateShaderResourceView(scroll.map(|s| &s.color), Some(&color_view), cpu(1));
+        host.device.CreateShaderResourceView(scroll.map(|s| &s.depth), Some(&depth_view), cpu(2));
+        host.device.CreateUnorderedAccessView(output, None::<&ID3D12Resource>, Some(&write), cpu(3));
+        crate::shows::wrote(cpu(3), Some(output), "as sharpener's view of the upscaled picture");
         crate::barriers::record_textures(l, &[src_to_srv]);
         l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         l.SetComputeRootSignature(&pass.root);
@@ -599,6 +744,15 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_scroll_covers_inertia_and_expires() {
+        assert!(!super::scrolling(1, 0));
+        assert!(super::scrolling(1000, 1000));
+        assert!(super::scrolling(1300, 1000));
+        assert!(super::scrolling(1000 + super::COAST_MS, 1000));
+        assert!(!super::scrolling(1001 + super::COAST_MS, 1000));
+    }
+
     use super::*;
 
     #[test]

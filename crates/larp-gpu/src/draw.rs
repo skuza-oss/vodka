@@ -3632,6 +3632,13 @@ impl State {
     /// validated its kind (avoids repeating `is_skipped` and `host_pipeline`
     /// lookups on the indirect path).
     fn prepare_with(&mut self, list: &HostList, p: &HostPipeline, indexed: bool) -> bool {
+        // Scaleform also draws into the HUD and other offscreen targets.
+        if let [target] = self.targets.as_slice()
+            && p.stages.last().is_some_and(|s| s.shader.hash == "fb0b42420f99e5e7")
+            && let Some(texture) = crate::resource::host_resource(*target as This)
+        {
+            crate::sharpen::note_phone_draw(texture);
+        }
         if p.rects != crate::pipeline::host::RectMode::None && self.topology != RECTANGLES {
             // Its geometry stage or zero-GS expansion assumes rectangle lists.
             once!("rectangle pipeline: drawn with another topology");
