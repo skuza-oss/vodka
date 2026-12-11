@@ -1000,6 +1000,27 @@ impl Presenting {
     /// signals our fence behind it. False if there was no list or it did
     /// not run.
     fn run(&mut self, host: &Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
+        self.run_with(host, record, Host::run_own)
+    }
+
+    /// [`Presenting::run`] for DLSS 5's list, which reads the title's
+    /// picture and guides the compute queue may still be making: behind
+    /// the compute queue's flights, and ahead of its next ones
+    /// (`Host::run_own_over_picture`).
+    fn run_over_picture(
+        &mut self,
+        host: &Host,
+        record: impl FnOnce(&ID3D12GraphicsCommandList),
+    ) -> bool {
+        self.run_with(host, record, Host::run_own_over_picture)
+    }
+
+    fn run_with(
+        &mut self,
+        host: &Host,
+        record: impl FnOnce(&ID3D12GraphicsCommandList),
+        submit: fn(&Host, &ID3D12GraphicsCommandList, &ID3D12Fence, u64) -> windows::core::Result<()>,
+    ) -> bool {
         let finished = self.reap();
         let index = match self.lists.iter().position(|l| l.sent <= finished) {
             Some(i) => i,
@@ -1042,7 +1063,7 @@ impl Presenting {
         }
         // The queue may have accepted the list before signaling failed.
         // Its resources cannot be reclaimed without a completion fence.
-        if let Err(error) = host.run_own(&own.list, &self.fence, self.sent + 1) {
+        if let Err(error) = submit(host, &own.list, &self.fence, self.sent + 1) {
             crate::host::fail(format_args!("frame generation: a submitted list could not be tracked ({error})"));
         }
         self.sent += 1;
@@ -1988,8 +2009,22 @@ const ENHANCED_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_SOURCE;
 
 static ENHANCED: Mutex<Vec<Arc<Enhanced>>> = Mutex::new(Vec::new());
 
+/// The title's picture DLSS 5's list reads, held until that list has run
+/// (the title may let go of it first), then let go of the way the host lets
+/// go of what its lists name ([`crate::host::retire`]).
+struct Held(Option<ID3D12Resource>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(texture) = self.0.take() {
+            crate::host::retire(texture);
+        }
+    }
+}
+
 /// Our list for DLSS 5, run on the graphics queue ahead of frame
-/// generation's and the present's, which read what it writes.
+/// generation's and the present's, which read what it writes, and behind
+/// the compute queue's flights (`Host::run_own_over_picture`).
 static NR_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 
 /// An idle [`Enhanced`] picture of `size` and `format`, made where none is.
@@ -2035,9 +2070,10 @@ fn inputs_for_nr<T: Clone>(slot: &mut Option<T>, generating: bool) -> Option<T> 
 /// DLSS 5 Neural Rendering (`crate::dlssnr`) of `shown`, the title's picture
 /// of `size` in the swap chain's `format`, guided by the depth and motion
 /// vectors of the frame's upscaler dispatch where it had one: recorded on a
-/// list of ours run ahead of frame generation's and the present's, into a
-/// picture they read in `shown`'s place. `None`: `shown` is shown as it is
-/// (the frame DLSS 5's feature is made at, or a failure).
+/// list of ours run ahead of frame generation's and the present's (and
+/// behind the compute queue's flights, which may still make the picture or
+/// the guides), into a picture they read in `shown`'s place. `None`: `shown`
+/// is shown as it is (the frame DLSS 5's feature is made at, or a failure).
 pub(crate) fn neural_rendering(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
@@ -2055,7 +2091,7 @@ pub(crate) fn neural_rendering(
     }
     let p = side.as_mut()?;
     let mut applied = None;
-    let ran = p.run(host, |list| {
+    let ran = p.run_over_picture(host, |list| {
         let guides = inputs.as_ref().map(|inputs| crate::dlssnr::Guides {
             depth: &inputs.copies.depth,
             vectors: &inputs.copies.vectors,
@@ -2096,11 +2132,12 @@ pub(crate) fn neural_rendering(
     });
     let keep_alive = applied.map(|applied| applied.keep_alive);
     let done = ran && keep_alive.is_some();
-    // What the list names, until it has run.
+    // What the list names, until it has run: the title's picture too.
     p.retire(Box::new((
         keep_alive,
         inputs.map(|inputs| inputs.copies),
         enhanced.clone(),
+        Held(Some(shown.texture.clone())),
     )));
     done.then_some(enhanced)
 }

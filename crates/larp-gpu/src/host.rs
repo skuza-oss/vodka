@@ -9842,6 +9842,29 @@ impl Host {
         Ok(())
     }
 
+    /// [`Host::run_own`] for a list of the layer's that reads the picture
+    /// the title presents and what the title's lists made for it, on
+    /// either host queue (DLSS 5's, `crate::dlssfg::neural_rendering`).
+    /// The list is no flight, so the cross-queue tracking does not see
+    /// what it reads: the graphics queue goes behind every compute flight
+    /// in the air first, and the list is marked as a send of the layer's,
+    /// so that every compute queue submission from here on goes behind it
+    /// and does not write what it still reads ([`Host::graphics_send`],
+    /// [`Host::sends_signal`]). Under the submission lock, as the layer's
+    /// other sends are.
+    pub(crate) fn run_own_over_picture(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+    ) -> windows::core::Result<()> {
+        let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        drop(locking);
+        self.graphics_send(crate::queues::SEND_LAYER_PASSES, |_| false);
+        self.run_own(list, fence, value)
+    }
+
     /// The graphics queue's timestamp ticks a second.
     pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
         // SAFETY: a plain query of our queue.
