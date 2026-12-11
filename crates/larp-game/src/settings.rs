@@ -271,9 +271,9 @@ pub struct Setting {
 }
 
 impl Setting {
-    /// Parsed and preserved in settings.ini, never listed by either settings UI.
+    /// Parsed and preserved by settings.ini rather than the title's settings block.
     pub const fn ini_only(&self) -> bool {
-        matches!(self.target, Target::FrameWarp)
+        false
     }
 
 
@@ -518,8 +518,8 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "frame_warp",
         page: Page::Picture,
-        label: "Reflex 2 Frame Warp (Experimental)",
-        about: "Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/ or streamline/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
+        label: "Reflex 2.0 Warp",
+        about: "Experimental NVIDIA Reflex 2 Frame Warp (uses nvngx_latewarp.dll from the bundled third-party folder or dlss/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.",
         target: Target::FrameWarp,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
