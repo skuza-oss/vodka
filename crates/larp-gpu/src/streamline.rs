@@ -1018,7 +1018,7 @@ pub(crate) fn dlssg(on: bool, count: u32) -> Option<u32> {
 /// state; the next present's `dlssg(true, count)` call sees `GIVEN != on` and
 /// re-enables DLSS-G cleanly on frame N+1.
 pub(crate) fn dlssg_rearm(count: u32) -> Option<u32> {
-    let requested = count.clamp(1, 3);
+    let requested = count.max(1);
     let cap = STEPPED_DOWN_MAX.load(Relaxed);
     let effective = if cap > 0 { requested.min(cap) } else { requested };
     GIVEN.store(0, Relaxed);
@@ -1150,5 +1150,16 @@ mod tests {
         assert!(dlssg_result_ok(RESULT_WARN_OUT_OF_VRAM));
         assert!(!dlssg_result_ok(24)); // eErrorExceptionHandler
         assert!(!dlssg_result_ok(1));
+    }
+
+    #[test]
+    fn dlssg_rearm_keeps_the_asked_count_up_to_6x() {
+        use super::dlssg_rearm;
+        // No step-down recorded (Streamline is not loaded here): a re-arm
+        // gives back the count asked for, 4 and 5 (5x, 6x) included.
+        assert_eq!(dlssg_rearm(5), Some(5));
+        assert_eq!(dlssg_rearm(4), Some(4));
+        assert_eq!(dlssg_rearm(3), Some(3));
+        assert_eq!(dlssg_rearm(0), Some(1));
     }
 }
