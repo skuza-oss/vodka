@@ -524,6 +524,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Output display resolution.": "显示输出的分辨率。",
   "Overrides layer texture mip bias. Negative values make textures sharper.": "覆盖兼容层的纹理 Mip 偏移。负值会使纹理更清晰。",
   "Owned add-on entitlement · 9PLVSSH8849X": "已拥有的附加内容授权 · 9PLVSSH8849X",
+  "GTA+ Unlock": "GTA+ 解锁",
+  "Enable local GTA+ membership.": "启用本地 GTA+ 会员解锁。",
   "Owned add-on entitlement · 9PN4LLBR8RCH": "已拥有的附加内容授权 · 9PN4LLBR8RCH",
   "Panel": "面板",
   "Paper": "暖白纸",
