@@ -24,3 +24,11 @@ DXIL and a translation log in `--work-dir`, so a new game update can be
 processed again. The Vodka cache and AMD build's files are read, not changed.
 If the game crashes on a graphics shader, this compute-only workaround will
 not cover it; the pipeline trace can identify its hash.
+
+## Finding a crashing pipeline
+
+Set `LARP_TRACE_AMD_PIPELINES=1` on an AMD device. Each pipeline compile logs
+`AMD pipeline compile starting` with its key and shader hashes, then
+`AMD pipeline compile finished` with the same key. After a crash, the keys that
+started but did not finish are the pipelines the driver was compiling; pass
+their shader hash to `LARP_LEAVE_OUT` to confirm.

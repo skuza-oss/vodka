@@ -119,17 +119,18 @@ impl Pending {
         }
         let host = || {
             static TRACE_AMD: OnceLock<bool> = OnceLock::new();
-            if *TRACE_AMD.get_or_init(|| {
+            let trace = *TRACE_AMD.get_or_init(|| {
                 crate::host::is_amd()
                     && std::env::var_os("LARP_TRACE_AMD_PIPELINES").is_some_and(|v| v == "1")
-            }) {
+            });
+            if trace {
                 tracing::info!(
                     key = %self.key,
                     shaders = ?self.shaders.iter().map(|s| (&s.stage, &s.hash)).collect::<Vec<_>>(),
                     "AMD pipeline compile starting"
                 );
             }
-            match &self.base {
+            let made = match &self.base {
                 None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
                 Some(base) => {
                     let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
@@ -140,7 +141,11 @@ impl Pending {
                     }
                     made
                 }
+            };
+            if trace {
+                tracing::info!(key = %self.key, made = made.is_some(), "AMD pipeline compile finished");
             }
+            made
         };
         // A graphics pipeline nothing has asked for is made only for its
         // blob (released below), so not at all when its blob is there
