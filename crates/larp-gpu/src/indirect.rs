@@ -71,7 +71,7 @@ static const uint BUDGET = 1u << 27;
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
+static const uint SPLIT = 4;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -472,7 +472,7 @@ fn validate_layout(
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+pub(crate) const SPLIT: u32 = 4;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -908,5 +908,96 @@ mod tests {
             panic!("indirect SOURCE failed to compile ({e}): {msg:?}");
         }
         assert!(code.is_some());
+    }
+
+    fn parts(given: u32) -> [u32; SPLIT as usize] {
+        let x = if given <= SPLIT * PART { given } else { given.min(PART) };
+        std::array::from_fn(|part| x.saturating_sub(part as u32 * PART).min(PART))
+    }
+
+    #[test]
+    fn shader_splits_as_the_host_executes() {
+        assert!(SOURCE.contains(&format!("static const uint SPLIT = {SPLIT};")));
+        assert!(SOURCE.contains(&format!("given.x <= SPLIT * {PART}u")));
+        assert!(SOURCE.contains(&format!("min(groups.x - before, {PART}u)")));
+    }
+
+    #[test]
+    fn parts_hold_the_final_gather_at_every_render_size() {
+        for (width, height) in [(2560, 1440), (2960, 1664), (3840, 2160), (3440, 1440), (5120, 1440)] {
+            let groups = (width / 16) * (height / 16) * 8;
+            assert!(groups <= SPLIT * PART, "{width}x{height}: {groups} groups");
+        }
+    }
+
+    #[test]
+    fn every_group_runs_once_while_the_parts_hold_the_dispatch() {
+        for given in [0, 1, PART, PART + 1, 131_070, 131_071, 153_920, 259_200, SPLIT * PART] {
+            let parts = parts(given);
+            assert_eq!(parts.iter().sum::<u32>(), given);
+            assert!(parts.iter().all(|&x| x <= PART));
+            assert!(parts.windows(2).all(|pair| pair[1] == 0 || pair[0] == PART), "{given}: {parts:?}");
+        }
+        let parts = parts(SPLIT * PART + 1);
+        assert_eq!((parts[0], parts[1..].iter().sum::<u32>()), (PART, 0));
+    }
+
+    fn records_on_the_card(host: &crate::host::Host, given: u32) -> [[u32; 3]; SPLIT as usize] {
+        const BYTES: u64 = SPLIT as u64 * PART_BYTES;
+        let (src, data) = host.upload_buffer(crate::hostmem::Pool::Upload, PART_BYTES).expect("upload buffer");
+        unsafe { data.cast::<[u32; 3]>().write_unaligned([given, 1, 1]) };
+        let clamp = host.new_list().unwrap();
+        let (dst, at) = bound_split(&clamp, (&src, 0)).expect("the clamp was recorded");
+        clamp.close();
+        host.execute(&[&clamp]);
+        let mut back: Option<ID3D12Resource> = None;
+        unsafe {
+            host.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                        Width: BYTES,
+                        Height: 1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut back,
+                )
+                .unwrap();
+        }
+        let back = back.unwrap();
+        let copy = host.new_list().unwrap();
+        unsafe { copy.list.CopyBufferRegion(&back, 0, &dst, at, BYTES) };
+        copy.note_gpu_work();
+        copy.close();
+        host.execute(&[&copy]);
+        let mut records = [[0u32; 3]; SPLIT as usize];
+        unsafe {
+            let mut mapped = std::ptr::null_mut();
+            back.Map(0, None, Some(&mut mapped)).unwrap();
+            std::ptr::copy_nonoverlapping(mapped.cast::<u8>(), records.as_mut_ptr().cast::<u8>(), BYTES as usize);
+            back.Unmap(0, None);
+        }
+        clamp.release();
+        copy.release();
+        records
+    }
+
+    #[test]
+    #[ignore = "requires D3D12: the card runs the clamp"]
+    fn the_card_writes_every_group_into_one_part() {
+        let host = crate::host::host().expect("a D3D12 host");
+        for given in [131_070, 131_071, 153_920, 259_200, SPLIT * PART, SPLIT * PART + 1] {
+            let records = records_on_the_card(host, given);
+            assert_eq!(records.map(|record| record[0]), parts(given), "{given} groups: {records:?}");
+            assert!(records.iter().all(|record| record[1..] == [1, 1]), "{given} groups: {records:?}");
+        }
     }
 }
