@@ -34,6 +34,17 @@
 // taken over: a see-through triangle without a test would shadow as a solid one). The first path is
 // untouched.
 //
+// Which see-through hits the third path counts: those the game's own alpha pass counts (3d121c93c7f9a057,
+// GatherAlphaVBuffer, the candidate body of its site 1, which traces with no culling): a hit on the
+// triangle's front face unless R[r] bit 9 is set, one on its back face only where bit 8 is set and bit 9 is
+// not. Bit 8 is the material's two-sidedness. Counted in play (RTX 4090, RT sun shadows Ultra), 99% or more
+// of the third path's commits on a grating and on a fence grating had it set, and 99.5% or more of those on
+// a road marking had it clear (each looked at alone, then the fence with a marking beside it). A decal's
+// front faces out from the surface it lies on, so the sun's ray from that surface meets its back: a
+// one-sided decal no longer shadows the road under it, and a two-sided cut-out (a fence, a grating) shadows
+// from either side as before. The candidate's face comes from the program's loop (sun_note_front, in its
+// test before the site's body).
+//
 // Departures from trace_shadow_rays.hlsli's test, all ours:
 // - the texture's level is 0. The local lights' level rises with the ray's t by a factor of their pass
 //   (ShadowRaysPass.lod_scale), which the sun's programs do not have;
@@ -54,6 +65,16 @@
 
 #ifndef LARP_SUN_LEAF_ALPHA_INCLUDED
 #define LARP_SUN_LEAF_ALPHA_INCLUDED
+
+// The face of the candidate the program's loop is testing (RayQuery CandidateTriangleFrontFace), noted in its
+// test before the site's body runs; read by the third path (sun_alpha_commits).
+static bool sun_cand_front = true;
+
+bool sun_note_front(bool front)
+{
+    sun_cand_front = front;
+    return true;
+}
 
 ByteAddressBuffer sun_leaf_raw(uint i) { ByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 Texture2D<float4> sun_leaf_tex(uint i) { Texture2D<float4> r = ResourceDescriptorHeap[i]; return r; }
@@ -122,6 +143,12 @@ bool sun_alpha_commits(bool whole, uint records, uint at, uint primitive, float2
     if ((0u != (245760u & kinds)) || !(0.0f < threshold))
     {
         return whole;
+    }
+    // The third path counts a see-through hit as the game's alpha pass does (header): never with R[r] bit 9,
+    // and on the triangle's back face only where the material is two-sided (bit 8).
+    if (!whole && ((0u != (512u & kinds)) || (!sun_cand_front && (0u == (256u & kinds)))))
+    {
+        return false;
     }
     // The triangle's vertices: the primitive's word p of the buffer at R[r] +12, whose cluster header
     // (two dwords at 12 + (p >> 17 & 0x7FF0)) places the cluster's list of 16-bit vertex numbers.
