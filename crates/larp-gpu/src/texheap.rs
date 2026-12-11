@@ -59,9 +59,10 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// Top-tier block sizes. Keep the branch's compact mode below a 10 GiB local budget.
+/// Top-tier block sizes. Keep the branch's compact mode below a 10 GiB local budget
+/// at 16 MiB (4/8/16 MiB pools) to cut wasted free slack in D3D12MA heaps on 8 GB GPUs.
 const BLOCK: u64 = 64 << 20;
-const BLOCK_COMPACT: u64 = 32 << 20;
+const BLOCK_COMPACT: u64 = 16 << 20;
 
 fn select_block_size(override_mb: Option<&str>, tight_budget: bool) -> u64 {
     if let Some(raw) = override_mb
