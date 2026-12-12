@@ -447,14 +447,16 @@ impl<'a> Movie<'a> {
             let mut sprite = body.to_vec();
             let mut renamed: HashMap<u16, u16> = HashMap::new();
             for tag in tags(body, 4..body.len())? {
+                // The tag's own bytes: a field past them is the next tag's.
+                let own = body.get(..tag.body.end)?;
                 let at = match tag.code {
                     PLACE_OBJECT => tag.body.start,
-                    PLACE_OBJECT_2 if body.get(tag.body.start)? & PLACE_NAMES_CHARACTER != 0 => tag.body.start + 3,
+                    PLACE_OBJECT_2 if own.get(tag.body.start)? & PLACE_NAMES_CHARACTER != 0 => tag.body.start + 3,
                     PLACE_OBJECT_2 => continue,
                     PLACE_OBJECT_3 | DEFINE_BUTTON | DEFINE_BUTTON_2 => return None,
                     _ => continue,
                 };
-                let shape = u16_at(body, at)?;
+                let shape = u16_at(own, at)?;
                 let new = match renamed.get(&shape) {
                     Some(&new) => new,
                     None => {
@@ -714,9 +716,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT_2,
-        PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS, ShapeBody,
-        Sprite, Tag, names_movie, shape, tags,
+        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT,
+        PLACE_OBJECT_2, PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME,
+        SYMBOL_CLASS, ShapeBody, Sprite, SpriteCopy, Tag, names_movie, shape, tags,
     };
 
     fn tag(code: u16, body: &[u8]) -> Vec<u8> {
@@ -1007,6 +1009,30 @@ mod tests {
 
         assert_eq!(parsed.sprites(), None);
         assert_eq!(parsed.timeline(), None);
+    }
+
+    #[test]
+    fn a_sprite_copy_refuses_a_placement_too_short_for_its_character() {
+        // The placement's character would otherwise be read from the next
+        // tag's header, which reads as 7: the shape the movie defines.
+        for placement in [tag(PLACE_OBJECT, &[]), tag(PLACE_OBJECT_2, &[0b10, 1, 0])] {
+            let own = [placement, tag(END, &[0; 7])].concat();
+            let sprite = [&[5, 0, 1, 0][..], &own].concat();
+            let movie = movie(&[
+                tag(DEFINE_SHAPE_3, &[7, 0, 0xAA]),
+                tag(DEFINE_SPRITE, &sprite),
+                tag(END, &[]),
+            ]);
+            let parsed = Movie::parse(&movie).unwrap();
+            let copy = SpriteCopy {
+                from: &parsed,
+                sprite: 5,
+                class: b"icons.Copy".to_vec(),
+            };
+
+            assert_eq!(parsed.sprites(), None);
+            assert_eq!(parsed.with_sprite_copies(&[copy], &[]), None);
+        }
     }
 
     #[test]
