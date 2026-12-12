@@ -220,6 +220,36 @@ fn mfg_menu_marked_seen(text: &str) -> Option<String> {
     Some(lines.join("\r\n") + "\r\n")
 }
 
+/// The overlay's language: `LARP_OVERLAY_LANG` takes en / zh-CN / zh-TW only.
+/// `auto` resolves the Windows UI language (zh-Hans -> zh-CN, zh-Hant ->
+/// zh-TW, anything else English); a launcher language the overlay does not
+/// ship yet falls back to English.
+fn overlay_language(configured: &str) -> &'static str {
+    match configured {
+        "zh-CN" => "zh-CN",
+        "zh-TW" => "zh-TW",
+        "en" => "en",
+        "auto" => system_overlay_language(),
+        _ => "en",
+    }
+}
+
+#[cfg(windows)]
+fn system_overlay_language() -> &'static str {
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    if id & 0x3FF == 0x04 {
+        return match (id >> 10) & 0x3F {
+            0x02 | 0x04 => "zh-CN",
+            _ => "zh-TW",
+        };
+    }
+    "en"
+}
+
+#[cfg(not(windows))]
+fn system_overlay_language() -> &'static str {
+    "en"
+}
 fn overlay_theme_env(theme: &config::Theme) -> String {
     let mut parts = Vec::with_capacity(1 + theme.colors.len());
     parts.push(theme.preset.clone());
@@ -397,6 +427,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_MNK_BINDINGS", bindings);
     }
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+    child.env("LARP_OVERLAY_LANG", overlay_language(&config.language));
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
