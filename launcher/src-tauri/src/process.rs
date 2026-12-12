@@ -75,7 +75,17 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn ps_single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell reads U+2018, U+2019, U+201A and U+201B as a single quote too.
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// A declined UAC prompt exits 1223 (ERROR_CANCELLED), not `exit $null` (0).
@@ -1520,5 +1530,15 @@ mod tests {
         fs::write(&ini, b"[Overlay]\r\nLayoutScale=1.5\r\n").unwrap();
         prepare_command(&config, &root, Kind::Play).unwrap();
         assert_eq!(fs::read(&ini).unwrap(), b"[Overlay]\r\nLayoutScale=1.5\r\nFirstLaunchMenuShown=1\r\n");
+    }
+
+    #[test]
+    fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
+        assert_eq!(ps_single_quote(r"C:\Games\VODKA 1"), r"'C:\Games\VODKA 1'");
+        assert_eq!(ps_single_quote(r"C:\It's"), r"'C:\It''s'");
+        // PowerShell also ends a single-quoted string at U+2018, U+2019,
+        // U+201A and U+201B, and reads a doubled one as that character.
+        assert_eq!(ps_single_quote("C:\\O\u{2019}Brien"), "'C:\\O\u{2019}\u{2019}Brien'");
+        assert_eq!(ps_single_quote("\u{2018}a\u{201A}b\u{201B}"), "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'");
     }
 }
