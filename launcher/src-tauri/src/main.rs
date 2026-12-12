@@ -6,6 +6,7 @@ mod hardware;
 mod pcsetup;
 mod process;
 mod runtimes;
+mod save_import;
 mod settings;
 mod updater;
 
@@ -39,6 +40,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
     app_version: String,
+    system_language: Option<String>,
     config: Config,
     config_path: PathBuf,
     default_launch: LaunchOptions,
@@ -54,6 +56,7 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
     };
     Bootstrap {
         app_version: updater::CURRENT_VERSION.to_owned(),
+        system_language: config::system_language(),
         config,
         config_path: state.base.join("launcher-config.json"),
         default_launch: LaunchOptions::default(),
@@ -121,7 +124,7 @@ fn reset_bindings(
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
     let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
-    reply(bindings::save(&target, bindings::Bindings::default()))
+    reply(bindings::reset(&target))
 }
 
 #[tauri::command]
@@ -277,8 +280,16 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 
 #[tauri::command]
 fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
+    // Match start_process's lock order and hold both locks through the swap.
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Another launcher operation is in progress".to_owned())?;
     let _settings = state.settings_io.lock().unwrap();
-    reply(pcsetup::import_saves(&source, &data_dir))
+    if state.runner.busy() {
+        return Err("Stop the current operation before importing saves.".into());
+    }
+    reply(save_import::import_saves(&source, &data_dir))
 }
 
 #[tauri::command]
@@ -316,25 +327,50 @@ fn open_directory(path: &Path) -> Result<()> {
 #[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     let logs = state.base.join("logs");
-    reply(fs::create_dir_all(&logs).context("Creating the logs folder").and_then(|_| open_directory(&logs)))
+    reply(
+        fs::create_dir_all(&logs)
+            .context("Creating the logs folder")
+            .and_then(|_| open_directory(&logs)),
+    )
+}
+
+fn cache_folder(path: &Path) -> Result<&Path> {
+    validate_path("cacheDir", path)?;
+    ensure!(
+        path.is_dir(),
+        "The cache folder does not exist yet. Prepare shaders first."
+    );
+    Ok(path)
 }
 
 #[tauri::command]
 fn open_cache(path: PathBuf) -> Reply<()> {
-    reply((|| {
-        validate_path("cacheDir", &path)?;
-        ensure!(path.is_dir(), "The cache folder does not exist yet. Prepare shaders first.");
-        open_directory(&path)
-    })())
+    reply(cache_folder(&path).and_then(open_directory))
 }
 
 #[test]
-fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
+fn cache_folder_only_opens_existing_cache_directories() {
     let temp = tempfile::tempdir().unwrap();
-    let missing = temp.path().join("missing");
-    assert!(open_cache(missing.clone()).is_err());
-    assert!(!missing.exists());
-    assert!(open_cache(PathBuf::from(".")).is_err());
+    let path = temp.path().join("shader cache");
+    let error = cache_folder(&path).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The cache folder does not exist yet. Prepare shaders first."
+    );
+    assert!(!path.exists());
+    assert!(cache_folder(Path::new(".")).is_err());
+    assert!(cache_folder(Path::new("")).is_err());
+
+    let file = temp.path().join("file");
+    fs::write(&file, b"keep").unwrap();
+    assert!(cache_folder(&file).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+
+    fs::create_dir(&path).unwrap();
+    assert_eq!(cache_folder(&path).unwrap(), path);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    fs::write(path.join(".larp-root"), b"").unwrap();
+    assert!(cache_folder(&path).is_err());
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -352,7 +388,7 @@ fn main() {
             let portable = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
+                .filter(|dir| portable_directory(dir));
             let base = if let Some(dir) = portable {
                 dir
             } else if user_data.is_dir() {
@@ -406,4 +442,24 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
+}
+
+fn portable_directory(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+}
+
+#[test]
+fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(!portable_directory(dir));
+    let marker = dir.join("vodka-portable.txt");
+    fs::write(&marker, b"").unwrap();
+    assert!(portable_directory(dir));
+    assert!(!dir.join("launcher-config.json").exists());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(!portable_directory(dir));
+    fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
+    assert!(portable_directory(dir));
 }
