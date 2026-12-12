@@ -950,6 +950,20 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
         return "Windows ran out of virtual memory / pagefile (os error 1455): Your Windows commit limit was exhausted. Set Windows pagefile to System Managed in PC Setup (with 20+ GB free on your Windows drive), close heavy background apps, and restart Windows.".into();
     }
     match hex {
+        0xC000_001D => {
+            let site = crash_tail.lines().rev().find_map(|line| {
+                let marker = "unhandled exception 0xc000001d at ";
+                let start = line.to_ascii_lowercase().find(marker)? + marker.len();
+                let token = line[start..].split_whitespace().next()?;
+                let (module, offset) = token.rsplit_once("+0x")?;
+                (token.len() <= 120 && !module.is_empty() && u64::from_str_radix(offset, 16).is_ok())
+                    .then(|| format!(" at {token}"))
+            }).unwrap_or_default();
+            format!(
+                "{} stopped on an illegal instruction (0xC000001D){site}. If this happens again, include your CPU model and launcher.log in the report (Console → Open Logs Folder).",
+                kind.label()
+            )
+        }
         0xC000_0005 if kind == Kind::Shaders => {
             "Shader preparation crashed (0xC0000005). Click Prepare Shaders again: finished shaders are kept, so it continues where it stopped. If it keeps crashing, update your GPU driver, set your Windows pagefile to System Managed, and close other heavy apps.".into()
         }
@@ -1068,6 +1082,19 @@ mod tests {
         assert!(text.contains("internal VODKA error (0x00000065)"));
         assert!(text.contains("opt.rs:4211"));
         assert!(!text.contains("VRAM"));
+    }
+
+    #[test]
+    fn illegal_instruction_reports_the_fault_site_when_known() {
+        let code = Some(0xc000001du32 as i32);
+        let tail = "unhandled exception 0xc0000005 at old.dll+0xabc\n\
+                    larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+        let message = diagnose_exit_code(Kind::Play, code, tail);
+        assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
+        assert!(!message.contains("old.dll") && !message.contains("07 85"));
+        let no_site = diagnose_exit_code(Kind::Shaders, code, "");
+        assert!(no_site.starts_with("Prepare Shaders"));
+        assert!(no_site.contains("illegal instruction (0xC000001D)."));
     }
 
     #[test]
