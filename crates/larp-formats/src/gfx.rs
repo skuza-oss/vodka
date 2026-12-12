@@ -23,6 +23,12 @@ const PLACE_OBJECT_3: u16 = 70;
 const SYMBOL_CLASS: u16 = 76;
 const EXPORT_ASSETS: u16 = 56;
 const DO_ABC: u16 = 82;
+/// Every SWF tag that defines a character, its id first in the body: shapes,
+/// bitmaps, buttons, fonts, texts, sounds, sprites, morph shapes, video
+/// streams and binary data.
+const DEFINES_CHARACTER: [u16; 25] = [
+    2, 6, 7, 10, 11, 14, 20, 21, 22, 32, 33, 34, 35, 36, 37, 39, 46, 48, 60, 75, 83, 84, 87, 90, 91,
+];
 
 /// A tag header's length field when the real length follows as a `u32`.
 const LONG_TAG: u16 = 0x3F;
@@ -416,7 +422,7 @@ impl<'a> Movie<'a> {
         let defined = self
             .tags
             .iter()
-            .filter(|tag| matches!(tag.code, DEFINE_SHAPE_3 | DEFINE_SPRITE | DEFINE_BUTTON | DEFINE_BUTTON_2))
+            .filter(|tag| DEFINES_CHARACTER.contains(&tag.code))
             .filter_map(|tag| u16_at(self.bytes.get(tag.body.clone())?, 0));
         let named = self.classes()?.into_iter().map(|(id, _)| id);
         Some(defined.chain(named).max().unwrap_or(0))
@@ -1116,6 +1122,31 @@ mod tests {
         // No such sprite; a class name that would end its table entry early.
         assert_eq!(copied(8, b"icons.Copy"), None);
         assert_eq!(copied(6, b"icons\0Copy"), None);
+    }
+
+    #[test]
+    fn a_sprite_copy_takes_no_id_another_kind_of_character_has() {
+        // A text field (`DefineEditText`) is character 4, the id after the
+        // highest shape and sprite.
+        let movie = movie(&[
+            tag(DEFINE_SHAPE_3, &[2, 0, 0xAA]),
+            tag(DEFINE_SPRITE, &[3, 0, 1, 0, 0, 0]),
+            tag(37, &[4, 0, 0, 0, 0]),
+            tag(END, &[]),
+        ]);
+        let parsed = Movie::parse(&movie).unwrap();
+        let copy = SpriteCopy {
+            from: &parsed,
+            sprite: 3,
+            class: b"icons.Copy".to_vec(),
+        };
+
+        let copied = parsed.with_sprite_copies(&[copy], &[]).unwrap();
+
+        let copied = Movie::parse(&copied).unwrap();
+        let sprites = copied.sprites().unwrap();
+        assert_eq!(sprites.iter().map(|s| s.id).collect::<Vec<_>>(), [3, 5]);
+        assert_eq!(copied.classes(), Some(vec![(5, &b"icons.Copy"[..])]));
     }
 
     #[test]
