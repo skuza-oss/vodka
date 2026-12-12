@@ -25,7 +25,7 @@ use super::{
     A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP,
     VIEW, X, Y,
 };
-use crate::native_actions::StickContext;
+use crate::native_actions::{ON_FOOT_ACTIONS, StickContext};
 use crate::vehicle::{AutoCenterMode, Seat};
 
 /// The settings menu (F10) takes the input: the mouse rests and the cursor
@@ -56,17 +56,32 @@ pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
 
 /// Whether `vk` names a mouse button (`Mouse1`..`Mouse5` are the virtual
 /// keys 1, 2, 4, 5 and 6).
-fn is_mouse_button(vk: u8) -> bool {
+pub(crate) fn is_mouse_button(vk: u8) -> bool {
     matches!(vk, 1..=6)
 }
 
-/// The mouse buttons the window's message loop has seen down, a bit per
-/// virtual key: a press the 8 ms poll races with is still seen, and a
-/// release is the real button-up.
+// Keep down edges separately for the 8 ms pad poll and the title's native
+// vehicle aim update. A release between reads only clears the held bit.
+const PAD_PRESS: u32 = 8;
+const AIM_PRESS: u32 = 16;
 static LATCHED: AtomicU32 = AtomicU32::new(0);
 
-fn latched(vk: u8) -> bool {
-    LATCHED.load(Relaxed) & (1 << vk) != 0
+fn note_mouse_button(state: &AtomicU32, vk: u8, held: bool) {
+    let bit = 1u32 << vk;
+    if held {
+        state.fetch_or(bit | (bit << PAD_PRESS) | (bit << AIM_PRESS), Relaxed);
+    } else {
+        state.fetch_and(!bit, Relaxed);
+    }
+}
+
+fn take_presses(state: &AtomicU32, shift: u32) -> u32 {
+    let bits = state.fetch_and(!(0xff << shift), Relaxed);
+    (bits | (bits >> shift)) & 0xff
+}
+
+pub(crate) fn take_aim_presses() -> u32 {
+    take_presses(&LATCHED, AIM_PRESS)
 }
 
 /// Forgets every button: the focus is gone, so no button-up is coming.
@@ -100,10 +115,10 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
     if held && larp_gpu::pipeline::holding_input() {
         // The hold may end before the next poll sees this press.
         SWALLOWED.fetch_or(1 << vk, Relaxed);
-    } else if held {
-        LATCHED.fetch_or(1 << vk, Relaxed);
-    } else {
-        LATCHED.fetch_and(!(1 << vk), Relaxed);
+        return true;
+    }
+    note_mouse_button(&LATCHED, vk, held);
+    if !held {
         SWALLOWED.fetch_and(!(1 << vk), Relaxed);
     }
     true
@@ -207,7 +222,7 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
 /// True while mouse button `vk` (`1..=6`) is held in-world (combining `WM_*BUTTONDOWN`
 /// latching with live `GetAsyncKeyState` while respecting `SWALLOWED`, a click
 /// that brought the window to the front (`FOCUS_CLICK`) and UI focus).
-pub(crate) fn mouse_button_held(vk: u8) -> bool {
+pub(crate) fn mouse_button_held(vk: u8, presses: u32) -> bool {
     if !is_mouse_button(vk) || MENU_OPEN.load(Relaxed) || crate::mouselook::ui_mode() != UiMode::None {
         return false;
     }
@@ -215,7 +230,7 @@ pub(crate) fn mouse_button_held(vk: u8) -> bool {
         return false;
     }
     // SAFETY: plain Win32 query.
-    latched(vk) || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0
+    (presses | LATCHED.load(Relaxed)) & (1 << vk) != 0 || unsafe { GetAsyncKeyState(i32::from(vk)) } < 0
 }
 
 pub(crate) fn force_on_foot_mode() -> bool {
@@ -1333,9 +1348,6 @@ struct Mouse {
     pos_stick: [f32; 2],
     /// 0 = inactive, 1 = radial wheel, 2 = Alt right-stick, 3 = locked-camera minigame.
     pos_mode: u8,
-    /// Last instant a keyboard Right-Stick key (`I/J/K/L`) was held (1.5 s grace
-    /// window in vehicles so alternating `WASD` + `IJKL` keeps `W`/`S` on Left Stick).
-    last_look_key: Option<Instant>,
     last: Option<Instant>,
     last_motion: Option<Instant>,
     centered: bool,
@@ -1434,6 +1446,47 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
+const LT: u32 = 1 << 14;
+const RT: u32 = 1 << 15;
+
+// Source order in the title's 0x3000..0x300f controller inputs.
+const PAD_SOURCES: [u32; 16] = [
+    UP, RIGHT, DOWN, LEFT, Y, B, A, X, LEFT_SHOULDER, LT, LEFT_STICK,
+    RIGHT_SHOULDER, RT, RIGHT_STICK, VIEW, MENU,
+];
+
+#[derive(Clone, Copy, Default)]
+struct FootControls {
+    sources: [Option<u8>; ON_FOOT_ACTIONS.len()],
+    shoulder_bound: bool,
+}
+
+impl FootControls {
+    fn route(self, buttons: u32, left_trigger: f32, right_trigger: f32) -> (u32, f32, f32) {
+        let pressed = buttons
+            | if left_trigger > 0.0 { LT } else { 0 }
+            | if right_trigger > 0.0 { RT } else { 0 };
+        let mut removed = 0;
+        let mut added = 0;
+        for ((_, default), active) in ON_FOOT_ACTIONS.into_iter().zip(self.sources) {
+            let Some(active) = active.filter(|&active| active != default) else {
+                continue;
+            };
+            let from = PAD_SOURCES[usize::from(default)];
+            if pressed & from != 0 {
+                removed |= from;
+                added |= PAD_SOURCES[usize::from(active)];
+            }
+        }
+        let routed = pressed & !removed | added;
+        (
+            routed & !(LT | RT),
+            f32::from(u8::from(routed & LT != 0)),
+            f32::from(u8::from(routed & RT != 0)),
+        )
+    }
+}
+
 /// Evaluates the virtual gamepad state for the current seat, UI mode, and held keys.
 #[allow(clippy::too_many_arguments)]
 fn eval_pad(
@@ -1447,6 +1500,7 @@ fn eval_pad(
     ui_pad: PadState,
     sprint_buttons: u32,
     mouse_stick: [f32; 2],
+    foot_controls: FootControls,
 ) -> PadState {
     let in_world = ui == UiMode::None;
     // Holding D-Pad Down opens GTA VI's Quick Navigation / Camera overlay
@@ -1482,10 +1536,11 @@ fn eval_pad(
     let aiming_on_foot = in_world
         && seat == Seat::None
         && !radial_wheel
+        && !quick_nav_held
         && b.axes[0].iter().copied().any(&held);
     let suppress_shoulder_vk = if aiming_on_foot
         && b.native_actions.enabled
-        && b.native_actions.switch_shoulder != 0
+        && foot_controls.shoulder_bound
     {
         b.native_actions.switch_shoulder
     } else {
@@ -1504,8 +1559,7 @@ fn eval_pad(
                 && !(suppress_shoulder_vk != 0 && vk == suppress_shoulder_vk)
                 && held(vk)
         })
-        .fold(ui_pad.buttons, |v, &(_, bit)| v | bit)
-        | sprint_buttons;
+        .fold(0, |v, &(_, bit)| v | bit);
 
     if handbrake_active && held(b.handbrake) {
         buttons |= A;
@@ -1519,10 +1573,6 @@ fn eval_pad(
     if shoot_fallback_vk != 0 && held(shoot_fallback_vk) {
         buttons |= RIGHT_SHOULDER;
     }
-    if in_world && b.focus.iter().copied().any(&held) {
-        buttons |= LEFT_STICK | RIGHT_STICK;
-    }
-
     let axis_any = |vks: &[u8], skip_vk: &[u8]| -> f32 {
         u8::from(vks.iter().copied().any(|vk| !skip_vk.contains(&vk) && held(vk))) as f32
     };
@@ -1538,24 +1588,36 @@ fn eval_pad(
     let look_down = axis_any(&b.axes[8], &[]);
     let look_up = axis_any(&b.axes[9], &[]);
 
-    let mut left_trigger = lt_base.max(ui_pad.left_trigger);
-    let mut right_trigger = rt_base.max(ui_pad.right_trigger);
+    // A synthesized A sprint follows the active layout. The optional L3 modes
+    // explicitly request a controller stick click and are kept as configured.
+    let (routed_buttons, mut left_trigger, mut right_trigger) =
+        foot_controls.route(buttons | (sprint_buttons & A), lt_base, rt_base);
+    buttons = routed_buttons | (sprint_buttons & !A) | ui_pad.buttons;
+    left_trigger = left_trigger.max(ui_pad.left_trigger);
+    right_trigger = right_trigger.max(ui_pad.right_trigger);
+    if in_world && b.focus.iter().copied().any(&held) {
+        buttons |= LEFT_STICK | RIGHT_STICK;
+    }
     let mut left_y = move_up - move_down;
 
     if driving {
         // W / S are gas / brake, Shift / Ctrl lean (left stick Y), and Handbrake
-        // sends A (land vehicles only). In normal driving, LMB fires RB without
-        // RMB braking or strobing LB; in Cinematic Camera, RMB / LMB stay LT / RT
-        // so `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work alongside W / S.
+        // sends A (land vehicles only). The bound RT mouse buttons fire RB.
+        // VehicleAim is handled separately from the brake. Cinematic cameras
+        // keep the original triggers for the speed prompts.
         if cinematic {
             left_trigger = left_trigger.max(move_down);
             right_trigger = right_trigger.max(move_up);
         } else {
-            let lt_kb = axis_any(&b.axes[0], &[2]);
-            let rt_kb = axis_any(&b.axes[1], &[1]);
-            left_trigger = lt_kb.max(move_down).max(ui_pad.left_trigger);
-            right_trigger = rt_kb.max(move_up).max(ui_pad.right_trigger);
-            if !radial_wheel && held(1) {
+            let aim = b.native_actions.vehicle_aim;
+            let brake = b.axes[0].iter().copied().any(|vk| {
+                !is_mouse_button(vk) && !(b.native_actions.enabled && vk == aim) && held(vk)
+            });
+            let gas = b.axes[1].iter().copied().any(|vk| !is_mouse_button(vk) && held(vk));
+            left_trigger = f32::from(u8::from(brake)).max(move_down).max(ui_pad.left_trigger);
+            right_trigger = f32::from(u8::from(gas)).max(move_up).max(ui_pad.right_trigger);
+            let firing = b.axes[1].iter().copied().any(|vk| is_mouse_button(vk) && held(vk));
+            if !radial_wheel && firing {
                 buttons |= RIGHT_SHOULDER;
             }
         }
@@ -1597,9 +1659,22 @@ fn positional_mode(wheel: bool, manual: bool, locked: bool, radio: bool) -> u8 {
     }
 }
 
+fn control_seat(actual: Seat, keyboard_driving: bool, force_foot: bool, context: StickContext) -> Seat {
+    if keyboard_driving && !force_foot && context != StickContext::Minigame {
+        actual
+    } else {
+        Seat::None
+    }
+}
+
+pub(super) struct Sample {
+    pub pad: PadState,
+    pub retain_taps: bool,
+}
+
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
 /// the poll has them; `None` while off.
-pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
+pub(super) fn sample(keys: &[KeyState]) -> Option<Sample> {
     let b = load_bindings()?;
     let b = b.as_ref();
     let mut m = mouse();
@@ -1614,7 +1689,8 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         *m = Mouse::default();
         *wheel() = Wheel::default();
         crate::native_actions::clear_wheel();
-        return Some(PadState::default());
+        forget_buttons();
+        return Some(Sample { pad: PadState::default(), retain_taps: false });
     }
     if m.window != hwnd as usize {
         *m = Mouse { window: hwnd as usize, ..Default::default() };
@@ -1648,6 +1724,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     FOCUS_CLICK.fetch_and(physical, Relaxed);
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
+    let mouse_buttons = physical | take_presses(&LATCHED, PAD_PRESS);
     let ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
@@ -1656,7 +1733,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let held = |vk: u8| match vk {
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && mouse_buttons & (1 << vk) != 0,
         _ => key_held(keys, vk),
     };
 
@@ -1676,25 +1753,22 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     // holding `RightStickMouse` (`Alt`), or during a locked-camera minigame
     // (hotwiring / lockpicking / fishing), the mouse drives a positional 360°
     // virtual right stick that holds its exact angle steady when you stop moving.
-    let native_eligible = crate::mouselook::installed()
-        && crate::mouselook::menu_or_paused().is_none()
-        && !unlocked;
+    let in_world = ui == UiMode::None && crate::mouselook::menu_or_paused().is_none();
+    let native_eligible = crate::mouselook::installed() && in_world && !unlocked;
     crate::mouselook::set_captured(hwnd, native_eligible);
     let radial_wheel = crate::mouselook::radial_wheel_active();
     let rs_mouse = native_eligible && rs_mouse_held;
     crate::mouselook::set_right_stick_override(rs_mouse);
     let true_cinematic = crate::vehicle::is_true_cinematic_camera_active();
-    // Share the seat lookup with driving below. Most contexts need no extra query.
-    let current_seat = std::cell::LazyCell::new(crate::vehicle::seat);
-    let context = crate::native_actions::right_stick_context(|| *current_seat);
-    let native_minigame =
-        ui == UiMode::None && !unlocked && !radial_wheel && context == StickContext::Minigame;
-    let camera_locked = native_minigame
-        || (context == StickContext::Idle
-            && native_eligible
-            && !radial_wheel
-            && !true_cinematic
-            && crate::mouselook::camera_locked_for_minigame());
+    let actual_seat = if in_world { crate::vehicle::seat() } else { Seat::None };
+    let context = crate::native_actions::right_stick_context(|| actual_seat);
+    let aiming = b.axes[0].iter().copied().any(&held);
+    let camera_locked = in_world && !unlocked && !radial_wheel
+        && (context == StickContext::Minigame
+            || (actual_seat == Seat::None && !aiming && !true_cinematic
+                && (context == StickContext::Inferred
+                    || (context == StickContext::Idle && native_eligible
+                        && crate::mouselook::camera_locked_for_minigame()))));
     let pos_mode = positional_mode(
         radial_wheel && (native_eligible || (!crate::mouselook::installed() && !unlocked && ui == UiMode::None)),
         rs_mouse || (!crate::mouselook::installed() && !unlocked && rs_mouse_held),
@@ -1735,7 +1809,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         m.update_positional_stick(delta, b.sensitivity);
     } else if unlocked || (crate::mouselook::installed() && !crate::mouselook::captured()) {
         // A menu or F6 unlock: the cursor is the title's and the player's, not the look's.
-        *m = Mouse { window: hwnd as usize, last_look_key: m.last_look_key, ..Default::default() };
+        *m = Mouse { window: hwnd as usize, ..Default::default() };
     } else if elapsed >= Duration::from_millis(8) {
         m.pos_stick = [0.0; 2];
         m.pos_mode = 0;
@@ -1746,38 +1820,36 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         m.last = Some(now);
     }
 
-    // In vehicles, yield driving remaps back to pure 360° WASD Left Stick while
-    // actively in a two-stick minigame (holding Alt, using I/J/K/L within 1.5 s,
-    // or when the gameplay camera is locked outside Cinematic/scripted driving —
-    // scripted/cinematic vehicle cameras already pass W/S to left_y in eval_pad).
-    let look_keys_held = ui == UiMode::None
-        && b.axes[6..10].iter().any(|vks| vks.iter().copied().any(&held));
-    if look_keys_held {
-        m.last_look_key = Some(now);
-    }
-    let look_keys_recent = look_keys_held
-        || m.last_look_key
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500));
+    // A stalled camera or an unknown stick mapping cannot establish that
+    // driving ended. Only a known minigame or an explicit override takes WASD.
     let any_cinematic = crate::vehicle::is_cinematic_camera_active();
-    let minigame_override =
-        rs_mouse_held || look_keys_recent || native_minigame || (camera_locked && !any_cinematic);
-
-    let seat = if ui == UiMode::None
-        && !FORCE_ON_FOOT_MODE.load(Relaxed)
-        && !minigame_override
-        && crate::vehicle::keyboard_driving()
-    {
-        *current_seat
-    } else {
-        Seat::None
-    };
+    let minigame_override = rs_mouse_held || context == StickContext::Minigame;
+    let seat = control_seat(
+        actual_seat, crate::vehicle::keyboard_driving(), force_on_foot_mode() || rs_mouse_held, context,
+    );
     let driving = matches!(seat, Seat::Driver | Seat::BoatDriver);
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
     let moving = b.axes[2..6].iter().any(|vks| vks.iter().copied().any(&held));
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
 
-    Some(eval_pad(
+    let quick_nav = b.buttons.iter().any(|&(vk, bit)| bit == DOWN && vk != 0 && held(vk));
+    let on_foot = in_world
+        && crate::vehicle::in_world()
+        && actual_seat == Seat::None
+        && !any_cinematic
+        && !minigame_override
+        && !radial_wheel
+        && !quick_nav;
+    let foot_controls = if on_foot {
+        FootControls {
+            sources: crate::native_actions::on_foot_sources(),
+            shoulder_bound: crate::native_actions::shoulder_bound(),
+        }
+    } else {
+        FootControls::default()
+    };
+    let pad = eval_pad(
         b,
         held,
         keys,
@@ -1788,7 +1860,9 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         ui_pad,
         sprint_buttons,
         m.stick,
-    ))
+        foot_controls,
+    );
+    Some(Sample { pad, retain_taps: on_foot && !unlocked })
 }
 
 
@@ -2231,6 +2305,100 @@ mod tests {
     }
 
     #[test]
+    fn mouse_press_between_polls_reaches_both_consumers_once() {
+        let buttons = AtomicU32::new(0);
+        note_mouse_button(&buttons, 2, true);
+        note_mouse_button(&buttons, 2, false);
+        for reader in [PAD_PRESS, AIM_PRESS] {
+            assert_eq!(take_presses(&buttons, reader), 1 << 2);
+            assert_eq!(take_presses(&buttons, reader), 0);
+        }
+        note_mouse_button(&buttons, 2, true);
+        for reader in [AIM_PRESS, PAD_PRESS, PAD_PRESS, AIM_PRESS] {
+            assert_eq!(take_presses(&buttons, reader), 1 << 2);
+        }
+        note_mouse_button(&buttons, 2, false);
+        assert_eq!(take_presses(&buttons, PAD_PRESS), 0);
+    }
+
+    #[test]
+    fn vehicle_controls_survive_camera_changes_and_resume_after_override() {
+        let bindings = stock_bindings();
+        for driver in [Seat::Driver, Seat::BoatDriver] {
+            for (key, expected) in [(b'W', (0.0, 1.0)), (b'S', (1.0, 0.0))] {
+                for context in [
+                    StickContext::Idle,
+                    StickContext::Inferred,
+                    StickContext::Radio,
+                    StickContext::Minigame,
+                    StickContext::Idle,
+                ] {
+                    let seat = control_seat(driver, true, false, context);
+                    let pad = eval_pad(
+                        &bindings, |vk| vk == key, &[], seat, false, false,
+                        UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default(),
+                    );
+                    let triggers = if context == StickContext::Minigame { (0.0, 0.0) } else { expected };
+                    assert_eq!((pad.left_trigger, pad.right_trigger), triggers);
+                }
+            }
+            assert_eq!(control_seat(driver, false, false, StickContext::Idle), Seat::None);
+            assert_eq!(control_seat(driver, true, true, StickContext::Idle), Seat::None);
+        }
+    }
+
+    #[test]
+    fn on_foot_keys_follow_the_active_pad_layout() {
+        let b = stock_bindings();
+        let alternate = FootControls {
+            sources: [Some(10), Some(7), Some(6), Some(5), None, Some(8)],
+            ..Default::default()
+        };
+        let press = |vk, foot_controls| {
+            let keys = [ks(vk)];
+            eval_pad(
+                &b, |vk| key_held(&keys, vk), &keys, Seat::None, false, false,
+                UiMode::None, PadState::default(), 0, [0.0; 2], foot_controls,
+            )
+        };
+        assert_eq!(press(b'R', alternate).buttons, X);
+        assert_eq!(press(0xa2, alternate).buttons, B);
+        assert_eq!(press(0xa0, alternate).buttons, LEFT_STICK);
+        assert_eq!(press(0x20, alternate).buttons, A);
+        let aim = press(2, alternate);
+        assert_eq!(aim.buttons, LEFT_SHOULDER);
+        assert_eq!(aim.left_trigger, 0.0);
+        assert_eq!(press(0x14, alternate).buttons, LEFT_STICK | RIGHT_STICK);
+
+        let stock = FootControls::default();
+        assert_eq!(press(b'R', stock).buttons, B);
+        assert_eq!(press(0xa2, stock).buttons, LEFT_STICK);
+        assert_eq!(press(2, stock).left_trigger, 1.0);
+        assert_eq!(press(b'X', stock).buttons, X);
+    }
+
+    #[test]
+    fn remapped_mouse_aim_and_fire_are_separate_from_vehicle_throttle() {
+        let b = parse(
+            "MoveUp = W\nMoveDown = S\nLT = Mouse4, K\nRT = Mouse5\nVehicleAim = Mouse4\n",
+        ).expect("custom vehicle bindings parse");
+        let drive = |held_keys: &[u8], seat| {
+            eval_pad(
+                &b, |vk| held_keys.contains(&vk), &[], seat, false, false,
+                UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default(),
+            )
+        };
+        for seat in [Seat::Driver, Seat::BoatDriver] {
+            let aim = drive(&[5, b'W'], seat);
+            assert_eq!((aim.buttons, aim.left_trigger, aim.right_trigger), (0, 0.0, 1.0));
+            let fire = drive(&[6, b'S'], seat);
+            assert_eq!((fire.buttons, fire.left_trigger, fire.right_trigger), (RIGHT_SHOULDER, 1.0, 0.0));
+            assert_eq!(drive(&[1], seat).buttons, 0);
+            assert_eq!(drive(&[b'K'], seat).left_trigger, 1.0);
+        }
+    }
+
+    #[test]
     fn parse_supports_extended_keys_and_vehicle_options() {
         let b = parse(
             "KeyboardDriving = 0\n\
@@ -2257,7 +2425,7 @@ mod tests {
             let keys = [ks(vk)];
             eval_pad(
                 b, |key| key_held(&keys, key), &keys, Seat::Driver, false, false,
-                UiMode::None, PadState::default(), 0, [0.0; 2],
+                UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default(),
             )
         };
         for ctrl in [0xA2, 0xA3] {
@@ -2277,7 +2445,7 @@ mod tests {
         let b = stock_bindings();
         let keys = [ks(b'W'), ks(0xA0), ks(0x20)];
         let held = |vk: u8| key_held(&keys, vk);
-        let pad = eval_pad(&b, held, &keys, Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let pad = eval_pad(&b, held, &keys, Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(pad.right_trigger, 1.0);
         assert_eq!(pad.left_trigger, 0.0);
         assert_eq!(pad.left_y, 1.0);
@@ -2295,20 +2463,21 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(lean_only.left_y, 1.0);
         assert_eq!(lean_only.buttons, 0, "Shift leans while driving without triggering A handbrake");
 
         // Normal driving: LMB fires RB, RMB does not brake or press LB.
-        let lmb = eval_pad(&b, |vk| vk == 1, &[], Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let lmb = eval_pad(&b, |vk| vk == 1, &[], Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(lmb.buttons, RIGHT_SHOULDER);
         assert_eq!(lmb.right_trigger, 0.0);
-        let rmb = eval_pad(&b, |vk| vk == 2, &[], Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let rmb = eval_pad(&b, |vk| vk == 2, &[], Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(rmb.buttons, 0);
         assert_eq!(rmb.left_trigger, 0.0);
 
         // Radial wheel suppresses LMB -> RB.
-        let wheel = eval_pad(&b, |vk| vk == 1, &[], Seat::Driver, false, true, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let wheel = eval_pad(&b, |vk| vk == 1, &[], Seat::Driver, false, true, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(wheel.buttons, 0);
 
         // Cinematic Camera: Space yields back to X (Auto Drive), LMB/RMB stay RT/LT.
@@ -2323,6 +2492,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(cin.buttons, X);
         assert_eq!((cin.left_trigger, cin.right_trigger), (1.0, 1.0));
@@ -2341,6 +2511,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(qnav.right_trigger, 1.0);
         assert_eq!(qnav.buttons, DOWN | X, "Hold Down + Space sends X for CAMERA 1/2/3, not A handbrake");
@@ -2357,6 +2528,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(lit_x.buttons, X);
     }
@@ -2423,7 +2595,7 @@ mod tests {
         let b = stock_bindings();
         let keys = [ks(b'W'), ks(0x20)];
         let held = |vk: u8| key_held(&keys, vk);
-        let pad = eval_pad(&b, held, &keys, Seat::BoatDriver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let pad = eval_pad(&b, held, &keys, Seat::BoatDriver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(pad.right_trigger, 1.0);
         assert_eq!(pad.buttons, X, "Boats keep Space as X for boat-to-boat jump");
     }
@@ -2431,15 +2603,15 @@ mod tests {
     #[test]
     fn aircraft_pilot_maps_q_e_to_x_b_yaw_and_space_to_shoot_and_focus() {
         let b = stock_bindings();
-        let q = eval_pad(&b, |vk| vk == b'Q', &[ks(b'Q')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let q = eval_pad(&b, |vk| vk == b'Q', &[ks(b'Q')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(q.buttons, X);
-        let e = eval_pad(&b, |vk| vk == b'E', &[ks(b'E')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let e = eval_pad(&b, |vk| vk == b'E', &[ks(b'E')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(e.buttons, B);
-        let right = eval_pad(&b, |vk| vk == 39, &[ks(39)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let right = eval_pad(&b, |vk| vk == 39, &[ks(39)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(right.buttons, RIGHT);
-        let space = eval_pad(&b, |vk| vk == 0x20, &[ks(0x20)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let space = eval_pad(&b, |vk| vk == 0x20, &[ks(0x20)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(space.buttons, RIGHT_SHOULDER);
-        let focus = eval_pad(&b, |vk| vk == 0x14, &[ks(0x14)], Seat::None, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        let focus = eval_pad(&b, |vk| vk == 0x14, &[ks(0x14)], Seat::None, false, false, UiMode::None, PadState::default(), 0, [0.0; 2], FootControls::default());
         assert_eq!(focus.buttons, LEFT_STICK | RIGHT_STICK);
 
         // Hold D-Pad Down in aircraft yields Space -> X (CAMERA 1/2/3) and Q -> RB (MARKERS).
@@ -2454,6 +2626,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
     }
@@ -2597,6 +2770,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert!((diag.left_x.hypot(diag.left_y) - 1.0).abs() < 1e-4);
 
@@ -2612,6 +2786,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(cin_ws.right_trigger, 1.0);
         assert_eq!(cin_ws.left_y, 1.0);
@@ -2642,6 +2817,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls { shoulder_bound: true, ..Default::default() },
         );
         assert_eq!(aim_x.left_trigger, 1.0);
         assert_eq!(aim_x.buttons & X, 0, "X must not send Xbox X while aiming on foot");
@@ -2658,6 +2834,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(aim_space.buttons & X, X);
 
@@ -2673,6 +2850,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(walk_x.buttons & X, X);
 
@@ -2692,6 +2870,7 @@ mod tests {
             PadState::default(),
             0,
             [0.0; 2],
+            FootControls::default(),
         );
         assert_eq!(off_aim_x.buttons & X, X);
     }
