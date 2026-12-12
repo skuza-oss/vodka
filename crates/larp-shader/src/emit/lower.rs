@@ -74,6 +74,10 @@ fn host_float_bits_gating_and_legacy_mul_shortcut() {
     assert_eq!(resolve_host_float_bits(0b111, true), 0b111);
     assert_eq!(resolve_host_float_bits(0b101, true), 0b101);
     assert_eq!(resolve_host_float_bits(0xff, true), 0b111);
+    // Unset: on under Wine, off on native Windows; still NVIDIA only.
+    assert_eq!(resolve_host_float_bits(default_host_float_bits(true), true), 0b111);
+    assert_eq!(resolve_host_float_bits(default_host_float_bits(true), false), 0);
+    assert_eq!(resolve_host_float_bits(default_host_float_bits(false), true), 0);
 
     let prev = set_test_host_float_bits(Some(0b010));
     let mut m = Module::default();
@@ -2842,9 +2846,41 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
     if is_nvidia { raw_bits & 0b111 } else { 0 }
 }
 
+/// The bits [`host_float_bits`] takes when `LARP_HOST_FLOAT` is unset: all three under
+/// Wine/Proton, none elsewhere.
+pub(crate) fn default_host_float_bits(on_wine: bool) -> u32 {
+    if on_wine { 0b111 } else { 0 }
+}
+
+/// Whether this process runs under Wine (ntdll exports `wine_get_version`), as `larp-gpu`'s
+/// `host::on_wine` tells.
+fn on_wine() -> bool {
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+            // SAFETY: plain lookups in ntdll, always loaded.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+                !ntdll.is_null()
+                    && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
-/// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
+/// bit 2: med3 clamp), on NVIDIA only. `LARP_HOST_FLOAT=1`/`on` (or bitmask `1..7`)
+/// turns them on, `=0`/`off` off. Unset, they are on under Wine/Proton, where
+/// vkd3d-proton's dxil-spirv turns the exact forms into much longer SPIR-V, and off on
+/// native Windows so its shader caches and default lowering stay unchanged
+/// ([`default_host_float_bits`]). The bits are part of the shader cache and warm
+/// manifest identity.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
@@ -2864,7 +2900,7 @@ pub fn host_float_bits() -> u32 {
                     s.parse::<u32>().ok().map(|b| b & 0b111)
                 }
             })
-            .unwrap_or(0)
+            .unwrap_or_else(|| default_host_float_bits(on_wine()))
     });
     resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))
 }
