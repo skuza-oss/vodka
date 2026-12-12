@@ -527,12 +527,15 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   savingCount++
   settingsRequest++
   updateSyncPill()
+  const request = settingsRequest
   const dataDir = config.paths.dataDir
   const write = settingsQueue.then(() => invoke<Values>('save_settings', { dataDir, changes: batch }))
   let failed = false
   settingsQueue = write
     .then(result => {
-      values = result
+      // A later write is already queued: its reply is the complete one. This reply
+      // predates it and would put the old value of that setting back on screen.
+      if (request === settingsRequest) values = result
       if (flashLabel) flashSaved(t('Saved · {0}', t(flashLabel)))
     })
     .catch(error => {
