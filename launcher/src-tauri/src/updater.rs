@@ -230,8 +230,30 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// RecompLauncher sets `RECOMPLAUNCHER=1` for every program it starts.
+fn managed_by_recomplauncher() -> bool {
+    std::env::var_os("RECOMPLAUNCHER").is_some_and(|value| value == "1")
+}
+
 /// The latest release, from GitHub or, when GitHub fails, from the mirror.
 pub fn check() -> Result<UpdateInfo> {
+    // RecompLauncher installs and updates VODKA from its releases. A self-update would replace
+    // files under it and break its version tracking, so report "up to date" and download
+    // nothing when it started this launcher. `install_and_restart` checks first, so it stops here too.
+    if managed_by_recomplauncher() {
+        return Ok(UpdateInfo {
+            current_version: CURRENT_VERSION.to_owned(),
+            latest_version: CURRENT_VERSION.to_owned(),
+            update_available: false,
+            release_name: String::new(),
+            release_url: String::new(),
+            notes: "RecompLauncher keeps VODKA up to date.".to_owned(),
+            asset_url: None,
+            asset_size: None,
+            checksums_url: None,
+            source: "RecompLauncher".to_owned(),
+        });
+    }
     match check_source(Source::GitHub) {
         Ok(info) => Ok(info),
         Err(github) => check_source(Source::Mirror).map_err(|mirror| {
@@ -451,7 +473,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     match (first, second) {
         (
             "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
-            | "CHANGELOG.md",
+            | "CHANGELOG.md" | "recomplauncher.json",
             None,
         ) => Some(clean),
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
@@ -741,6 +763,8 @@ mod tests {
             zw.write_all(b"NEW-VODKA-CORE").unwrap();
             zw.start_file("vodka-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
+            zw.start_file("recomplauncher.json", opts).unwrap();
+            zw.write_all(b"NEW-MANIFEST").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
             zw.write_all(b"SHADER").unwrap();
@@ -760,6 +784,10 @@ mod tests {
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("recomplauncher.json")).unwrap(),
+            b"NEW-MANIFEST"
         );
         // User data untouched!
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
