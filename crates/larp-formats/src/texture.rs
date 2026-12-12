@@ -2019,6 +2019,256 @@ mod tests {
     }
 
     #[test]
+    fn formats_give_their_element_and_whether_stencil_is_a_plane() {
+        let of = |bytes, block, stencil| {
+            Some(Format {
+                bytes,
+                block,
+                stencil,
+            })
+        };
+        // R32G32B32A32_FLOAT, R8G8B8A8_UNORM, R8_UNORM, B5G6R5_UNORM.
+        assert_eq!(format(2), of(16, 1, false));
+        assert_eq!(format(28), of(4, 1, false));
+        assert_eq!(format(61), of(1, 1, false));
+        assert_eq!(format(85), of(2, 1, false));
+        // D32_FLOAT_S8X24_UINT, D24_UNORM_S8_UINT; D32_FLOAT and D16_UNORM
+        // have no stencil.
+        assert_eq!(format(20), of(4, 1, true));
+        assert_eq!(format(45), of(4, 1, true));
+        assert_eq!(format(40), of(4, 1, false));
+        assert_eq!(format(55), of(2, 1, false));
+        // BC1, BC4 in 8-byte blocks; BC3, BC5, BC7 in 16-byte ones.
+        assert_eq!(format(71), of(8, 4, false));
+        assert_eq!(format(80), of(8, 4, false));
+        assert_eq!(format(77), of(16, 4, false));
+        assert_eq!(format(83), of(16, 4, false));
+        assert_eq!(format(98), of(16, 4, false));
+        // UNKNOWN, R32G32B32_FLOAT, R1_UNORM, R8G8_B8G8_UNORM, NV12.
+        for dxgi in [0, 6, 66, 68, 103] {
+            assert_eq!(format(dxgi), None);
+        }
+    }
+
+    fn texture(dimension: Dimension, size: [u32; 3], mips: u32, format: u32) -> TextureDesc {
+        TextureDesc {
+            dimension,
+            width: size[0],
+            height: size[1],
+            depth_or_array: size[2],
+            mips,
+            format,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_S,
+        }
+    }
+
+    #[test]
+    fn a_stencil_plane_follows_the_depth_plane_at_its_own_alignment() {
+        // D24_UNORM_S8_UINT: 4-byte depth in 128x128 blocks, 1-byte stencil
+        // in 256x256 ones.
+        let d = texture(Dimension::Tex2d, [200, 64, 1], 1, 45);
+
+        let tiled = Texture::new(&d).unwrap();
+        let linear = Texture::new(&TextureDesc {
+            swizzle: Swizzle::LINEAR,
+            ..d
+        })
+        .unwrap();
+
+        let planes = |t: &Texture| -> Vec<(u64, bool, u32, u64)> {
+            t.planes
+                .iter()
+                .map(|p| {
+                    (
+                        p.offset,
+                        p.stencil,
+                        p.layout.desc.element_bytes,
+                        p.layout.size,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            planes(&tiled),
+            [(0, false, 4, 2 << 16), (2 << 16, true, 1, 1 << 16)]
+        );
+        assert_eq!((tiled.size, tiled.alignment), (3 << 16, 1 << 16));
+        // Rows of 256 bytes or a multiple: 200 texels take 1024 and 256.
+        assert_eq!(
+            planes(&linear),
+            [(0, false, 4, 64 * 1024), (64 * 1024, true, 1, 64 * 256)]
+        );
+        assert_eq!((linear.size, linear.alignment), (64 * 1280, 256));
+        // D32_FLOAT is one plane.
+        let depth_only = Texture::new(&TextureDesc { format: 40, ..d }).unwrap();
+        assert_eq!(planes(&depth_only), [(0, false, 4, 2 << 16)]);
+    }
+
+    #[test]
+    fn no_mip_count_means_the_full_chain_of_the_largest_side() {
+        let mips = |d: TextureDesc| Texture::new(&d).map(|t| t.planes[0].layout.desc.mips);
+
+        assert_eq!(mips(texture(Dimension::Tex2d, [64, 5, 1], 0, 28)), Ok(7));
+        assert_eq!(mips(texture(Dimension::Tex2d, [1, 1, 1], 0, 28)), Ok(1));
+        assert_eq!(mips(texture(Dimension::Tex2d, [100, 300, 1], 0, 28)), Ok(9));
+        // An array's size is no side; a 3D texture's depth is.
+        assert_eq!(mips(texture(Dimension::Tex2d, [4, 4, 64], 0, 28)), Ok(3));
+        assert_eq!(mips(texture(Dimension::Tex3d, [4, 4, 64], 0, 28)), Ok(7));
+        assert_eq!(mips(texture(Dimension::Tex2d, [64, 64, 1], 3, 28)), Ok(3));
+        // A format without a layout, and no size.
+        assert_eq!(
+            mips(texture(Dimension::Tex2d, [64, 64, 1], 1, 6)),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            mips(texture(Dimension::Tex2d, [0, 64, 1], 0, 28)),
+            Err(Error::Invalid)
+        );
+    }
+
+    #[test]
+    fn descriptions_that_make_no_texture_are_refused() {
+        let good = desc(Dimension::Tex2d, [64, 64, 1], 1, 4, 1, Swizzle::SW_64KB_S);
+        assert!(Layout::new(&good).is_ok());
+        let bad = [
+            Desc { width: 0, ..good },
+            Desc {
+                height: MAX_EXTENT + 1,
+                ..good
+            },
+            Desc { depth: 0, ..good },
+            Desc { mips: 0, ..good },
+            Desc {
+                mips: MAX_MIPS + 1,
+                ..good
+            },
+            Desc {
+                element_bytes: 3,
+                ..good
+            },
+            Desc {
+                element_bytes: 32,
+                ..good
+            },
+            Desc { block: 2, ..good },
+            Desc { samples: 3, ..good },
+            Desc {
+                samples: 16,
+                ..good
+            },
+            // Multisampling is for 2D textures without mips.
+            Desc {
+                samples: 4,
+                mips: 2,
+                ..good
+            },
+            Desc {
+                samples: 4,
+                dimension: Dimension::Tex3d,
+                ..good
+            },
+            Desc {
+                dimension: Dimension::Tex1d,
+                ..good
+            },
+            // No such mode, and one a 3D texture cannot use.
+            Desc {
+                swizzle: Swizzle(3),
+                ..good
+            },
+            Desc {
+                dimension: Dimension::Tex3d,
+                swizzle: Swizzle::SW_256B_S,
+                ..good
+            },
+        ];
+        for d in bad {
+            assert_eq!(Layout::new(&d), Err(Error::Invalid), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn positions_outside_a_mip_and_xor_modes_have_no_offset() {
+        let d = desc(Dimension::Tex2d, [64, 32, 2], 3, 4, 1, Swizzle::SW_64KB_S);
+        let layout = Layout::new(&d).unwrap();
+
+        assert!(layout.offset(2, 15, 7, 1).is_ok());
+        assert_eq!(layout.offset(2, 16, 7, 1), Err(Error::Invalid));
+        assert_eq!(layout.offset(2, 15, 8, 1), Err(Error::Invalid));
+        assert_eq!(layout.offset(2, 15, 7, 2), Err(Error::Invalid));
+        assert_eq!(layout.offset(3, 0, 0, 0), Err(Error::Invalid));
+        assert_eq!(
+            (layout.subresource_depth(2), layout.subresource_depth(3)),
+            (1, 0)
+        );
+
+        let xor = Layout::new(&Desc {
+            swizzle: Swizzle::SW_64KB_S_X,
+            ..d
+        })
+        .unwrap();
+        assert!(!xor.addressable());
+        assert_eq!(xor.size, layout.size);
+        assert_eq!(xor.offset(0, 0, 0, 0), Err(Error::Unsupported));
+        assert_eq!(xor.offset(0, 64, 0, 0), Err(Error::Invalid));
+        let mut linear = [0; 64 * 32 * 4];
+        let tiled = vec![0; xor.size as usize];
+        assert_eq!(
+            xor.detile(&tiled, 0, 0, &mut linear, 256, 0),
+            Err(Error::Unsupported)
+        );
+    }
+
+    #[test]
+    fn copies_refuse_buffers_and_pitches_too_small_for_the_mip() {
+        let d = desc(Dimension::Tex2d, [64, 32, 2], 1, 4, 1, Swizzle::SW_4KB_S);
+        let layout = Layout::new(&d).unwrap();
+        let mut tiled = vec![0; layout.size as usize];
+        let mut linear = vec![0; 256 * 32];
+
+        assert_eq!(layout.detile(&tiled, 0, 1, &mut linear, 256, 0), Ok(()));
+        assert_eq!(layout.tile(&mut tiled, 0, 1, &linear, 256, 0), Ok(()));
+        // No such mip or slice.
+        assert_eq!(
+            layout.detile(&tiled, 1, 0, &mut linear, 256, 0),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            layout.detile(&tiled, 0, 2, &mut linear, 256, 0),
+            Err(Error::Invalid)
+        );
+        // Rows closer than their bytes, and rows that leave the buffer: the
+        // last one needs only its own bytes.
+        let too_small = Err(Error::TooSmall);
+        assert_eq!(layout.detile(&tiled, 0, 0, &mut linear, 255, 0), too_small);
+        assert_eq!(layout.detile(&tiled, 0, 0, &mut linear, 257, 0), too_small);
+        assert_eq!(
+            layout.detile(&tiled, 0, 0, &mut linear, usize::MAX, 0),
+            too_small
+        );
+        let last = 31 * 256 + 255;
+        assert_eq!(
+            layout.detile(&tiled, 0, 0, &mut linear[..last], 256, 0),
+            too_small
+        );
+        assert_eq!(
+            layout.tile(&mut tiled, 0, 0, &linear[..last], 256, 0),
+            too_small
+        );
+        // Tiled memory short of the texture.
+        let short = layout.size as usize - 1;
+        assert_eq!(
+            layout.detile(&tiled[..short], 0, 0, &mut linear, 256, 0),
+            too_small
+        );
+        assert_eq!(
+            layout.tile(&mut tiled[..short], 0, 0, &linear, 256, 0),
+            too_small
+        );
+    }
+
+    #[test]
     #[ignore = "benchmark"]
     fn texture_detile_tile_throughput() {
         use std::hint::black_box;
