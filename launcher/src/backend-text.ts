@@ -9,6 +9,7 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^(.*)\. VODKA is tuned and tested on NVIDIA only\.$/, '{0}. VODKA is tuned and tested on NVIDIA only.'],
   [/^Version ([\d.]+)\. Older than ([\d.]+): update for DLSS 4 \/ Frame Generation and fewer driver resets\.$/, 'Version {0}. Older than {1}: update for DLSS 4 / Frame Generation and fewer driver resets.'],
   [/^Version ([\d.]+)\.$/, 'Version {0}.'],
+  [/^DirectX Raytracing tier ([\d.]+): supported\.$/, 'DirectX Raytracing tier {0}: supported.'],
   [/^Matches the recommendation for (\d+) GB: (.+)\.$/, 'Matches the recommendation for {0} GB: {1}.'],
   [/^Recommended for (\d+) GB: (.+)\.$/, 'Recommended for {0} GB: {1}.'],
   [/^Missing: (.+)\. Re-copy your game dump\.$/, 'Missing: {0}. Re-copy your game dump.'],
