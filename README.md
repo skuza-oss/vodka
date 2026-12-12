@@ -229,6 +229,21 @@ To package a clean checkout, run the release script. For a local test build with
 
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with `vodka-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
+The script stops if the version differs between `launcher/src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `launcher/package.json` and the newest `CHANGELOG.md` heading. Set `MAKENSIS` if `makensis.exe` is not on `PATH` or in the default NSIS folder.
+
+To build without packaging, run the same steps by hand. `rust-toolchain.toml` pins Rust 1.98.1 with the `x86_64-pc-windows-msvc` target, rustfmt and clippy.
+
+```powershell
+cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+cd launcher
+pnpm install --frozen-lockfile
+pnpm run build
+cd src-tauri
+cargo build --release --locked
+```
+
+The first command writes `target\x86_64-pc-windows-msvc\release\vodka.exe` and compiles the replacement shaders into `target\shader-replace\`, where that executable looks for them. Keep `--target`: a `vodka.exe` in `target\release\` does not find that folder unless `LARP_SHADER_REPLACE` names it. The launcher builds as `larp-launcher.exe`. The release script copies it as `vodka-launcher.exe`. For a build with debug-level logs and the debugging switches, use `cargo build --profile diag -p larp --features diagnostics --target x86_64-pc-windows-msvc`.
+
 ## License and credits
 
 VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
