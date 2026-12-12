@@ -1380,8 +1380,8 @@ fn eval_pad(
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, _)| {
-            !(driving && lean_key(vk))
+        .filter(|&&(vk, bit)| {
+            !(driving && lean_key(vk) && bit != LEFT_STICK)
                 && !(handbrake_active && vk == b.handbrake)
                 && !(yaw_left_vk != 0 && vk == yaw_left_vk)
                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
@@ -1905,6 +1905,22 @@ mod tests {
         assert_eq!(b.aircraft_yaw_left, 5);
         assert_eq!(b.aircraft_yaw_right, 6);
         assert_eq!(b.right_stick_mouse, 0xA4);
+    }
+
+    #[test]
+    fn driving_allows_left_stick_click_on_lean_keys() {
+        let press = |b: &Bindings, vk| {
+            let keys = [ks(vk)];
+            eval_pad(b, |key| key_held(&keys, key), &keys, Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2])
+        };
+        for ctrl in [0xA2, 0xA3] {
+            let pad = press(&stock_bindings(), ctrl);
+            assert_eq!(pad.buttons, LEFT_STICK);
+            assert_eq!(pad.left_y, -1.0);
+        }
+        let custom = parse("LS = Shift\nA = Shift\n").unwrap();
+        assert_eq!(press(&custom, 0xA0).buttons, LEFT_STICK);
+        assert_eq!(press(&custom, 0xA2).buttons, 0);
     }
 
     #[test]
