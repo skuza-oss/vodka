@@ -2765,10 +2765,11 @@ mod backbuffer_budget_tests {
 
     #[test]
     fn budgets_at_16_10_hold_the_larger_ui_plane() {
-        // The output's two buffers and the UI plane's two at 3840x2400 (30x19 tiles of 64 KiB).
+        // The output's two buffers and the UI plane's two at 3840x2400, or
+        // 3878x2424 (31x19 tiles) with the native-scale pause map adjustment.
         assert_eq!(backbuffer_budget_for(2560, 1600), Some(0x0680_0000));
         assert_eq!(backbuffer_budget_for(1920, 1200), Some(0x05A0_0000));
-        assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0900_0000));
+        assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0920_0000));
     }
 
     #[test]
