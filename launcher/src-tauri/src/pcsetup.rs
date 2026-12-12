@@ -91,9 +91,13 @@ fn parse_reg_value(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let line = line.trim();
         let rest = line.strip_prefix(name)?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
         let rest = rest.trim_start();
-        let (_kind, data) = rest.split_once(char::is_whitespace)?;
-        Some(data.trim().to_owned())
+        // An empty value has nothing after its type.
+        let (kind, data) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        kind.starts_with("REG_").then(|| data.trim().to_owned())
     })
 }
 
@@ -353,6 +357,54 @@ fn check_pagefile(facts: &Facts) -> Check {
         Some(Pagefile::None) => Check::new("pagefile", title, Status::Bad, "Turned off. The game needs one: crashes with os error 1455 are likely.")
             .fix("Set to System Managed", true, true),
         None => Check::new("pagefile", title, Status::Info, "Could not be read."),
+    }
+}
+
+/// The instruction sets vodka.exe is built for (`-C target-cpu=x86-64-v3` in
+/// scripts/build-release.ps1). A processor without one of them stops on an
+/// illegal instruction (0xC000001D) at the first use (#815).
+pub(crate) const CPU_FEATURES: [&str; 8] = ["AVX", "AVX2", "BMI1", "BMI2", "F16C", "FMA", "LZCNT", "MOVBE"];
+
+/// Each of [`CPU_FEATURES`] with whether this processor (and Windows) has it.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+pub(crate) fn detected_cpu_features() -> [(&'static str, bool); 8] {
+    [
+        ("AVX", std::is_x86_feature_detected!("avx")),
+        ("AVX2", std::is_x86_feature_detected!("avx2")),
+        ("BMI1", std::is_x86_feature_detected!("bmi1")),
+        ("BMI2", std::is_x86_feature_detected!("bmi2")),
+        ("F16C", std::is_x86_feature_detected!("f16c")),
+        ("FMA", std::is_x86_feature_detected!("fma")),
+        ("LZCNT", std::is_x86_feature_detected!("lzcnt")),
+        ("MOVBE", std::is_x86_feature_detected!("movbe")),
+    ]
+}
+
+// Not an x86 build of the launcher: nothing can be said about the processor.
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+pub(crate) fn detected_cpu_features() -> [(&'static str, bool); 8] {
+    CPU_FEATURES.map(|name| (name, true))
+}
+
+/// The names of the features in `detected` the processor does not have.
+pub(crate) fn missing_cpu_features(detected: &[(&'static str, bool)]) -> Vec<&'static str> {
+    detected.iter().filter(|(_, present)| !present).map(|(name, _)| *name).collect()
+}
+
+fn cpu_check(missing: &[&str]) -> Check {
+    let title = "Processor";
+    if missing.is_empty() {
+        Check::new("cpu", title, Status::Ok, "Has the instructions VODKA needs (AVX2 / x86-64-v3).")
+    } else {
+        Check::new(
+            "cpu",
+            title,
+            Status::Bad,
+            format!(
+                "Missing {}. VODKA needs a processor with AVX2 (x86-64-v3: Intel Haswell / AMD Excavator or newer); on this one Play and Prepare Shaders stop with 0xC000001D.",
+                missing.join(", ")
+            ),
+        )
     }
 }
 
@@ -831,7 +883,7 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     let facts = facts();
     let procs = processes();
     let exe = &config.paths.larp_exe;
-    let mut checks = vec![check_gpu(&facts)];
+    let mut checks = vec![cpu_check(&missing_cpu_features(&detected_cpu_features())), check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
@@ -1152,5 +1204,40 @@ mod tests {
 
         let after = check_shader_replace(&cfg, temp.path());
         assert_eq!(after.status, Status::Ok);
+    }
+
+    #[test]
+    fn a_turned_off_pagefile_is_read_as_off() {
+        // With "No paging file" on every drive PagingFiles is an empty
+        // REG_MULTI_SZ, and `reg query` prints no data after the type.
+        let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\...\r\n    PagingFiles    REG_MULTI_SZ    \r\n\r\n";
+        let data = parse_reg_value(text, "PagingFiles");
+        assert_eq!(data.as_deref(), Some(""));
+        assert_eq!(parse_pagefile(&data.unwrap()), Pagefile::None);
+        // Another value that only starts with the name is not it.
+        assert_eq!(parse_reg_value("    PagingFilesOld    REG_SZ    x\r\n", "PagingFiles"), None);
+        assert_eq!(parse_reg_value("ERROR: The system was unable to find the specified registry key or value.\r\n", "PagingFiles"), None);
+    }
+
+    #[test]
+    fn processors_without_x86_64_v3_fail_the_cpu_check() {
+        let all: Vec<_> = CPU_FEATURES.iter().map(|&name| (name, true)).collect();
+        assert!(missing_cpu_features(&all).is_empty());
+        let ok = cpu_check(&missing_cpu_features(&all));
+        assert_eq!((ok.id, ok.status, ok.fix), ("cpu", Status::Ok, None));
+
+        // #815: an i7-3770K (Ivy Bridge) has AVX and F16C, but none of the rest.
+        let ivy_bridge: Vec<_> = CPU_FEATURES.iter().map(|&name| (name, matches!(name, "AVX" | "F16C"))).collect();
+        let missing = missing_cpu_features(&ivy_bridge);
+        assert_eq!(missing, ["AVX2", "BMI1", "BMI2", "FMA", "LZCNT", "MOVBE"]);
+        let bad = cpu_check(&missing);
+        assert_eq!((bad.status, bad.fix), (Status::Bad, None));
+        assert!(!bad.admin && !bad.reboot);
+        assert!(bad.detail.starts_with("Missing AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE. "), "{}", bad.detail);
+        assert!(bad.detail.contains("0xC000001D"), "{}", bad.detail);
+
+        // The detection reports every feature of the list, in its order.
+        let detected = detected_cpu_features();
+        assert!(detected.iter().map(|(name, _)| *name).eq(CPU_FEATURES.iter().copied()));
     }
 }

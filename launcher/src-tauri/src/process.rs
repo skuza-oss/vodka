@@ -75,7 +75,17 @@ pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 fn ps_single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
+    // PowerShell reads U+2018, U+2019, U+201A and U+201B as a single quote too.
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        quoted.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 /// A declined UAC prompt exits 1223 (ERROR_CANCELLED), not `exit $null` (0).
@@ -422,8 +432,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
-        let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
+        // Only a missing file is an empty one: a file that cannot be read as
+        // text keeps the user's settings instead of being replaced.
+        let text = match fs::read_to_string(&ini) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(error) => {
+                eprintln!("could not read {}: {error}", ini.display());
+                None
+            }
+        };
+        if let Some(seen) = text.as_deref().and_then(mfg_menu_marked_seen) {
             if let Err(error) = fs::write(&ini, seen) {
                 eprintln!("could not write {}: {error}", ini.display());
             }
@@ -982,6 +1001,13 @@ fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
 }
 
 fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: &str) -> String {
+    let missing = crate::pcsetup::missing_cpu_features(&crate::pcsetup::detected_cpu_features());
+    diagnose_run_on(kind, code, panic, crash_tail, &missing)
+}
+
+/// [`diagnose_run`] for a processor without the `missing_cpu` features of
+/// [`crate::pcsetup::CPU_FEATURES`].
+fn diagnose_run_on(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: &str, missing_cpu: &[&str]) -> String {
     let Some(raw) = code else {
         return format!("{} ended unexpectedly", kind.label());
     };
@@ -1020,6 +1046,15 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
         (name.starts_with("larp-image-") && name.ends_with(".dll")).then_some(offset)
     });
     match hex {
+        // vodka.exe is built for x86-64-v3 (#815). With those instructions
+        // there, the cause is another one (#319).
+        0xC000_001D if !missing_cpu.is_empty() => {
+            format!(
+                "{} stopped on an illegal instruction (0xC000001D): this processor lacks {}. VODKA needs a processor with AVX2 (x86-64-v3: Intel Haswell / AMD Excavator or newer) and cannot run on this one.",
+                kind.label(),
+                missing_cpu.join(", ")
+            )
+        }
         0xC000_001D => {
             let location = site
                 .map(|(name, offset)| format!(" at {name}+0x{offset:x}"))
@@ -1158,7 +1193,7 @@ mod tests {
     fn illegal_instruction_only_reports_a_matching_site() {
         let code = Some(0xC000_001D_u32 as i32);
         let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
-        let message = diagnose_run(Kind::Play, code, None, tail);
+        let message = diagnose_run_on(Kind::Play, code, None, tail, &[]);
         assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
         assert!(!message.contains("07 85"));
         for invalid in [
@@ -1166,7 +1201,7 @@ mod tests {
             tail.replace("28589f", "xyz"),
             format!("{tail}\nlarp: unhandled exception 0xc0000005 at other.dll+0x1"),
         ] {
-            let text = diagnose_run(Kind::Shaders, code, None, &invalid);
+            let text = diagnose_run_on(Kind::Shaders, code, None, &invalid, &[]);
             assert!(text.starts_with("Prepare Shaders stopped on an illegal instruction (0xC000001D)."));
         }
     }
@@ -1472,5 +1507,74 @@ mod tests {
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+    }
+
+    #[test]
+    fn unreadable_mfg_settings_are_left_alone() {
+        // The unlocker's ini can hold bytes that are not UTF-8 (an ANSI or
+        // UTF-16 file): a failed read must not replace the user's settings.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        for (dir, file) in [("mfg", "MFGUnlocker.dll"), ("streamline", "sl.interposer.dll"), ("shader-replace", "x")] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(file), b"dll").unwrap();
+        }
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ini = root.join(MFG_UI_INI);
+        let ansi = b"[Overlay]\r\nLayoutScale=1.5\r\nFont=Caf\xe9\r\n[Hotkeys]\r\nMenu=45\r\n";
+        fs::write(&ini, ansi).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(child.get_envs().any(|(key, value)| key == "LARP_MFG_UNLOCKER" && value.is_some()));
+        assert_eq!(fs::read(&ini).unwrap(), ansi);
+
+        // A missing file is still created, and a readable one still updated.
+        fs::remove_file(&ini).unwrap();
+        prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"[Overlay]\r\nFirstLaunchMenuShown=1\r\n");
+        fs::write(&ini, b"[Overlay]\r\nLayoutScale=1.5\r\n").unwrap();
+        prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"[Overlay]\r\nLayoutScale=1.5\r\nFirstLaunchMenuShown=1\r\n");
+    }
+
+    #[test]
+    fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
+        assert_eq!(ps_single_quote(r"C:\Games\VODKA 1"), r"'C:\Games\VODKA 1'");
+        assert_eq!(ps_single_quote(r"C:\It's"), r"'C:\It''s'");
+        // PowerShell also ends a single-quoted string at U+2018, U+2019,
+        // U+201A and U+201B, and reads a doubled one as that character.
+        assert_eq!(ps_single_quote("C:\\O\u{2019}Brien"), "'C:\\O\u{2019}\u{2019}Brien'");
+        assert_eq!(ps_single_quote("\u{2018}a\u{201A}b\u{201B}"), "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'");
+    }
+
+    #[test]
+    fn illegal_instruction_names_a_processor_without_avx2() {
+        let code = Some(0xC000_001D_u32 as i32);
+        let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+        // #815: Prepare Shaders on an i7-3770K, with and without a crash record.
+        for tail in [tail, ""] {
+            let old = diagnose_run_on(Kind::Shaders, code, None, tail, &["AVX2", "BMI2"]);
+            assert!(old.starts_with("Prepare Shaders stopped on an illegal instruction (0xC000001D)"), "{old}");
+            assert!(old.contains("lacks AVX2, BMI2") && old.contains("x86-64-v3"), "{old}");
+            assert!(!old.contains("Include your CPU model"), "{old}");
+        }
+        // #319: the same code on a processor that has them keeps the report request.
+        let modern = diagnose_run_on(Kind::Play, code, None, tail, &[]);
+        assert!(modern.contains("at vodka.exe+0x28589f. Include your CPU model"), "{modern}");
+        assert!(!modern.contains("lacks"), "{modern}");
+        // Other exits never blame the processor.
+        let other = diagnose_run_on(Kind::Play, Some(0xC000_0005_u32 as i32), None, "", &["AVX2"]);
+        assert!(!other.contains("AVX2"), "{other}");
     }
 }

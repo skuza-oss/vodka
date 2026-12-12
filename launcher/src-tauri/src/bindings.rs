@@ -331,7 +331,8 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
     let defaults = Bindings::default();
     let mut b = Bindings {
         enabled: defaults.enabled,
-        sensitivity: 0.135,
+        // What the game uses for a file without the line (not the default file's values).
+        sensitivity: 0.045,
         native_aim: true,
         aim_sensitivity: 0.0015,
         invert_y: false,
@@ -341,7 +342,7 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
         vehicle_auto_center: defaults.vehicle_auto_center.clone(),
         native_actions: defaults.native_actions,
         wheel_weapon_switch: defaults.wheel_weapon_switch,
-        sprint_mode: "click".to_owned(),
+        sprint_mode: "tap".to_owned(),
         keys: ACTION_KEYS
             .iter()
             .map(|&k| (k.to_owned(), Vec::new()))
@@ -446,8 +447,8 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
         if BACKFILL_ACTIONS.contains(&action) && action != "Focus" {
             entry.clear();
         }
+        // An unbound row adds no key. The game keeps the keys of the other rows.
         if is_unbound(val) {
-            entry.clear();
             continue;
         }
         for part in val.split(',') {
@@ -823,5 +824,30 @@ mod tests {
         assert_eq!(parse(&format_ini(&parsed)).unwrap(), parsed);
         assert!(parse("A = NotAKey\n").is_err());
         assert!(parse("just text\n").is_err());
+    }
+
+    #[test]
+    fn settings_a_file_leaves_out_keep_the_games_defaults() {
+        // The game (crates/larp-hle gameinput/mnk.rs `parse_bindings`) reads a
+        // missing Sensitivity as 0.045 and a missing SprintMode as tap. Saving
+        // writes both lines, so loading must not turn them into other values.
+        let parsed = parse("MoveUp = W\nSprint = Shift\n").unwrap();
+        assert_eq!(parsed.sensitivity, 0.045);
+        assert_eq!(parsed.sprint_mode, "tap");
+        let text = format_ini(&parsed);
+        assert!(text.contains("\nSensitivity = 0.045\n"), "{text}");
+        assert!(text.contains("\nSprintMode = tap\n"), "{text}");
+    }
+
+    #[test]
+    fn an_unbound_row_does_not_remove_keys_from_another_row() {
+        // The game adds the keys of every row of a button, axis, Sprint or
+        // Focus; a `none` row adds nothing and removes nothing.
+        let parsed = parse("A = Shift\nA = none\nSprint = none\nSprint = Z\nFocus = Mouse4\nFocus = off\n").unwrap();
+        assert_eq!(parsed.keys["A"], vec!["Shift"]);
+        assert_eq!(parsed.keys["Sprint"], vec!["Z"]);
+        assert_eq!(parsed.keys["Focus"], vec!["Mouse4"]);
+        // Single-key actions: the last row wins, `none` included.
+        assert!(parse("Headlights = H\nHeadlights = none\n").unwrap().keys["Headlights"].is_empty());
     }
 }
