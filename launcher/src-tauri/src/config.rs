@@ -125,12 +125,11 @@ impl Default for Theme {
     }
 }
 
-fn default_language() -> String {
-    "en".into()
+fn default_language() -> String {`n    "auto".into()
 }
 
 pub const SUPPORTED_LANGUAGES: &[&str] = &[
-    "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
+    "auto", "en", "zh-CN", "zh-TW", "es", "pt-BR", "fr", "de", "ru", "it", "pl", "tr", "ko",
 ];
 
 pub const SUPPORTED_GAME_LANGUAGES: &[&str] = &[
