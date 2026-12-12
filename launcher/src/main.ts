@@ -173,14 +173,18 @@ let untestedOpen = false
 let paletteOpen = false
 let tokensOpen = false
 let colorSaveTimer: number | undefined
-let copyFeedbackTimer: number | undefined
+const copyFeedback = new WeakMap<HTMLButtonElement, { html: string; timer: number }>()
 let bindingsState: Bindings | undefined
 let bindingsPath = ''
 let bindingsExists = false
 let bindingsLoading = false
 let bindingsError: string | undefined
 let bindingsSaveTimer: number | undefined
+// Bumped by every local edit and reload, so a reply to an older request cannot replace newer edits.
+let bindingsRevision = 0
 let capturingBind: { action: string; index: number | null } | null = null
+// Set when a mouse button was just captured as a binding, so that press does not also click.
+let swallowCaptureClick = false
 let lookKeysOpen = false
 
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
@@ -525,12 +529,15 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   savingCount++
   settingsRequest++
   updateSyncPill()
+  const request = settingsRequest
   const dataDir = config.paths.dataDir
   const write = settingsQueue.then(() => invoke<Values>('save_settings', { dataDir, changes: batch }))
   let failed = false
   settingsQueue = write
     .then(result => {
-      values = result
+      // A later write is already queued: its reply is the complete one. This reply
+      // predates it and would put the old value of that setting back on screen.
+      if (request === settingsRequest) values = result
       if (flashLabel) flashSaved(t('Saved · {0}', t(flashLabel)))
     })
     .catch(error => {
@@ -733,7 +740,8 @@ function updatePaletteTrigger(): void {
 }
 
 function updateChrome(): void {
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+  // Only the rail tabs rove; other [data-tab] shortcuts (Play facts bar) stay in the tab order.
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[role="tab"][data-tab]')) {
     const selected = btn.dataset.tab === tab
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
@@ -1756,11 +1764,13 @@ function mouseButtonToToken(button: number): string | null {
 async function refreshBindings(notify = false): Promise<void> {
   bindingsLoading = true
   bindingsError = undefined
+  const revision = ++bindingsRevision
   try {
     const payload = await invoke<BindingsPayload>('load_bindings', {
       bindingsPath: config.paths.bindings,
       gameDir: config.paths.gameDir,
     })
+    if (revision !== bindingsRevision) return
     bindingsState = payload.bindings
     bindingsPath = payload.path
     bindingsExists = payload.exists
@@ -1776,6 +1786,7 @@ async function refreshBindings(notify = false): Promise<void> {
 
 async function persistBindings(label = t('Saved')): Promise<void> {
   if (!bindingsState) return
+  const revision = ++bindingsRevision
   savingCount++
   updateSyncPill()
   try {
@@ -1784,13 +1795,16 @@ async function persistBindings(label = t('Saved')): Promise<void> {
       gameDir: config.paths.gameDir,
       bindings: bindingsState,
     })
-    bindingsState = payload.bindings
-    bindingsPath = payload.path
-    bindingsExists = payload.exists
-    bindingsError = undefined
+    // An edit made while this save was in flight is newer than its reply.
+    if (revision === bindingsRevision) {
+      bindingsState = payload.bindings
+      bindingsPath = payload.path
+      bindingsExists = payload.exists
+      bindingsError = undefined
+    }
     if (!config.paths.bindings && payload.path) {
       config.paths.bindings = payload.path
-      await invoke<void>('save_config', { config })
+      await saveConfig()
     }
     flashSaved(label)
   } catch (error) {
@@ -1802,6 +1816,7 @@ async function persistBindings(label = t('Saved')): Promise<void> {
 }
 
 function scheduleBindingsSave(label = t('Saved'), delay = 180): void {
+  bindingsRevision++
   window.clearTimeout(bindingsSaveTimer)
   bindingsSaveTimer = window.setTimeout(() => {
     void persistBindings(label)
@@ -2377,26 +2392,27 @@ function syncSliderInPlace(key: string): void {
   if (row) row.classList.toggle('is-modified', isTitleModified(key))
 }
 
-function refreshSettingsViewPreservingFocus(): void {
-  if (tab === 'Play') {
-    updateQuickGraphics()
-    return
+// A selector that finds the control again after its row is re-rendered.
+function focusSelectorFor(node: Element | null): string | undefined {
+  if (!(node instanceof HTMLElement)) return undefined
+  if (node.id) return '#' + CSS.escape(node.id)
+  const { segKey, segValue, revertKey, option, setting } = node.dataset
+  if (segKey && segValue !== undefined) {
+    return `button[data-seg-key="${CSS.escape(segKey)}"][data-seg-value="${CSS.escape(segValue)}"]`
   }
-  if (tab !== 'Settings') return
-  const activeEl = document.activeElement
-  const activeKey =
-    activeEl instanceof HTMLElement
-      ? activeEl.id || activeEl.dataset.segKey || activeEl.dataset.option || activeEl.dataset.setting
-      : undefined
-  const activeSegVal = activeEl instanceof HTMLElement ? activeEl.dataset.segValue : undefined
-  drawSettingsTabContent()
-  if (activeKey) {
-    const nextFocus = activeSegVal
-      ? document.querySelector<HTMLElement>(
-          `button[data-seg-key="${CSS.escape(activeKey)}"][data-seg-value="${CSS.escape(activeSegVal)}"]`,
-        )
-      : el(activeKey)
-    nextFocus?.focus({ preventScroll: true })
+  if (revertKey) return `button[data-revert-key="${CSS.escape(revertKey)}"]`
+  if (option) return `[data-option="${CSS.escape(option)}"]`
+  if (setting) return `[data-setting="${CSS.escape(setting)}"]`
+  return undefined
+}
+
+function refreshSettingsViewPreservingFocus(): void {
+  if (tab !== 'Play' && tab !== 'Settings') return
+  const selector = focusSelectorFor(document.activeElement)
+  if (tab === 'Play') updateQuickGraphics()
+  else drawSettingsTabContent()
+  if (selector && !document.activeElement?.matches(selector)) {
+    document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   }
 }
 
@@ -3249,6 +3265,8 @@ function applyBestPreset(): void {
 async function resetActiveSettingsTab(): Promise<void> {
   if (settingsTab === 'keybinds') {
     capturingBind = null
+    window.clearTimeout(bindingsSaveTimer)
+    bindingsRevision++
     savingCount++
     updateSyncPill()
     try {
@@ -3262,7 +3280,7 @@ async function resetActiveSettingsTab(): Promise<void> {
       bindingsError = undefined
       if (!config.paths.bindings && payload.path) {
         config.paths.bindings = payload.path
-        await invoke<void>('save_config', { config })
+        await saveConfig()
       }
       drawSettingsTabContent()
       flashSaved(t('Keybinds reset'))
@@ -3529,6 +3547,19 @@ function renderSetup(): string {
     </div>`
 }
 
+// A second click while "Copied" is showing must restore the original label, not "Copied".
+function flashCopied(button: HTMLButtonElement, ms: number): void {
+  const active = copyFeedback.get(button)
+  if (active) window.clearTimeout(active.timer)
+  const html = active?.html ?? button.innerHTML
+  button.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
+  const timer = window.setTimeout(() => {
+    button.innerHTML = html
+    copyFeedback.delete(button)
+  }, ms)
+  copyFeedback.set(button, { html, timer })
+}
+
 function selectTab(next: Tab, focus = false): void {
   if (tab !== next) {
     tab = next
@@ -3600,14 +3631,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-copy': {
       const css = formatCssTokensSnippet(config.theme)
       await navigator.clipboard.writeText(css)
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
-        window.clearTimeout(copyFeedbackTimer)
-        copyFeedbackTimer = window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1600)
-      }
+      if (triggerBtn) flashCopied(triggerBtn, 1600)
       break
     }
     case 'clear-search': {
@@ -3677,13 +3701,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const visible = filteredLogs()
       if (!visible.length) break
       await navigator.clipboard.writeText(visible.map(formatPlainLog).join(''))
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
-        window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1400)
-      }
+      if (triggerBtn) flashCopied(triggerBtn, 1400)
       break
     }
     case 'clear-logs':
@@ -4037,7 +4055,16 @@ function wireEvents(): void {
           key === 'aimSensitivity'
             ? Math.min(0.05, Math.max(0.00005, parsed))
             : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
+        // Update in place: rebuilding the tab here drops the focus Tab is about to move.
+        target.value = String(bindingsState[key])
+        const range = document.querySelector<HTMLInputElement>(`input[data-kb-range="${key}"]`)
+        if (range) {
+          const min = Number.parseFloat(range.min)
+          const max = Number.parseFloat(range.max)
+          const shown = Math.min(max, Math.max(min, bindingsState[key]))
+          range.value = String(shown)
+          range.style.setProperty('--fill', `${((shown - min) / (max - min)) * 100}%`)
+        }
         void persistBindings(t('Sensitivity saved'))
       } else {
         target.value = String(bindingsState[key])
@@ -4093,29 +4120,6 @@ function wireEvents(): void {
       const key = target.dataset.swatchPicker
       const isCore = CORE_TOKEN_KEYS.includes(key as (typeof CORE_TOKEN_KEYS)[number])
       applyTokenColorChange(key, target.value, isCore)
-    } else if (target.dataset.kbBool && bindingsState) {
-      const key = target.dataset.kbBool as
-        | 'nativeAim'
-        | 'invertY'
-        | 'menuMouse'
-        | 'keyboardDriving'
-        | 'nativeActions'
-        | 'wheelWeaponSwitch'
-      bindingsState[key] = (target as HTMLInputElement).checked
-      void persistBindings(t('Saved'))
-    } else if (target.dataset.kbNum && bindingsState) {
-      const key = target.dataset.kbNum as 'aimSensitivity' | 'sensitivity'
-      const parsed = Number.parseFloat(target.value)
-      if (Number.isFinite(parsed) && parsed > 0) {
-        bindingsState[key] =
-          key === 'aimSensitivity'
-            ? Math.min(0.05, Math.max(0.00005, parsed))
-            : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
-        void persistBindings(t('Sensitivity saved'))
-      } else {
-        target.value = String(bindingsState[key])
-      }
     } else if (target.dataset.swatchHex) {
       const key = target.dataset.swatchHex
       if (isValidHex(target.value)) {
@@ -4145,6 +4149,7 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
+      swallowCaptureClick = false
       if (capturingBind) {
         event.preventDefault()
         event.stopPropagation()
@@ -4199,26 +4204,37 @@ function wireEvents(): void {
   document.addEventListener(
     'mousedown',
     event => {
+      swallowCaptureClick = false
       if (!capturingBind) return
       const target = event.target as HTMLElement | null
       if (target?.closest('[data-kb-cancel], [data-kb-bind-esc]')) return
       event.preventDefault()
       event.stopPropagation()
       const token = mouseButtonToToken(event.button)
-      if (token) commitCapturedKey(token)
-    },
-    true,
-  )
-
-  document.addEventListener(
-    'contextmenu',
-    event => {
-      if (capturingBind) {
-        event.preventDefault()
+      if (token) {
+        commitCapturedKey(token)
+        swallowCaptureClick = true
       }
     },
     true,
   )
+
+  // The capture ends on mousedown, so the click or context menu of that same press
+  // arrives after capturingBind is cleared and must be dropped here.
+  for (const type of ['click', 'auxclick', 'contextmenu']) {
+    document.addEventListener(
+      type,
+      event => {
+        if (swallowCaptureClick) {
+          event.preventDefault()
+          event.stopPropagation()
+        } else if (capturingBind && type === 'contextmenu') {
+          event.preventDefault()
+        }
+      },
+      true,
+    )
+  }
 
   document.addEventListener(
     'wheel',
