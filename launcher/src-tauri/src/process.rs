@@ -756,7 +756,7 @@ impl Runner {
                 first.arg("nvprofile");
             }
         };
-        let report = self.execute(first, output, kind == Kind::Play && config.launch.auto_minimize)?;
+        let report = self.execute(first, output, &config.launch)?;
         if kind == Kind::Profile
             && report.exit.code() == Some(2)
             && !self.active.lock().unwrap().cancelled
@@ -765,7 +765,7 @@ impl Runner {
             if run_nvprofile_elevated(&config.paths.larp_exe, root) {
                 let mut recheck = prepare_command(config, root, kind)?;
                 recheck.arg("nvprofile");
-                return self.execute(recheck, output, false);
+                return self.execute(recheck, output, &config.launch);
             }
         }
         if kind == Kind::Shaders
@@ -782,14 +782,14 @@ impl Runner {
                 .arg("translate")
                 .arg(&config.paths.game_dir)
                 .arg("--pipelines");
-            let mut report = self.execute(fallback, output, false)?;
+            let mut report = self.execute(fallback, output, &config.launch)?;
             report.compatibility_mode = true;
             return Ok(report);
         }
         Ok(report)
     }
 
-    fn execute(&self, mut command: Command, output: &mut Output, minimize_window: bool) -> Result<RunReport> {
+    fn execute(&self, mut command: Command, output: &mut Output, launch: &config::LaunchOptions) -> Result<RunReport> {
         let mut active = self.active.lock().unwrap();
         ensure!(!active.cancelled, "Operation canceled");
         let started = SystemTime::now()
@@ -803,9 +803,15 @@ impl Runner {
         active.child = Some(child);
         drop(active);
 
+        // Dropping the sender stops the worker on every return path.
+        let _presence = if output.status.kind == Kind::Play && launch.discord_presence {
+            crate::discord::start(started)
+        } else {
+            None
+        };
         if output.status.kind == Kind::Play {
             output.message("Game running");
-            if minimize_window {
+            if launch.auto_minimize {
                 if let Some(window) = output.app.get_webview_window("main") {
                     let _ = window.minimize();
                 }

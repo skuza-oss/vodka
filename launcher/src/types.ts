@@ -51,6 +51,7 @@ export interface LaunchOptions {
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
+  discordPresence: boolean
   gameLanguage: string
   ultrawide: boolean
   allowTearing: boolean
@@ -93,6 +94,7 @@ export interface Bootstrap {
   systemLanguage: string | null
   config: Config
   configPath: string
+  discordAvailable: boolean
   defaultLaunch: LaunchOptions
   definitions: Definition[]
   notice: string | null

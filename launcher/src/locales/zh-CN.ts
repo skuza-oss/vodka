@@ -1,5 +1,8 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "需要配置应用程序 ID 才能使用 Discord 集成。",
+  "Show the game and elapsed time on Discord starting with your next session.": "从下次启动游戏起，在 Discord 上显示游戏和游玩时长。",
   " (will be created on edit)": "（修改后将自动创建）",
   " Your previous VODKA saves were kept in {0}.": " 之前的 VODKA 存档已保留在 {0}。",
   "+ Add": "+ 添加",

@@ -1,6 +1,9 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "Un identifiant d’application est requis pour Discord.",
+  "Show the game and elapsed time on Discord starting with your next session.": "Afficher le jeu et le temps écoulé sur Discord dès la prochaine session.",
   " (will be created on edit)": " (sera créé lors de la modification)",
   " Your previous VODKA saves were kept in {0}.": " Vos anciennes sauvegardes VODKA ont été conservées dans {0}.",
   "+ Add": "+ Ajouter",

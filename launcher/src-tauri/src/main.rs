@@ -2,6 +2,7 @@
 
 mod bindings;
 mod config;
+mod discord;
 mod hardware;
 mod pcsetup;
 mod process;
@@ -43,6 +44,7 @@ struct Bootstrap {
     system_language: Option<String>,
     config: Config,
     config_path: PathBuf,
+    discord_available: bool,
     default_launch: LaunchOptions,
     definitions: Vec<settings::Definition>,
     notice: Option<String>,
@@ -59,6 +61,7 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
         system_language: config::system_language(),
         config,
         config_path: state.base.join("launcher-config.json"),
+        discord_available: discord::application_id().is_some(),
         default_launch: LaunchOptions::default(),
         definitions: settings::definitions(),
         notice,

@@ -1,4 +1,7 @@
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "Discord için bir uygulama kimliği yapılandırılmalıdır.",
+  "Show the game and elapsed time on Discord starting with your next session.": "Sonraki oturumdan itibaren oyunu ve geçen süreyi Discord’da göster.",
   " (will be created on edit)": " (düzenlendiğinde oluşturulacak)",
   " Your previous VODKA saves were kept in {0}.": " Önceki VODKA kayıtlarınız şu konumda saklandı: {0}.",
   "+ Add": "+ Ekle",
