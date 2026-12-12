@@ -1758,11 +1758,67 @@ static UI_WAS_ON: AtomicBool = AtomicBool::new(false);
 /// Mouse buttons held since a menu let the mouse go: ignored until let go.
 static SWALLOWED: AtomicU32 = AtomicU32::new(0);
 
+static PAD_CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+fn pad_cursor_hidden(was_hidden: bool, pad: bool, keyboard: bool, free: bool) -> bool {
+    !free && !keyboard && (pad || was_hidden)
+}
+
+/// Refresh a stationary cursor on its owning window thread when the device changes.
+pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("LARP_HIDE_PAD_CURSOR").is_ok_and(|s| flag(&s) == Some(true))) {
+        return;
+    }
+    // A held stick must not take the pointer back immediately after mouse movement.
+    static PAD_HELD: AtomicBool = AtomicBool::new(false);
+    let pressed = !PAD_HELD.swap(pad, Relaxed) && pad;
+    let was = PAD_CURSOR_HIDDEN.load(Relaxed);
+    let hide = pad_cursor_hidden(was, pressed, keyboard, menu_open() || user_unlocked());
+    if hide == was {
+        return;
+    }
+    // SAFETY: only post a cursor refresh to our own foreground client area.
+    unsafe {
+        let hwnd = wm::GetForegroundWindow();
+        let mut pid = 0;
+        wm::GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut point = POINT::default();
+        let mut rect = RECT::default();
+        if pid != std::process::id() || wm::GetCursorPos(&mut point) == 0
+            || wm::WindowFromPoint(point) != hwnd
+            || windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut point) == 0
+            || wm::GetClientRect(hwnd, &mut rect) == 0
+            || point.x < 0 || point.y < 0 || point.x >= rect.right || point.y >= rect.bottom
+        {
+            PAD_CURSOR_HIDDEN.store(false, Relaxed);
+            return;
+        }
+        PAD_CURSOR_HIDDEN.store(hide, Relaxed);
+        if wm::PostMessageW(hwnd, wm::WM_SETCURSOR, hwnd as usize, wm::HTCLIENT as isize) == 0 {
+            PAD_CURSOR_HIDDEN.store(false, Relaxed);
+        }
+    }
+}
+
 /// The windows' message handler (`larp_gpu::on_window_input`): mouse
 /// buttons and the wheel noted, the buttons forgotten with the focus, and
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    if message == wm::WM_KILLFOCUS {
+        PAD_CURSOR_HIDDEN.store(false, Relaxed);
+    } else if message == wm::WM_SETCURSOR && PAD_CURSOR_HIDDEN.load(Relaxed) {
+        // Mouse-generated WM_SETCURSOR has a mouse message in the high word.
+        if lparam == wm::HTCLIENT as isize && !menu_open() && !user_unlocked()
+            && unsafe { wm::GetForegroundWindow() } == hwnd
+        {
+            // SAFETY: on the window thread, only over our client area.
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return Some(1);
+        }
+        PAD_CURSOR_HIDDEN.store(false, Relaxed);
+    }
     if !enabled() {
         return None;
     }
@@ -1994,6 +2050,15 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(lit_x.buttons, X);
+    }
+
+    #[test]
+    fn controller_cursor_yields_to_keyboard_menu_and_unlock() {
+        assert!(pad_cursor_hidden(false, true, false, false));
+        assert!(pad_cursor_hidden(true, false, false, false));
+        assert!(!pad_cursor_hidden(true, false, true, false));
+        assert!(!pad_cursor_hidden(true, true, false, true));
+        assert!(!pad_cursor_hidden(false, false, false, false));
     }
 
     #[test]
