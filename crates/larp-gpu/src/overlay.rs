@@ -19,7 +19,7 @@ mod font;
 pub mod perf;
 
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +155,28 @@ pub(crate) fn show_in_corner(panel: Panel) {
 /// Shows no panel in the corner from the next present on.
 pub(crate) fn hide_corner() {
     take_away(Place::Corner);
+}
+
+/// The corner panel's size in percent of the one the monitor's scale for
+/// text gives it (`panel_scale`): 75 to 200. Below 75 its letters would be
+/// smaller than the half scale they are drawn at least at on a monitor at
+/// 96 DPI, so a smaller size would not be the size asked.
+static PANEL_PERCENT: AtomicU32 = AtomicU32::new(100);
+
+/// `percent` within what [`PANEL_PERCENT`] holds.
+fn kept_percent(percent: u32) -> u32 {
+    percent.clamp(75, 200)
+}
+
+/// Draws the corner's panel at `percent` of its size from its next drawing
+/// on; out of 75 to 200, the nearest of them.
+pub fn ask_panel_scale(percent: u32) {
+    PANEL_PERCENT.store(kept_percent(percent), Ordering::Relaxed);
+}
+
+/// The corner panel's size in percent ([`ask_panel_scale`]).
+pub fn panel_scale() -> u32 {
+    PANEL_PERCENT.load(Ordering::Relaxed)
 }
 
 /// Shows `panel` in the middle of the top from the next present on, in
@@ -759,12 +781,13 @@ mod copy {
     /// it. A changed panel is drawn into a new buffer; the one before lives
     /// on with the lists that copy from it.
     struct Drawn {
-        output: (u32, u32, i32),
+        output: (u32, u32, i32, u32),
         panel: Option<Prepared>,
         number: u64,
     }
 
-    pub(super) type CornerOutput = (u32, u32, DXGI_FORMAT);
+    /// The output's size and format, and the panel's size in percent.
+    pub(super) type CornerOutput = (u32, u32, DXGI_FORMAT, u32);
 
     #[derive(Clone)]
     pub(super) struct Prepared {
@@ -781,12 +804,23 @@ mod copy {
     /// the window, so that the panel is as large on the screen as the
     /// system's setting asks of text. At 96 DPI it is 3/4: the font's lines
     /// are 18 pixels, a little above the system's own text. In eighths, so
-    /// that the panel's edges fall the same from one drawing to the next.
-    fn corner_scale(back_height: u32) -> f32 {
-        const AT_96_DPI: f32 = 0.75;
+    /// that the panel's edges fall the same from one drawing to the next;
+    /// in sixteenths when a size is asked of it, so that 75% and 125% of
+    /// 3/4 are what they say. Times `percent` / 100, the size asked of the
+    /// performance panel.
+    fn corner_scale(back_height: u32, percent: u32) -> f32 {
         let (dpi, client_height) = crate::host::shown_dpi().unwrap_or((96, back_height));
+        scale_for(dpi, client_height, back_height, percent)
+    }
+
+    /// [`corner_scale`] for a monitor of `dpi`, showing `back_height`
+    /// rows of the picture in `client_height` of the window.
+    fn scale_for(dpi: u32, client_height: u32, back_height: u32, percent: u32) -> f32 {
+        const AT_96_DPI: f32 = 0.75;
         let stretch = if client_height > 0 { back_height as f32 / client_height as f32 } else { 1.0 };
-        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
+        let asked = percent as f32 / 100.0;
+        let steps = if percent == 100 { 8.0 } else { 16.0 };
+        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * asked * steps).round() / steps).clamp(0.5, 4.0)
     }
 
     static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
@@ -801,10 +835,18 @@ mod copy {
         })
     }
 
-    fn corner_look(panel: &Panel, width: u32, height: u32) -> Option<Look> {
-        let look = Look::corner(corner_scale(height));
-        let (w, h) = size(panel, &look);
-        (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
+    /// The look of a panel drawn in a corner or at the top, at `percent` of
+    /// its size, or at the largest of 150%, 125% and 100% below it that
+    /// fits the output if it does not (a panel larger than the output is
+    /// not drawn).
+    fn corner_look(panel: &Panel, width: u32, height: u32, percent: u32) -> Option<Look> {
+        let fits = |look: Look| {
+            let (w, h) = size(panel, &look);
+            (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
+        };
+        std::iter::once(percent)
+            .chain([150, 125, 100].into_iter().filter(|&p| p < percent))
+            .find_map(|p| fits(Look::corner(corner_scale(height, p))))
     }
 
     fn prepare(
@@ -832,9 +874,9 @@ mod copy {
         Some(Prepared { buffer, footprint, inset })
     }
 
-    pub(super) fn prepare_corner(panel: &Panel, (width, height, format): CornerOutput) -> Option<Prepared> {
+    pub(super) fn prepare_corner(panel: &Panel, (width, height, format, percent): CornerOutput) -> Option<Prepared> {
         let host = crate::host::host()?;
-        let look = corner_look(panel, width, height)?;
+        let look = corner_look(panel, width, height, percent)?;
         let picture = raster(panel, look);
         prepare(host, &picture, format, texel(format)?, look.px(CORNER_INSET))
     }
@@ -874,11 +916,13 @@ mod copy {
         place: Place,
     ) -> Option<ID3D12Resource> {
         if place == Place::Corner && perf::off_present() {
-            let ready = perf::drawn((width, height, format))?;
+            let ready = perf::drawn((width, height, format, super::panel_scale()))?;
             return record_prepared(list, back, width, height, place, &ready);
         }
         let mut drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
-        let output = (width, height, format.0);
+        // Only the performance panel takes its size from `panel_scale`.
+        let percent = if place == Place::Corner { super::panel_scale() } else { 100 };
+        let output = (width, height, format.0, percent);
         if drawn.as_ref().is_some_and(|d| d.output != output) {
             *drawn = None;
         }
@@ -888,7 +932,7 @@ mod copy {
                 let s = scale(panel, width, height);
                 (s > 0).then(|| Look::menu(s))
             }
-            Place::Corner | Place::Top => corner_look(panel, width, height),
+            Place::Corner | Place::Top => corner_look(panel, width, height, percent),
         };
         if let Some((number, picture, look)) = picture(place, d.number, look_of) {
             let inset = if place == Place::Middle { 0 } else { look.px(CORNER_INSET) };
@@ -934,6 +978,57 @@ mod copy {
         // the list has run.
         unsafe { list.CopyTextureRegion(&to, x, y, 0, &from, None) };
         Some(buffer.clone())
+    }
+
+    #[cfg(test)]
+    mod panel_scale_tests {
+        use super::super::{Band, Panel, Row, Span, Tone, kept_percent};
+        use super::{CORNER_INSET, Look, corner_look, scale_for, size};
+
+        #[test]
+        fn the_asked_size_multiplies_the_monitor_scale_in_eighths() {
+            // 96 DPI, no stretch: 3/4 at 100%.
+            assert_eq!(scale_for(96, 1080, 1080, 100), 0.75);
+            assert_eq!(scale_for(96, 1080, 1080, 200), 1.5);
+            assert_eq!(scale_for(96, 1080, 1080, 150), 1.125);
+            // In sixteenths: 75% and 125% are exact.
+            assert_eq!(scale_for(96, 1080, 1080, 75), 0.5625);
+            assert_eq!(scale_for(96, 1080, 1080, 125), 0.9375);
+            // Never below half a screen pixel per font pixel.
+            assert_eq!(scale_for(96, 1080, 1080, 50), 0.5);
+            // 4K at 150% text scale, picture shown 1:1: 1.125 at 100%, 2.25 at 200%.
+            assert_eq!(scale_for(144, 2160, 2160, 100), 1.125);
+            assert_eq!(scale_for(144, 2160, 2160, 200), 2.25);
+        }
+
+        #[test]
+        fn the_asked_size_is_kept_within_50_and_200_percent() {
+            for (asked, kept) in [(10, 75), (50, 75), (75, 75), (125, 125), (200, 200), (900, 200)] {
+                assert_eq!(kept_percent(asked), kept, "{asked}");
+            }
+        }
+
+        #[test]
+        fn a_size_that_does_not_fit_the_output_falls_back_to_one_that_does() {
+            let row = Row { spans: vec![Span { column: 0, text: "x".repeat(30), tone: Tone::Text }], band: Band::Plain };
+            let panel = Panel { columns: 30, rows: vec![row; 40] };
+            let at = |scale: f32| {
+                let look = Look::corner(scale);
+                let (w, h) = size(&panel, &look);
+                (look.px(w + 2 * CORNER_INSET), look.px(h + 2 * CORNER_INSET))
+            };
+            // An output just large enough for the panel at 100% (no
+            // monitor scale in tests: 96 DPI, 3/4).
+            let (width, height) = at(0.75);
+            let fitted = corner_look(&panel, width, height, 200).map(|l| l.scale);
+            assert_eq!(fitted, Some(0.75));
+            // Room for 150% but not 200%: 150%.
+            let (width, height) = at(1.125);
+            assert_eq!(corner_look(&panel, width, height, 200).map(|l| l.scale), Some(1.125));
+            // Room for twice the size: 200% is kept.
+            let (width, height) = at(1.5);
+            assert_eq!(corner_look(&panel, width, height, 200).map(|l| l.scale), Some(1.5));
+        }
     }
 }
 

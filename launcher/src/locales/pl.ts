@@ -521,6 +521,8 @@ export default {
   "Perf": "Wydajn.",
   "Performance": "Wydajność",
   "Performance Overlay": "Nakładka wydajności",
+  "Performance overlay size": "Rozmiar nakładki wydajności",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "Rozmiar nakładki wydajności (F9). Mniejsza zasłania mniej HUD-u.",
   "Pick folder": "Wybierz folder",
   "Pipelines": "Potoki",
   "Play": "Graj",

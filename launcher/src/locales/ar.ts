@@ -521,6 +521,8 @@ export default {
   "Perf": "الأداء",
   "Performance": "الأداء",
   "Performance Overlay": "عرض مؤشرات الأداء",
+  "Performance overlay size": "حجم عرض مؤشرات الأداء",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "حجم عرض مؤشرات الأداء (F9). الحجم الأصغر يغطي جزءًا أقل من واجهة اللعب.",
   "Pick folder": "اختيار مجلد",
   "Pipelines": "مسارات الرسم",
   "Play": "اللعب",

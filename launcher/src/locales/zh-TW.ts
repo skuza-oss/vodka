@@ -670,6 +670,8 @@ export default {
   "Perf": "效能",
   "Performance": "效能",
   "Performance Overlay": "效能覆蓋層",
+  "Performance overlay size": "效能覆蓋層大小",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "F9 效能覆蓋層的大小。越小，遮住的遊戲介面越少。",
   "Pick folder": "選擇資料夾",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.": "在遊戲渲染影格之間插入 1 至 3 影格（2× 至 4×，FSR 插入 1 影格）。需要啟用 DLSS 或 FSR 超解析度。",
   "Pipelines": "管線",

@@ -521,6 +521,8 @@ export default {
   "Perf": "Perf.",
   "Performance": "Performans",
   "Performance Overlay": "Performans göstergesi",
+  "Performance overlay size": "Performans göstergesi boyutu",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "Performans göstergesinin (F9) boyutu. Küçüldükçe HUD’un daha azını kapatır.",
   "Pick folder": "Klasör seç",
   "Pipelines": "İşlem hatları",
   "Play": "Oyna",

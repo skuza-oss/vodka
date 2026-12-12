@@ -76,6 +76,9 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// The size of the F9 performance overlay, times the size it has by the
+    /// monitor's scale for text (`larp_gpu::overlay::ask_panel_scale`).
+    PanelScale,
 }
 
 impl Target {
@@ -99,7 +102,7 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
-            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
         }
     }
 
@@ -123,7 +126,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::PanelScale => false,
         }
     }
 }
@@ -315,6 +319,16 @@ const DRAW_SCALE: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
 ];
+/// The sizes of [`Target::PanelScale`] (`larp_gpu::overlay::ask_panel_scale`
+/// keeps 75% to 200%).
+const PANEL_SCALES: &[Choice] = &[
+    c("75%", 0.75),
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.50),
+    c("200%", 2.0),
+];
+
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -721,6 +735,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
         when: When::Reset,
         env: None,
+    },
+    Setting {
+        key: "panel_scale",
+        page: Page::Picture,
+        label: "Performance overlay size",
+        about: "How large the F9 performance overlay and its text are, so it covers less of the HUD (or reads better from afar).",
+        target: Target::PanelScale,
+        choices: PANEL_SCALES,
+        when: When::Now,
+        env: Some("LARP_PANEL_SCALE"),
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),

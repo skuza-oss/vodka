@@ -153,6 +153,17 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+/// The overlay's size as `LARP_PANEL_SCALE` gives it, 75% to 200%: a
+/// percent (`120`, the bare number upstream larp's variable of that name
+/// takes, or `120%`), or a factor below 10 (`1.2`) as the other scales'
+/// variables take it.
+fn parse_panel_scale_env(text: &str) -> Option<f64> {
+    let t = text.trim();
+    let n = t.strip_suffix('%').unwrap_or(t).trim().parse::<f64>().ok()?;
+    let v = if t.ends_with('%') || n >= 10.0 { n / 100.0 } else { n };
+    (v.is_finite() && (0.75..=2.0).contains(&v)).then_some(v)
+}
+
 fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     let t = text.trim();
     let v = if let Some(pct) = t.strip_suffix('%') {
@@ -238,6 +249,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::PanelScale => parse_panel_scale_env(&text),
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -289,6 +301,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::PanelScale => larp_gpu::overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -312,6 +325,7 @@ fn ours_status(target: Target) -> String {
         Target::FirstPerson
         | Target::ScreenEffect(_)
         | Target::DrawScale
+        | Target::PanelScale
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -642,7 +656,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => None,
+            | Target::TrafficDensity
+            | Target::PanelScale => None,
         }
     }
 }
@@ -678,7 +693,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Hdr
             | Target::DrawScale
             | Target::CrowdDensity
-            | Target::TrafficDensity => {}
+            | Target::TrafficDensity
+            | Target::PanelScale => {}
         }
     }
 }
@@ -1100,6 +1116,16 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_scale_env_takes_a_percent_or_a_factor_within_bounds() {
+        for (text, want) in [("120", Some(1.2)), ("120%", Some(1.2)), (" 75 % ", Some(0.75)), ("1.5", Some(1.5)), ("2", Some(2.0))] {
+            assert_eq!(parse_panel_scale_env(text), want, "{text}");
+        }
+        for text in ["50", "40", "250%", "0.5", "3", "big", "", "NaN"] {
+            assert_eq!(parse_panel_scale_env(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn game_default_is_a_display_label_only_for_the_upscaler() {
