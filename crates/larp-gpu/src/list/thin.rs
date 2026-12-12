@@ -44,6 +44,7 @@
 //!
 //! Translating threads default to half the logical processors, clamped to
 //! 2..=8. `LARP_THIN_THREADS=auto` tries 4, 6 and 8 where available.
+//! `LARP_THIN_LARGEST_FIRST=1` promotes lists with more untranslated chunks first.
 
 use super::*;
 use std::collections::VecDeque;
@@ -830,7 +831,15 @@ struct ReadyBatch<'a> {
 }
 
 impl<'a> ReadyBatch<'a> {
-    fn new(pending: &'a [Arc<Recording>]) -> Self {
+    fn new(pending: &'a mut [Arc<Recording>], largest_first: bool) -> Self {
+        if largest_first && pending.len() > 1 {
+            // Workers advance translated during the sort. Snapshot each key once,
+            // before locking READY. Submission order lives separately in slots.
+            pending.sort_by_cached_key(|rec| {
+                let handed = rec.handed.load(Relaxed);
+                std::cmp::Reverse(handed.saturating_sub(rec.translated.load(Relaxed)))
+            });
+        }
         let mut positions = std::collections::HashMap::new();
         if pending.len() > 8 {
             positions.reserve(pending.len());
@@ -919,13 +928,15 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         }
     }
     if !pending.is_empty() {
-        let batch = ReadyBatch::new(&pending);
+        static LARGEST_FIRST: OnceLock<bool> = OnceLock::new();
+        let largest_first = LARGEST_FIRST.get_or_init(|| crate::renderopt::enabled("LARP_THIN_LARGEST_FIRST"));
+        let batch = ReadyBatch::new(&mut pending, *largest_first);
         if let Some(rec) = batch.promote(&READY) {
             rec.run_guarded();
         }
         // Drain all remaining incomplete recordings: prefer stealing any
         // queued item in this batch over sleeping on an in-flight item.
-        for target in &pending {
+        for target in batch.pending {
             while !target.done() {
                 let claimed = batch.claim(&mut held(&READY));
                 if let Some(rec) = claimed {
@@ -1770,8 +1781,8 @@ mod ready_tests {
         records[3].handed.store(2, Release);
         records[3].translated.store(1, Release);
         for size in [6, 11] {
-            let pending = items(&[1, 2, 4, 3, 4, 5, 6, 7, 8, 9, 10][..size]);
-            let batch = ReadyBatch::new(&pending);
+            let mut pending = items(&[1, 2, 4, 3, 4, 5, 6, 7, 8, 9, 10][..size]);
+            let batch = ReadyBatch::new(&mut pending, false);
             let queue = Mutex::new(VecDeque::from(items(&[0, 5, 11, 3, 4])));
             assert!(Arc::ptr_eq(&batch.promote(&queue).unwrap(), &records[4]));
             let mut ready = held(&queue);
@@ -1789,15 +1800,41 @@ mod ready_tests {
     }
 
     #[test]
+    fn largest_first_uses_remaining_chunks_keeps_ties_stable_and_claims_duplicates_once() {
+        let records: Vec<_> = (0..6).map(|i| Arc::new(Recording::new(i))).collect();
+        let items = |ids: &[usize]| ids.iter().map(|&i| records[i].clone()).collect::<Vec<_>>();
+        records[1].handed.store(10, Release);
+        records[1].translated.store(9, Release);
+        records[2].handed.store(3, Release);
+        records[3].handed.store(5, Release);
+        records[3].translated.store(2, Release);
+        records[4].handed.store(6, Release);
+        records[5].handed.store(20, Release);
+        for size in [6, 9] {
+            let mut pending = items(&[1, 3, 4, 2, 4, 5, 1, 2, 3][..size]);
+            let batch = ReadyBatch::new(&mut pending, true);
+            let queue = Mutex::new(VecDeque::from(items(&[0, 2, 1, 4, 3])));
+            assert!(Arc::ptr_eq(&batch.promote(&queue).unwrap(), &records[4]));
+            let mut ready = held(&queue);
+            assert_eq!(ready.iter().map(|r| r.kind).collect::<Vec<_>>(), [3, 2, 1, 0]);
+            for i in [3, 2, 1] {
+                assert!(Arc::ptr_eq(&batch.claim(&mut ready).unwrap(), &records[i]));
+            }
+            assert!(batch.claim(&mut ready).is_none());
+            assert_eq!(ready.len(), 1);
+        }
+    }
+
+    #[test]
     fn a_busy_recording_is_claimed_only_after_it_is_queued() {
-        let pending = [Arc::new(Recording::new(0))];
-        let batch = ReadyBatch::new(&pending);
+        let mut pending = [Arc::new(Recording::new(0))];
+        let batch = ReadyBatch::new(&mut pending, true);
         let queue = Mutex::new(VecDeque::new());
         assert!(batch.promote(&queue).is_none());
-        held(&queue).push_back(pending[0].clone());
+        held(&queue).push_back(batch.pending[0].clone());
         assert!(Arc::ptr_eq(
             &batch.claim(&mut held(&queue)).unwrap(),
-            &pending[0]
+            &batch.pending[0]
         ));
         assert!(held(&queue).is_empty());
     }
