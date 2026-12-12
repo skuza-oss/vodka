@@ -29,6 +29,10 @@ export const zhCNExtra: Record<string, string> = {
   'VODKA community': 'VODKA 社区',
   'Support VODKA': '支持 VODKA',
   'Buy me a Ko-fi': '请作者喝杯咖啡',
+  'Native / DLAA (Experimental)': '原生 / DLAA（实验性）',
+  'Ultra Quality (Experimental)': '极致质量（实验性）',
+  'Ultra Perf': '超高性能',
+  'Prepare compute and previously used graphics pipelines during loading. Unseen graphics can still stutter on first use. Leave off for full preloading.': '在加载阶段预编译计算管线与曾用过的图形管线；首次遇到的图形管线仍可能卡顿。关闭则完整预加载。',
 }
 
 export const extraLocales: Partial<Record<Language, Record<string, string>>> = {
