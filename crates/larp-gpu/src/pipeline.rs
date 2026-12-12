@@ -160,6 +160,11 @@ pub(crate) fn shed_dxil() {
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: Cow<'_, [u8]>) -> Arc<Shader> {
     let full = blake3::hash(&bytes);
+    hashed_shader(stage, bytes, full)
+}
+
+/// Replay already computed the full content hash while indexing the store.
+fn hashed_shader(stage: &'static str, bytes: Cow<'_, [u8]>, full: blake3::Hash) -> Arc<Shader> {
     let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
     match shaders.get_or_insert_with(HashMap::new).entry(*full.as_bytes()) {
         // On a hit the guard drops before the unused replay bytes are freed.
