@@ -1,3 +1,5 @@
+import { getLanguage, t } from './i18n'
+
 // "PROGRESS" counts all containers. "prepared" counts successful containers
 // in its numerator and lists skipped containers separately.
 export class ShaderStats {
@@ -13,6 +15,7 @@ export class ShaderStats {
     const prepared = text.match(/^\s*prepared\s+(\d+)\/(\d+) shaders \((\d+) cached, (\d+) newly translated, (\d+) pipelines, (\d+) skipped\)/i)
     if (prepared) {
       const [ok, total, cached, translated, pipelines, skipped] = prepared.slice(1).map(Number)
+      this.compatibility = false
       this.done = ok + skipped
       this.total = total
       this.cached = cached
@@ -43,19 +46,19 @@ export class ShaderStats {
   }
 
   get label(): string {
-    return this.compatibility ? 'Translated' : 'Processed'
+    return this.compatibility ? t('Translated') : t('Processed')
   }
 
   summary(interrupted: boolean): string {
     const incomplete = interrupted || (!this.compatibility && this.done != null && this.total != null && this.done < this.total)
-    const parts = [incomplete ? 'Shader preparation incomplete' : 'Shader preparation finished']
+    const parts = [incomplete ? t('Shader preparation incomplete') : t('Shader preparation finished')]
     if (this.done != null && this.total != null) {
-      parts.push(this.label + ' ' + this.done.toLocaleString() + ' / ' + this.total.toLocaleString())
+      parts.push(this.label + ' ' + this.done.toLocaleString(getLanguage()) + ' / ' + this.total.toLocaleString(getLanguage()))
     }
-    if (this.cached != null) parts.push('Cached ' + this.cached.toLocaleString())
-    if (this.newlyTranslated != null) parts.push('Newly translated ' + this.newlyTranslated.toLocaleString())
-    if (this.pipelines != null) parts.push('Pipelines ' + this.pipelines.toLocaleString())
-    if (this.skipped != null) parts.push('Skipped ' + this.skipped.toLocaleString())
+    if (this.cached != null) parts.push(t('Cached') + ' ' + this.cached.toLocaleString(getLanguage()))
+    if (this.newlyTranslated != null) parts.push(t('Newly translated') + ' ' + this.newlyTranslated.toLocaleString(getLanguage()))
+    if (this.pipelines != null) parts.push(t('Pipelines') + ' ' + this.pipelines.toLocaleString(getLanguage()))
+    if (this.skipped != null) parts.push(t('Skipped') + ' ' + this.skipped.toLocaleString(getLanguage()))
     return parts.join(' · ')
   }
 }
