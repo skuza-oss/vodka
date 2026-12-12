@@ -173,7 +173,7 @@ let untestedOpen = false
 let paletteOpen = false
 let tokensOpen = false
 let colorSaveTimer: number | undefined
-let copyFeedbackTimer: number | undefined
+const copyFeedback = new WeakMap<HTMLButtonElement, { html: string; timer: number }>()
 let bindingsState: Bindings | undefined
 let bindingsPath = ''
 let bindingsExists = false
@@ -3532,6 +3532,19 @@ function renderSetup(): string {
     </div>`
 }
 
+// A second click while "Copied" is showing must restore the original label, not "Copied".
+function flashCopied(button: HTMLButtonElement, ms: number): void {
+  const active = copyFeedback.get(button)
+  if (active) window.clearTimeout(active.timer)
+  const html = active?.html ?? button.innerHTML
+  button.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
+  const timer = window.setTimeout(() => {
+    button.innerHTML = html
+    copyFeedback.delete(button)
+  }, ms)
+  copyFeedback.set(button, { html, timer })
+}
+
 function selectTab(next: Tab, focus = false): void {
   if (tab !== next) {
     tab = next
@@ -3603,14 +3616,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-copy': {
       const css = formatCssTokensSnippet(config.theme)
       await navigator.clipboard.writeText(css)
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
-        window.clearTimeout(copyFeedbackTimer)
-        copyFeedbackTimer = window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1600)
-      }
+      if (triggerBtn) flashCopied(triggerBtn, 1600)
       break
     }
     case 'clear-search': {
@@ -3680,13 +3686,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       const visible = filteredLogs()
       if (!visible.length) break
       await navigator.clipboard.writeText(visible.map(formatPlainLog).join(''))
-      if (triggerBtn) {
-        const prev = triggerBtn.innerHTML
-        triggerBtn.innerHTML = `${icons.check}<span>${tx('Copied')}</span>`
-        window.setTimeout(() => {
-          triggerBtn.innerHTML = prev
-        }, 1400)
-      }
+      if (triggerBtn) flashCopied(triggerBtn, 1400)
       break
     }
     case 'clear-logs':
