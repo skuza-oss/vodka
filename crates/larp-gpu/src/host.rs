@@ -672,8 +672,11 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
+    crate::memory::trim_idle();
     crate::shadow::let_go_idle();
     crate::heaps::trim_idle_card_spare();
+    trim_spare(now);
+    crate::allocators::trim_idle();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
@@ -2880,6 +2883,19 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 const SCRATCH_FIRST: u64 = 256 << 10;
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
+const SPARE_TIGHT: u64 = 32 << 20;
+const SPARE_OVER_TARGET: u64 = 16 << 20;
+const SPARE_IDLE_MS: u64 = 5_000;
+
+fn spare_limit(tight_budget: bool, over_target: bool) -> u64 {
+    if over_target {
+        SPARE_OVER_TARGET
+    } else if tight_budget {
+        SPARE_TIGHT
+    } else {
+        SPARE_MOST
+    }
+}
 
 // Lists share their scratch chunks: a list takes a chunk when it first
 // needs one, a small one first, and gives all of them back when it is
@@ -2925,7 +2941,7 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
 struct Spare<T> {
-    kept: Vec<(T, u64)>,
+    kept: Vec<(T, u64, u64)>,
     bytes: u64,
 }
 
@@ -2936,20 +2952,38 @@ impl<T> Spare<T> {
 
     /// A kept thing of `size` bytes, the one given last.
     fn take(&mut self, size: u64) -> Option<T> {
-        let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
+        let at = self.kept.iter().rposition(|(_, s, _)| *s == size)?;
         self.bytes -= size;
         Some(self.kept.remove(at).0)
     }
 
-    /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
-    /// `most`: then it comes back.
-    fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
+    /// Keeps `thing` (`size` bytes, returned at `now_ms`) unless that takes
+    /// the kept bytes past `most`: then it comes back.
+    fn give(&mut self, thing: T, size: u64, now_ms: u64, most: u64) -> Option<T> {
         if self.bytes + size > most {
             return Some(thing);
         }
         self.bytes += size;
-        self.kept.push((thing, size));
+        self.kept.push((thing, size, now_ms));
         None
+    }
+
+    /// Evicts entries idle for at least `idle_ms` or exceeding `limit` bytes
+    /// (oldest first), returning `(evicted, size)` pairs for unlocking drops.
+    fn trim(&mut self, now_ms: u64, idle_ms: u64, limit: u64) -> Vec<(T, u64)> {
+        let mut evicted = Vec::new();
+        let mut i = 0;
+        while i < self.kept.len() {
+            let (_, _, at) = self.kept[i];
+            if now_ms.saturating_sub(at) >= idle_ms || self.bytes > limit {
+                let (thing, size, _) = self.kept.remove(i);
+                self.bytes -= size;
+                evicted.push((thing, size));
+            } else {
+                i += 1;
+            }
+        }
+        evicted
     }
 }
 
@@ -2991,11 +3025,14 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     if chunks.is_empty() {
         return;
     }
+    let now = now_ms();
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used >= f.target());
+    let limit = spare_limit(crate::cardmem::tight_budget(), over_target);
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
-            match spare.give(chunk, size, SPARE_MOST) {
+            match spare.give(chunk, size, now, limit) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);
@@ -3010,6 +3047,25 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     }
     // Freed outside the lock.
     drop(freed);
+}
+
+/// Drops idle or over-limit scratch chunks from [`SPARE`] during `sweep()` so
+/// GPU_UPLOAD scratch VRAM shrinks back down after bursts.
+fn trim_spare(now: u64) {
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used >= f.target());
+    let limit = spare_limit(crate::cardmem::tight_budget(), over_target);
+    let idle_ms = if over_target { 2_000 } else { SPARE_IDLE_MS };
+    let evicted = SPARE.lock().unwrap_or_else(|e| e.into_inner()).trim(now, idle_ms, limit);
+    if evicted.is_empty() {
+        return;
+    }
+    for (_, size) in &evicted {
+        ALIVE[3].fetch_sub(1, Ordering::Relaxed);
+        ALIVE[4].fetch_sub(*size, Ordering::Relaxed);
+        ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+        ALIVE[2].fetch_sub(*size, Ordering::Relaxed);
+    }
+    drop(evicted);
 }
 
 /// What the host keeps for copies in the card's own memory
@@ -3227,6 +3283,34 @@ mod scatter_range_tests {
         assert_eq!(checked_scatter_range(MAX_SCATTER_ENTRIES, MAX_SCATTER_ENTRIES + 1), None);
         // Inverted range -> rejected.
         assert_eq!(checked_scatter_range(5, 4), None);
+    }
+
+    #[test]
+    fn spare_trim_evicts_idle_and_over_limit_chunks() {
+        use super::{SPARE_MOST, SPARE_OVER_TARGET, SPARE_TIGHT, Spare, spare_limit};
+        assert_eq!(spare_limit(false, false), SPARE_MOST);
+        assert_eq!(spare_limit(true, false), SPARE_TIGHT);
+        assert_eq!(spare_limit(false, true), SPARE_OVER_TARGET);
+        assert_eq!(spare_limit(true, true), SPARE_OVER_TARGET);
+
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give(1, 4 << 20, 1_000, 32 << 20).is_none());
+        assert!(spare.give(2, 4 << 20, 4_000, 32 << 20).is_none());
+        assert!(spare.give(3, 4 << 20, 5_500, 32 << 20).is_none());
+        assert_eq!(spare.bytes, 12 << 20);
+
+        // At t=6_000 with idle=5_000 and limit=8 MiB: entry 1 is idle (6000-1000>=5000),
+        // leaving 8 MiB (entries 2 and 3) which fits within limit.
+        let evicted = spare.trim(6_000, 5_000, 8 << 20);
+        assert_eq!(evicted, vec![(1, 4 << 20)]);
+        assert_eq!(spare.bytes, 8 << 20);
+
+        // Tightening limit to 4 MiB evicts oldest remaining entry (2) even though not idle.
+        let evicted = spare.trim(6_000, 5_000, 4 << 20);
+        assert_eq!(evicted, vec![(2, 4 << 20)]);
+        assert_eq!(spare.bytes, 4 << 20);
+        assert_eq!(spare.take(4 << 20), Some(3));
+        assert_eq!(spare.bytes, 0);
     }
 }
 
@@ -14700,6 +14784,11 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            // Release any back-buffer references or scratch held by presenter tail lists.
+            p.copy.release();
+            for (list, _) in &mut p.ahead {
+                list.release();
+            }
             // Advance the target-view epoch strictly before `ResizeBuffers`
             // releases the old back buffers (`self.presenter` is locked).
             invalidate_target_views();
