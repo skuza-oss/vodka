@@ -472,6 +472,10 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }
+    // Not a managed key: on `auto`, a `LARP_MONITOR` the user set still reaches the game.
+    if let Ok(number) = launch.monitor.parse::<u32>() {
+        child.env("LARP_MONITOR", number.to_string());
+    }
     if !launch.game_language.is_empty() && launch.game_language != "auto" {
         child.env("LARP_GAME_LANGUAGE", &launch.game_language);
     }
@@ -1326,6 +1330,35 @@ mod tests {
     }
 
     #[test]
+    fn play_passes_a_monitor_only_when_one_is_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (saved, passed) in [("auto", None), ("2", Some("2")), ("", None)] {
+            config.launch.monitor = saved.into();
+            let child = prepare_command(&config, &root, Kind::Play).unwrap();
+            let env = child.get_envs().find(|(key, _)| *key == "LARP_MONITOR");
+            assert_eq!(
+                env.and_then(|(_, value)| value),
+                passed.map(std::ffi::OsStr::new),
+                "{saved}"
+            );
+        }
+    }
+
+    #[test]
     fn mfg_first_launch_menu_is_marked_seen() {
         assert_eq!(mfg_menu_marked_seen("").unwrap(), "[Overlay]\r\nFirstLaunchMenuShown=1\r\n");
         assert_eq!(
@@ -1402,7 +1435,8 @@ mod tests {
         for key in ["LARP_LOG", "LARP_GAME_DIR", "LARP_RT", "LARP_NO_TEARING", "LARP_XESS_FG", "LARP_XESS_PATH"] {
             assert!(literals.iter().any(|k| k == key), "{key} not found in prepare_command");
         }
-        for key in &literals {
+        // `LARP_MONITOR` is set only when a display is chosen: on Auto the one the user set stays.
+        for key in literals.iter().filter(|k| *k != "LARP_MONITOR") {
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
         for def in SETTINGS {

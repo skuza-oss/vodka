@@ -139,6 +139,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'monitor',
+    label: 'Monitor',
+    description: 'The screen the game starts on.',
+    control: 'select',
+    choices: [['auto', 'Auto']],
+  },
+  {
     key: 'ultrawide',
     label: 'Ultrawide',
     description: 'Fits the game and menus to a wide screen.',
@@ -410,10 +417,30 @@ export const keybindGroups: KeybindGroupMeta[] = [
   },
 ]
 
+/**
+ * The displays the Monitor select offers, by the Windows number `LARP_MONITOR`
+ * takes (the 2 of `\\.\DISPLAY2`). A saved display that is gone stays listed,
+ * so the choice is not lost: the game then opens where it would on Auto.
+ */
+export function monitorChoices(
+  monitors: { name: string | null; size: { width: number; height: number }; position: { x: number; y: number } }[],
+  saved: string,
+): { value: string; size: string | null; primary: boolean }[] {
+  const found: ReturnType<typeof monitorChoices> = monitors.flatMap(({ name, size, position }) => {
+    const value = name?.match(/DISPLAY(\d+)$/i)?.[1]
+    // Windows puts the primary display at the desktop's origin.
+    return value ? [{ value, size: `${size.width}×${size.height}`, primary: position.x === 0 && position.y === 0 }] : []
+  })
+  found.sort((a, b) => Number(a.value) - Number(b.value))
+  if (/^\d+$/.test(saved) && !found.some(m => m.value === saved)) found.push({ value: saved, size: null, primary: false })
+  return found
+}
+
 /** Player-facing primary Graphics tab fields (in clean player priority order). */
 export const graphicsTabFields: string[] = [
   'console',
   'display_mode',
+  'monitor',
   'hdr',
   'resolution',
   'ultrawide',

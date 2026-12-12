@@ -36,6 +36,7 @@ export interface Paths {
 export interface LaunchOptions {
   console: string
   resolution: string
+  monitor: string
   skipIntro: boolean
   streamBudget: number | null
   cardBudget: number | null

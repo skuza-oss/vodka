@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { availableMonitors, getCurrentWindow, type Monitor } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
   advancedEngineFields,
@@ -20,6 +20,7 @@ import {
   isBinarySwitchDef,
   keybindGroups,
   launchFields,
+  monitorChoices,
   pathFields,
   postfxFields,
   worldFields,
@@ -129,6 +130,8 @@ let boot: Bootstrap
 let config: Config
 let tab: Tab = 'Play'
 let hardware: Hardware | undefined
+// ponytail: read once at startup; a display plugged in later shows after a launcher restart.
+let monitors: Monitor[] = []
 let values: Values = {}
 let definitions = new Map<string, Definition>()
 let process: ProcessStatus | undefined
@@ -1416,6 +1419,18 @@ function renderTitleSettingRow(def: Definition): string {
     </div>`
 }
 
+function monitorOptions(saved: string): [string, string][] {
+  return [
+    ['auto', t('Auto')],
+    ...monitorChoices(monitors, saved).map(({ value, size, primary }): [string, string] => [
+      value,
+      !size ? t('Display {0} (disconnected)', value)
+        : primary ? t('Display {0} ({1}, primary)', value, size)
+          : t('Display {0} ({1})', value, size),
+    ]),
+  ]
+}
+
 function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const id = field.control === 'dll' ? 'path-mfgUnlocker' : 'option-' + field.key
   const val = config.launch[field.key]
@@ -1476,7 +1491,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
     controlHtml = `
       <div class="select-wrap">
         <select id="${id}" class="select-native" data-option="${esc(field.key)}"${dim.disabled ? ' disabled' : ''}>
-          ${field.choices.map(([v, l]) => `<option value="${esc(v)}"${String(val) === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
+          ${(field.key === 'monitor' ? monitorOptions(String(val)) : field.choices).map(([v, l]) => `<option value="${esc(v)}"${String(val) === v ? ' selected' : ''}>${esc(t(l))}</option>`).join('')}
         </select>
         <span class="select-chevron">${icons.chevron}</span>
       </div>`
@@ -4462,6 +4477,7 @@ async function main(): Promise<void> {
   definitions = new Map(boot.definitions.map(def => [def.key, def]))
 
   await Promise.all([
+    availableMonitors().then(found => { monitors = found }, () => { /* Only Auto is offered. */ }),
     listen<ProcessStatus>('process-status', ({ payload }) => {
       const wasActive = !!process?.active
       process = payload

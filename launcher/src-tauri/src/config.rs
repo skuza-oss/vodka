@@ -42,6 +42,8 @@ pub struct Paths {
 pub struct LaunchOptions {
     pub console: String,
     pub resolution: String,
+    /// `auto`, or the Windows display number the game window opens on.
+    pub monitor: String,
     pub skip_intro: bool,
     pub stream_budget: Option<u64>,
     pub card_budget: Option<u64>,
@@ -77,6 +79,7 @@ impl Default for LaunchOptions {
         Self {
             console: "series-s".into(),
             resolution: DEFAULT.into(),
+            monitor: "auto".into(),
             skip_intro: true,
             stream_budget: None,
             card_budget: None,
