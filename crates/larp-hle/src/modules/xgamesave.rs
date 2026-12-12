@@ -274,14 +274,36 @@ fn commit(
         match source {
             Source::Data(data) => write(path, data)?,
             // Files are never changed in place, so sharing one is safe.
-            Source::Kept(from) => std::fs::hard_link(from, &path)
-                .or_else(|_| std::fs::copy(from, &path).map(drop))?,
+            Source::Kept(from) => {
+                std::fs::hard_link(from, &path).or_else(|_| copy_flushed(from, &path))?
+            }
         }
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
     write(staged.join(MANIFEST), &manifest(name, display, &names))?;
     std::fs::rename(&staged, dir.join(format!("v{number}")))?;
     Ok(())
+}
+
+/// A copy for a volume without hard links (exFAT, FAT32), on disk like
+/// every other file of a version before the commit: the previous version,
+/// the only other copy of the blob, is removed right after.
+fn copy_flushed(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    std::fs::OpenOptions::new().write(true).open(to)?.sync_all()
+}
+
+#[cfg(test)]
+#[test]
+fn a_kept_blob_copied_for_want_of_hard_links_is_whole() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-copy-{}-{unique}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("0"), b"kept blob").unwrap();
+    copy_flushed(&root.join("0"), &root.join("1")).unwrap();
+    assert_eq!(std::fs::read(root.join("1")).unwrap(), b"kept blob");
+    assert!(copy_flushed(&root.join("missing"), &root.join("2")).is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// The containers under a provider's root, by exact name; containers in
