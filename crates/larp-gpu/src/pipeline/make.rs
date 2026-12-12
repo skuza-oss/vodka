@@ -140,29 +140,74 @@ fn headroom_allows_preload(headroom: Option<(u64, u64)>, floor: u64) -> bool {
     }
 }
 
-// Tequila's optional broader retention, with the same physical and commit
-// safeguards as normal preloading. Quad variants are substantially more
-// expensive, so only the explicit "all" mode includes them.
+// Draw history records keys, not counts. Hot keeps the base and quad
+// variants of previously drawn graphics pipelines together.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Retention { Default, Base, All }
+enum Retention {
+    Default,
+    Hot,
+    Base,
+    All,
+}
+
+impl Retention {
+    fn includes(self, variant: bool, drawn_family: bool) -> bool {
+        match self {
+            Self::Default => false,
+            Self::Hot => drawn_family,
+            Self::Base => !variant,
+            Self::All => true,
+        }
+    }
+}
 
 fn retention(raw: &str) -> Retention {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "hot" => Retention::Hot,
         "base" => Retention::Base,
         "all" | "1" | "on" => Retention::All,
         _ => Retention::Default,
     }
 }
 
-fn extra_retention(variant: bool) -> bool {
+fn retention_headroom(headroom: Option<(u64, u64)>) -> bool {
+    headroom.is_some_and(|(commit, physical)| commit.min(physical) >= PRELOAD_UNSEEN_FLOOR_BYTES)
+}
+
+fn drawn_family(
+    key: &str,
+    base: Option<&str>,
+    drawn: &HashSet<String>,
+    quads: &HashSet<String>,
+) -> bool {
+    let family = base.unwrap_or(key);
+    drawn.contains(key) || quads.contains(family) || (base.is_some() && drawn.contains(family))
+}
+
+fn hot_variants(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
+    let quad = quads.contains(key) || (!drawn.is_empty() && drawn.contains(&quad_key(key)));
+    (drawn.contains(key), quad)
+}
+
+fn retention_mode() -> Retention {
     static MODE: OnceLock<Retention> = OnceLock::new();
-    let mode = *MODE.get_or_init(|| retention(&std::env::var("LARP_KEEP_GRAPHICS_PIPELINES").unwrap_or_default()));
-    if mode == Retention::Default || (variant && mode != Retention::All) {
+    *MODE.get_or_init(|| {
+        retention(&std::env::var("LARP_KEEP_GRAPHICS_PIPELINES").unwrap_or_default())
+    })
+}
+
+fn extra_retention(p: &Pending) -> bool {
+    static EXHAUSTED: AtomicBool = AtomicBool::new(false);
+    let mode = retention_mode();
+    if mode == Retention::Default || EXHAUSTED.load(Ordering::Relaxed) {
         return false;
     }
-    static EXHAUSTED: AtomicBool = AtomicBool::new(false);
-    if EXHAUSTED.load(Ordering::Relaxed) { return false; }
-    if !avail_memory_headroom().is_some_and(|(commit, physical)| commit.min(physical) >= PRELOAD_UNSEEN_FLOOR_BYTES) {
+    let base = p.base.as_ref().map(|base| base.key());
+    let hot = mode == Retention::Hot && drawn_family(p.key(), base, prior_draws(), prior_quads());
+    if !mode.includes(base.is_some(), hot) {
+        return false;
+    }
+    if !retention_headroom(avail_memory_headroom()) {
         if !EXHAUSTED.swap(true, Ordering::Relaxed) {
             tracing::info!("pipelines: stopped extra graphics retention at the 4 GiB memory floor");
         }
@@ -316,7 +361,7 @@ impl Pending {
         }
         let tier = self.preload_tier();
         (tier != TIER_NONE && preload_allowed_for(tier))
-            || (self.asked.load(Ordering::Relaxed) == u64::MAX && extra_retention(self.base.is_some()))
+            || (self.asked.load(Ordering::Relaxed) == u64::MAX && extra_retention(self))
     }
 
     /// What identifies it across runs ([`key_of`]).
@@ -1264,25 +1309,34 @@ fn prior_draws() -> &'static HashSet<String> {
     DRAWN.get_or_init(super::created::drawn)
 }
 
+fn prior_quads() -> &'static HashSet<String> {
+    static QUADS: OnceLock<HashSet<String>> = OnceLock::new();
+    QUADS.get_or_init(super::created::quads)
+}
+
 fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
     !lazy || compute || tier == TIER_DRAWN
 }
 
 /// Compute dispatches are synchronous. Deferring them to their first
 /// dispatch can cost seconds of the opening sequence while its clock runs.
-/// In lazy mode use the title's own two creation batches, with the usual
-/// input hold and render-phase fence, without replaying every permutation.
+/// Lazy mode normally waits for the title's two creation batches. Hot replay
+/// can start work on the second batch while the title creates the first.
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     static START: std::sync::Once = std::sync::Once::new();
     let lazy = lazy_pipelines();
     START.call_once(|| {
-        if lazy {
-            HOLD.store(true, Ordering::Relaxed);
+        let hot_replay = lazy
+            && retention_mode() == Retention::Hot
+            && (!prior_draws().is_empty() || !prior_quads().is_empty())
+            && retention_headroom(avail_memory_headroom());
+        if lazy && !hot_replay {
+            set_worker_phase(&HOLD, true);
             LISTED_QUEUED.store(true, Ordering::Relaxed);
             tracing::info!(drawn = prior_draws().len(), "pipelines: selective startup for lazy compilation");
             progress();
         } else {
-            listed();
+            listed(hot_replay);
         }
     });
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
@@ -1290,28 +1344,34 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     if !p.computes() && prior_draws().contains(p.key()) {
         p.mark_preload_drawn();
     }
-    if preload_on_creation(lazy, p.computes(), p.preload_tier()) {
+    let hot = retention_mode() == Retention::Hot;
+    let known_quad = !p.computes()
+        && if hot {
+            hot_variants(p.key(), prior_draws(), prior_quads()).1
+        } else {
+            lazy && prior_quads().contains(p.key())
+        };
+    if preload_on_creation(lazy, p.computes(), p.preload_tier())
+        || (known_quad && hot && retention_headroom(avail_memory_headroom()))
+    {
         queue(&p);
     }
-    if lazy && !p.computes() {
-        static QUADS: OnceLock<HashSet<String>> = OnceLock::new();
-        if QUADS.get_or_init(super::created::quads).contains(p.key()) {
-            let q = shared(Pending::quad_of(&p));
-            q.mark_preload_drawn();
-            queue(&q);
-        }
+    if known_quad {
+        let q = shared(Pending::quad_of(&p));
+        q.mark_preload_drawn();
+        queue(&q);
     }
     p
 }
 
-/// Queues every pipeline the list of earlier runs names
-/// (`super::created`), on a thread of its own, and starts the progress
+/// Queues earlier creations (`super::created`) on a thread of its own,
+/// restricted to draw history in lazy hot mode, and starts the progress
 /// ([`progress`]). The title creates its first pipelines in its first
 /// seconds, before its menu; from then the workers have the whole set, the
 /// second batch included, which the title itself creates only when its
 /// world loads.
 ///
-/// With each listed pipeline the quad mask variant ([`Pending::quad_of`])
+/// Hot mode selects exact quad keys. Otherwise queue the quad mask variant
 /// if it draws to a target set a variant was drawn with. The title sets a
 /// quad sample mask for the fading draws of its G-buffer draw lists, LOD
 /// cross-fades and entity alpha, and one title pipeline serves its masked
@@ -1320,24 +1380,48 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// says what it draws to. In one run 382 of the 451 pipelines with a
 /// variant drew to the two six-target sets, which 6,924 of the listed
 /// creations do.
-fn listed() {
-    HOLD.store(true, Ordering::Relaxed);
-    let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
+fn listed(hot_only: bool) {
+    set_worker_phase(&HOLD, true);
+    let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(move || {
         let began = Instant::now();
         // Before any listed pipeline is queued: those it names with a blob on
         // disk are passed over undescribed (`Pending::make`).
-        super::manifest::load();
+        if !hot_only {
+            super::manifest::load();
+        }
         let list = super::created::list();
-        let containers = super::created::containers();
-        let with_variant = super::created::quads();
+        let mut containers = None;
+        let with_variant = prior_quads();
         let drawn_keys = prior_draws();
-        let target_sets: HashSet<String> = list
-            .iter()
-            .filter(|listed| with_variant.contains(&listed.key()))
-            .filter_map(|listed| Some(listed.graphics()?.target_set()))
-            .collect();
+        let hot = retention_mode() == Retention::Hot;
+        let target_sets: HashSet<String> = if hot {
+            HashSet::new()
+        } else {
+            list.iter()
+                .filter(|listed| with_variant.contains(&listed.key()))
+                .filter_map(|listed| Some(listed.graphics()?.target_set()))
+                .collect()
+        };
         let [mut queued, mut variants, mut without_shader, mut drawn_marked] = [0u64; 4];
         for listed in &list {
+            let graphics = listed.graphics();
+            let variant = if hot {
+                let key = key_of(
+                    listed.shaders.iter().map(|(stage, hash)| (*stage, hash.as_str())),
+                    graphics.as_deref(),
+                );
+                let (base, quad) = hot_variants(&key, drawn_keys, with_variant);
+                if hot_only && !base && !quad {
+                    continue;
+                }
+                quad
+            } else {
+                graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()))
+            };
+            let containers = containers.get_or_insert_with(super::created::containers);
+            if hot_only && !retention_headroom(avail_memory_headroom()) {
+                break;
+            }
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
@@ -1347,18 +1431,19 @@ fn listed() {
                 without_shader += 1;
                 continue;
             };
-            let graphics = listed.graphics();
-            let variant = graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
             let p = shared(Pending::new(shaders, graphics));
-            if drawn_keys.contains(p.key()) {
+            let drawn = drawn_keys.contains(p.key());
+            if drawn {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
             }
-            queue(&p);
-            queued += 1;
+            if !hot_only || drawn {
+                queue(&p);
+                queued += 1;
+            }
             if variant {
                 let q = shared(Pending::quad_of(&p));
-                if drawn_keys.contains(q.key()) {
+                if hot || drawn_keys.contains(q.key()) {
                     q.mark_preload_drawn();
                     drawn_marked += 1;
                 }
@@ -1368,6 +1453,7 @@ fn listed() {
         }
         tracing::info!(
             listed = list.len(),
+            hot_only,
             queued,
             quad_mask_variants = variants,
             drawn_preloads = drawn_marked,
@@ -1426,13 +1512,12 @@ pub fn wait_until_all_made() {
     let began = Instant::now();
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
-    AT_PHASES.store(true, Ordering::Relaxed);
-    AVAILABLE.notify_all();
+    set_worker_phase(&AT_PHASES, true);
     sync_driver_compiler_priority(true);
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
-    AT_PHASES.store(false, Ordering::Relaxed);
+    set_worker_phase(&AT_PHASES, false);
     sync_driver_compiler_priority(false);
     super::shed_dxil();
     tracing::info!(
@@ -1489,8 +1574,7 @@ fn progress() {
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
-                    HOLD.store(false, Ordering::Relaxed);
-                    AVAILABLE.notify_all();
+                    set_worker_phase(&HOLD, false);
                     sync_driver_compiler_priority(false);
                     tracing::info!(
                         made,
@@ -1524,8 +1608,7 @@ fn progress() {
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
-        HOLD.store(false, Ordering::Relaxed);
-        AVAILABLE.notify_all();
+        set_worker_phase(&HOLD, false);
     }
 }
 
@@ -1662,7 +1745,8 @@ impl Queue {
     /// Returns whether it is new to the queue, or `None` if nothing changed.
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
-        if prev >= priority {
+        // A worker can release the PSO between queue()'s fast check and this lock.
+        if prev >= priority || (priority == QUEUED && p.warmed.load(Ordering::Relaxed)) {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
@@ -1746,7 +1830,48 @@ impl Queue {
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
-static AVAILABLE: Condvar = Condvar::new();
+
+// A shared notify_one can wake a worker that cannot take the only queued PSO.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Work {
+    Any,
+    Requested,
+    Parked,
+}
+
+impl Work {
+    fn for_worker(worker: usize, cap: usize, requested_cap: usize, bulk: bool) -> Self {
+        if bulk || worker < cap {
+            Self::Any
+        } else if worker < requested_cap {
+            Self::Requested
+        } else {
+            Self::Parked
+        }
+    }
+
+    fn wake_targets(priority: u8) -> &'static [Self] {
+        if priority == REQUESTED {
+            &[Self::Any, Self::Requested]
+        } else {
+            &[Self::Any]
+        }
+    }
+
+    fn signal(self) -> &'static Condvar {
+        static AVAILABLE: [Condvar; 3] = [const { Condvar::new() }; 3];
+        &AVAILABLE[self as usize]
+    }
+}
+
+fn set_worker_phase(flag: &AtomicBool, active: bool) {
+    // Reclassify sleepers under the same lock as the eligibility check and wait.
+    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    flag.store(active, Ordering::Relaxed);
+    for work in [Work::Any, Work::Requested, Work::Parked] {
+        work.signal().notify_all();
+    }
+}
 
 /// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
 /// changes and worker claims happen under the same lock.
@@ -1767,7 +1892,9 @@ fn start(p: &Arc<Pending>, priority: u8) {
         if new {
             PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         }
-        AVAILABLE.notify_one();
+        for work in Work::wake_targets(priority) {
+            work.signal().notify_one();
+        }
     }
 }
 
@@ -1812,20 +1939,19 @@ fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
             queue.done(worker);
             return None;
         }
-        // MiniXS #501: during gameplay (!bulk_building()), cap background QUEUED
-        // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
-        // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
-        let popped = if bulk_building() || worker < cap {
-            queue.pop(worker)
-        } else if worker < req_cap {
-            queue.pop_requested(worker)
-        } else {
-            None
+        let work = Work::for_worker(worker, cap, req_cap, bulk_building());
+        let popped = match work {
+            Work::Any => queue.pop(worker),
+            Work::Requested => queue.pop_requested(worker),
+            Work::Parked => {
+                queue.done(worker);
+                None
+            }
         };
         if let Some(p) = popped {
             return Some(p);
         }
-        queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+        queue = work.signal().wait(queue).unwrap_or_else(|e| e.into_inner());
     }
 }
 
@@ -2346,6 +2472,32 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     #[test]
+    fn hot_replay_selects_only_recorded_variants() {
+        let drawn = HashSet::from(["base".to_owned(), quad_key("masked")]);
+        let quads = HashSet::from(["legacy".to_owned()]);
+        let select = |key| hot_variants(key, &drawn, &quads);
+        assert_eq!(select("base"), (true, false));
+        assert_eq!(select("masked"), (false, true));
+        assert_eq!(select("legacy"), (false, true));
+        assert_eq!(select("unseen"), (false, false));
+    }
+
+    #[test]
+    fn replay_and_title_creation_share_one_queue_entry_until_a_draw() {
+        let mut queue = Queue::new();
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        p.mark_preload_drawn();
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        assert_eq!(queue.push(&p, QUEUED), None);
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(p.release_if_unasked());
+        assert_eq!(queue.push(&p, QUEUED), None);
+        assert_eq!(queue.push(&p, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(queue.pop(0).is_none());
+    }
+
+    #[test]
     fn selective_startup_keeps_blocking_dispatches_and_draw_history() {
         assert!(preload_on_creation(true, true, TIER_NONE));
         assert!(preload_on_creation(true, false, TIER_DRAWN));
@@ -2362,6 +2514,45 @@ mod tests {
         }
         assert!(retention(" BASE ") == Retention::Base);
         assert!(retention("all") == Retention::All);
+    }
+
+    #[test]
+    fn hot_retention_only_adds_drawn_families_with_memory_to_spare() {
+        let hot = retention(" HOT ");
+        assert!(hot == Retention::Hot);
+        let drawn = HashSet::from(["a".to_owned(), "b-quad".to_owned()]);
+        let quads = HashSet::from(["b".to_owned()]);
+        assert!(drawn_family("a-quad", Some("a"), &drawn, &quads));
+        assert!(drawn_family("b", None, &drawn, &quads));
+        assert!(!drawn_family("c-quad", Some("c"), &drawn, &quads));
+        assert!(!drawn_family("c", None, &drawn, &quads));
+        for variant in [false, true] {
+            assert!(hot.includes(variant, true));
+            assert!(!hot.includes(variant, false));
+            assert!(!Retention::Default.includes(variant, true));
+            assert_eq!(Retention::Base.includes(variant, true), !variant);
+            assert!(Retention::All.includes(variant, false));
+        }
+        assert!(retention_headroom(Some((4 * GIB, 4 * GIB))));
+        assert!(!retention_headroom(Some((4 * GIB - 1, 8 * GIB))));
+        assert!(!retention_headroom(Some((8 * GIB, 4 * GIB - 1))));
+        assert!(!retention_headroom(None));
+    }
+
+    #[test]
+    fn wake_targets_match_worker_eligibility() {
+        for bulk in [false, true] {
+            for worker in 0..8 {
+                let waiting = Work::for_worker(worker, 2, 3, bulk).signal();
+                let notified = |priority| {
+                    Work::wake_targets(priority)
+                        .iter()
+                        .any(|work| std::ptr::eq(work.signal(), waiting))
+                };
+                assert_eq!(notified(QUEUED), bulk || worker < 2);
+                assert_eq!(notified(REQUESTED), bulk || worker < 3);
+            }
+        }
     }
 
     #[test]
