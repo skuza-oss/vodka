@@ -13,10 +13,11 @@
 //! and zoom (`mouselook`).
 //!
 //! A PlayStation pad's touchpad moves the map too (`touch_map`, as
-//! LarpCity's #2490): one finger pans it, two zoom it about the middle.
+//! LarpCity's #2490): one finger pans it, two zoom it about the middle, as
+//! fast as `LARP_DS_TOUCHPAD_MAP_SPEED` says.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::RECT;
@@ -70,10 +71,21 @@ static DRAG: Mutex<Option<DragStep>> = Mutex::new(None);
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TouchMap {
     pan: [f32; 2],
-    zoom: i32,
+    zoom: f32,
 }
 
-static TOUCH_MAP: Mutex<TouchMap> = Mutex::new(TouchMap { pan: [0.0; 2], zoom: 0 });
+static TOUCH_MAP: Mutex<TouchMap> = Mutex::new(TouchMap { pan: [0.0; 2], zoom: 0.0 });
+/// `LARP_DS_TOUCHPAD_MAP_SPEED`: 1 (the default) is the finger's own pace
+/// over the screen.
+static TOUCH_SPEED: LazyLock<f32> =
+    LazyLock::new(|| touch_speed(std::env::var("LARP_DS_TOUCHPAD_MAP_SPEED").ok().as_deref()));
+const TOUCH_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.25..=3.0;
+
+fn touch_speed(raw: Option<&str>) -> f32 {
+    raw.and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|speed| speed.is_finite())
+        .map_or(1.0, |speed| speed.clamp(*TOUCH_SPEED_RANGE.start(), *TOUCH_SPEED_RANGE.end()))
+}
 /// A virtual screen in pixels, for a pan without the map's ray cast.
 const TOUCH_PX: [f32; 2] = [1280.0, 720.0];
 /// The longest step of the pan: split about the middle, both its ends stay
@@ -81,25 +93,30 @@ const TOUCH_PX: [f32; 2] = [1280.0, 720.0];
 const TOUCH_REACH: [f32; 2] = [0.8, 0.7];
 
 impl TouchMap {
-    fn add(&mut self, pan: [f32; 2], zoom: i32) {
+    fn add(&mut self, pan: [f32; 2], zoom: i32, speed: f32) {
         if pan.iter().all(|d| d.is_finite()) {
-            self.pan[0] += pan[0];
-            self.pan[1] += pan[1];
+            self.pan[0] += pan[0] * speed;
+            self.pan[1] += pan[1] * speed;
         }
-        self.zoom = self.zoom.saturating_add(zoom);
+        self.zoom += zoom as f32 * speed;
     }
 
-    /// The pan as a drag about the middle of the screen.
-    fn drag(&self) -> Option<DragStep> {
-        (self.pan != [0.0; 2]).then(|| {
-            let d: [f32; 2] = std::array::from_fn(|i| self.pan[i].clamp(-TOUCH_REACH[i], TOUCH_REACH[i]));
+    /// Takes the pan, as a drag about the middle of the screen, and the zoom
+    /// in whole units (the rest stays).
+    fn take(&mut self) -> (Option<DragStep>, i32) {
+        let pan = std::mem::take(&mut self.pan);
+        let zoom = self.zoom.trunc();
+        self.zoom -= zoom;
+        let drag = (pan != [0.0; 2]).then(|| {
+            let d: [f32; 2] = std::array::from_fn(|i| pan[i].clamp(-TOUCH_REACH[i], TOUCH_REACH[i]));
             DragStep {
                 prev_norm: [0.5 - 0.5 * d[0], 0.5 - 0.5 * d[1]],
                 cur_norm: [0.5 + 0.5 * d[0], 0.5 + 0.5 * d[1]],
                 dx_px: (d[0] * TOUCH_PX[0]).round() as i32,
                 dy_px: (d[1] * TOUCH_PX[1]).round() as i32,
             }
-        })
+        });
+        (drag, zoom as i32)
     }
 }
 
@@ -146,13 +163,12 @@ pub(super) fn touch_map(pan: [f32; 2], zoom: i32) {
     // The pad's reticle has the map, not a mouse left in a corner: the zoom
     // goes about the middle (`mouselook::map_cam_returned`).
     set_map_cursor_active(false);
-    lock(&TOUCH_MAP).add(pan, zoom);
+    lock(&TOUCH_MAP).add(pan, zoom, *TOUCH_SPEED);
 }
 
 /// The touchpad's pan and zoom since they were last taken.
 pub fn take_touch_map() -> (Option<DragStep>, i32) {
-    let touch = std::mem::take(&mut *lock(&TOUCH_MAP));
-    (touch.drag(), touch.zoom)
+    lock(&TOUCH_MAP).take()
 }
 
 /// Drops what the mouse and the touchpad queued for the map.
@@ -535,23 +551,53 @@ mod tests {
     #[test]
     fn the_touchpad_s_pan_is_a_drag_about_the_middle_within_the_map() {
         let mut touch = TouchMap::default();
-        assert_eq!((touch.drag(), touch.zoom), (None, 0));
+        assert_eq!(touch.take(), (None, 0));
         // Several reports of the pad between two frames of the map add up.
-        touch.add([0.125, -0.0625], 30);
-        touch.add([0.125, -0.0625], -10);
-        touch.add([f32::NAN, 0.1], 0);
-        assert_eq!(touch.zoom, 20);
-        let step = touch.drag().unwrap();
+        touch.add([0.125, -0.0625], 30, 1.0);
+        touch.add([0.125, -0.0625], -10, 1.0);
+        touch.add([f32::NAN, 0.1], 0, 1.0);
+        let (step, zoom) = touch.take();
+        let step = step.unwrap();
+        assert_eq!(zoom, 20);
         assert_eq!((step.prev_norm, step.cur_norm), ([0.375, 0.5625], [0.625, 0.4375]));
         assert_eq!((step.dx_px, step.dy_px), (320, -90));
         // However far the finger went, both ends stay where the map's ray
         // cast takes them (`mouselook::drag_world_delta`).
         for far in [[10.0, -10.0], [-20.0, 20.0]] {
-            touch.add(far, 0);
-            let step = touch.drag().unwrap();
+            touch.add(far, 0, 1.0);
+            let step = touch.take().0.unwrap();
             for [x, y] in [step.prev_norm, step.cur_norm] {
                 assert!((0.02..=0.98).contains(&x) && (0.12..=0.98).contains(&y), "{x} {y}");
             }
         }
+    }
+
+    #[test]
+    fn the_touchpad_s_speed_scales_the_pan_and_the_zoom() {
+        let speeds = [
+            (None, 1.0),
+            (Some("1.50"), 1.5),
+            (Some(" 0.25 "), 0.25),
+            (Some("0"), 0.25),
+            (Some("9"), 3.0),
+            (Some("NaN"), 1.0),
+            (Some("inf"), 1.0),
+            (Some("fast"), 1.0),
+            (Some(""), 1.0),
+        ];
+        for (raw, speed) in speeds {
+            assert_eq!(touch_speed(raw), speed, "{raw:?}");
+        }
+        let mut touch = TouchMap::default();
+        touch.add([0.125, 0.0], 40, 2.0);
+        let (step, zoom) = touch.take();
+        assert_eq!((step.unwrap().dx_px, zoom), (320, 80));
+        // A slow zoom loses nothing to the rounding.
+        let mut slow = 0;
+        for _ in 0..8 {
+            touch.add([0.0; 2], 5, 0.25);
+            slow += touch.take().1;
+        }
+        assert_eq!(slow, 10);
     }
 }
