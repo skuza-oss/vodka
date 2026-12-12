@@ -407,12 +407,12 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
-        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.",
+        about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. Unlimited runs as fast as frames are made.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("unlimited", 0.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -715,7 +715,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        about: "Display refreshes a frame; at an unlimited frame-rate cap the layer does not wait for it.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
@@ -852,6 +852,20 @@ mod tests {
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
         assert_eq!(output_choice("3440x1440"), None);
+    }
+
+    #[test]
+    fn the_frame_rate_cap_offers_the_titles_rates_and_unlimited() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let offered: Vec<(u32, &str)> = def.choices.iter().map(|c| (c.value as u32, c.text)).collect();
+        assert_eq!(
+            offered,
+            vec![(20, "20"), (30, "30"), (40, "40"), (60, "60"), (0, "unlimited")]
+        );
+        // The title's own "no limit" is 0, and it is the last choice so the
+        // menu keeps its 20/30/40/60 order.
+        assert_eq!(def.choices.last().unwrap().value, 0.0);
+        assert_eq!(def.target, field(0x660, Kind::U32));
     }
 
     #[test]
