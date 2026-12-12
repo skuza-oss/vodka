@@ -133,6 +133,12 @@ export const launchFields: LaunchFieldMeta[] = [
     ],
   },
   {
+    key: 'dsGentleRumble',
+    label: 'Gentle Rumble',
+    description: 'Reduces very light vibrations such as map selections. Stronger effects and USB haptics are unchanged.',
+    control: 'toggle',
+  },
+  {
     key: 'dsHaptics',
     label: 'DualSense Haptics (USB)',
     description: 'Plays the game\'s PS5 haptic effects on the controller\'s actuators. USB cable only; the controller speaker stays silent.',
@@ -427,7 +433,7 @@ export const graphicsTabFields: string[] = [
 ]
 
 /** DualSense options shown on the Controls page. */
-export const dualsenseFields: string[] = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
+export const dualsenseFields: string[] = ['dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsGentleRumble', 'dsHaptics']
 
 /** Post-processing & screen effect toggles shown under Graphics. */
 export const postfxFields: string[] = [
