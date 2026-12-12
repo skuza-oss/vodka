@@ -431,7 +431,7 @@ struct Buffer {
 /// map's, and one per storage request that names memory in them, from the
 /// request's enqueue to its end ([`Hold`]).
 ///
-/// With the pool ([`read_pool`], `LARP_MIPS_READ_POOL`, default on) the bytes
+/// With the pool ([`read_pool`], `LARP_MIPS_READ_POOL`, default on in upstream mode) the bytes
 /// are a block of a power-of-two size class, taken from the blocks earlier
 /// buffers gave back where there is one, and given back to them at the end
 /// (up to [`POOL_BYTES`]); reused blocks need no clearing: the storage queue writes
@@ -513,7 +513,7 @@ static POOL_MISSES: AtomicU64 = AtomicU64::new(0);
 /// Whether read buffers come from the pool ([`Memory`]).
 fn read_pool() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    crate::perf_flags::env_bool(&ON, "LARP_MIPS_READ_POOL", "pooled mip read buffers")
+    crate::perf_flags::env_bool_default(&ON, "LARP_MIPS_READ_POOL", "pooled mip read buffers", !crate::perf_flags::fork_refill())
 }
 
 impl Memory {

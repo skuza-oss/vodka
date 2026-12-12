@@ -1393,6 +1393,9 @@ static ARENA_MADE: std::sync::Condvar = std::sync::Condvar::new();
 /// outside it. After each unlock, recheck both the caller's condition and
 /// the available space. An oversized upload always gets its own buffer.
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
+    if crate::perf_flags::fork_refill() {
+        return upload_then_fork(len, may, then);
+    }
     let shared = crate::perf_flags::upload_arena_shared();
     let mut waiting = None;
     // COM releases can enter the driver. Retire arenas after unlocking.
@@ -1469,6 +1472,44 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
     }
     let (cut, spare) = q.cut(len, Some(made)).ok()?;
     let r = then(q, cut);
+    drop(g);
+    drop(spare);
+    Some(r)
+}
+
+// Fork V1: bounded arena refill without speculative allocations.
+fn upload_then_fork<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
+    static REFILL: crate::refill::Refill = crate::refill::Refill::new();
+    // Keep the queue locked from a successful cut through `then`. A denied
+    // request is final (Some(None)); only missing capacity calls for growth.
+    let available = || {
+        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let q = g.get_or_insert_with(Queue::default);
+        if !may(q) {
+            return Some(None);
+        }
+        let (cut, spare) = q.cut(len, None).ok()?;
+        Some(Some((g, cut, spare)))
+    };
+    let grow = |want| {
+        let made = make_upload(want)?;
+        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let q = g.get_or_insert_with(Queue::default);
+        if !may(q) {
+            drop(g);
+            drop(made);
+            return None;
+        }
+        let (cut, spare) = q.cut(len, Some(made)).ok()?;
+        Some((g, cut, spare))
+    };
+    let (mut g, cut, spare) = if len > OWN_UPLOAD {
+        // Dedicated buffers cannot share an arena.
+        available().unwrap_or_else(|| grow(Want::Own(len)))
+    } else {
+        REFILL.get_or_grow(available, || grow(Want::Arena))
+    }?;
+    let r = then(g.as_mut()?, cut);
     drop(g);
     drop(spare);
     Some(r)

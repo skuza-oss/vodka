@@ -97,6 +97,7 @@ mod loopreport;
 pub mod object;
 pub mod overlay;
 mod perf_flags;
+mod refill;
 pub mod pipeline;
 mod primitive;
 pub mod query;

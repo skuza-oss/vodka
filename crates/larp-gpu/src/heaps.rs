@@ -321,6 +321,9 @@ fn retire_uploads(heaps: Vec<Heap>) {
 /// releases it before. Only misses serialize, and only within the same kind.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    if crate::perf_flags::fork_refill() {
+        return take_fork(device, kind, len);
+    }
     let one = crate::perf_flags::heap_grow_one();
     let mut growth = None;
     loop {
@@ -370,6 +373,45 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         request_growth(device);
     }
     Some(made)
+}
+
+// Fork V1: upload-only coalescing with bounded waiting; reuse upstream allocation and OOM handling.
+#[track_caller]
+fn take_fork(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+    static UPLOAD: crate::refill::Refill = crate::refill::Refill::new();
+    let available = || {
+        let mut pools = pools();
+        let pool = &mut pools[kind as usize];
+        let fullest = pool
+            .heaps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                let h = h.as_ref()?;
+                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
+                Some((h.free_bytes, i, at, n))
+            })
+            .min_by_key(|&(free, ..)| free);
+        if let Some((_, i, at, n)) = fullest
+            && let Some(h) = pool.heaps[i].as_mut()
+        {
+            h.free.remove(&at);
+            if n > len {
+                h.free.insert(at + len, n - len);
+            }
+            h.free_bytes -= len;
+            h.empty_since = None;
+            return Some(Some((h.heap.clone(), i, at)));
+        }
+        // Preserve upstream retry policy without waiting on a refused pool.
+        (!pool.growth.allowed(crate::host::now_ms())).then_some(None)
+    };
+    let grow = || grow(device, kind, len);
+    if kind == Kind::Upload {
+        UPLOAD.get_or_grow(available, grow)
+    } else {
+        available().unwrap_or_else(grow)
+    }
 }
 
 // A zero reservation installs a whole spare. Failure to make a speculative

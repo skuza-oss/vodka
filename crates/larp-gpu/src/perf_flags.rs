@@ -1,13 +1,18 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Most optimizations default to ON; fork mode defaults to the V1 refill policy.
+//! Set `<FLAG>=0` or `<FLAG>=off` to disable a path for A/B testing.
 
 use std::sync::OnceLock;
 
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
+    env_bool_default(cell, var, label, true)
+}
+
+pub(crate) fn env_bool_default(cell: &OnceLock<bool>, var: &str, label: &str, default: bool) -> bool {
     *cell.get_or_init(|| {
-        let on = flag_on(std::env::var_os(var).as_deref());
+        let value = std::env::var_os(var);
+        let on = value.as_deref().map_or(default, |v| flag_on(Some(v)));
         tracing::info!(on, "perf: {label} ({var})");
         on
     })
@@ -21,6 +26,13 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         .and_then(|v| v.to_str())
         .map(str::trim)
         .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+/// Select the fork's tested V1 refill policy instead of upstream's speculative refill.
+#[inline]
+pub(crate) fn fork_refill() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_FORK_REFILL", "fork V1 bounded refill")
 }
 
 /// Texture events' upload arenas (`crate::texevents`): one thread makes the
@@ -68,7 +80,7 @@ pub(crate) fn upload_arena_ahead() -> bool {
 #[inline]
 pub(crate) fn upload_heap_retain() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
+    env_bool_default(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve", !fork_refill())
 }
 
 #[cfg(test)]
