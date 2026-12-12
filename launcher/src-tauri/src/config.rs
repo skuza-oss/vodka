@@ -70,6 +70,7 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    pub custom_env: String,
 }
 
 impl Default for LaunchOptions {
@@ -105,6 +106,7 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            custom_env: String::new(),
         }
     }
 }
@@ -352,6 +354,7 @@ impl Config {
                 .is_none_or(|amount| amount <= (u64::MAX >> 30)),
             "DirectStorage cache cap is too large"
         );
+        parse_custom_env(&options.custom_env)?;
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
@@ -370,6 +373,36 @@ impl Config {
         }
         Ok(())
     }
+}
+
+pub fn parse_custom_env(raw: &str) -> Result<Vec<(String, String)>> {
+    let mut vars = Vec::new();
+    for (index, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        let line_no = index + 1;
+        let (key, value) = trimmed
+            .split_once('=')
+            .with_context(|| format!("Custom environment variable on line {line_no} must be KEY=VALUE"))?;
+        let key = key.trim();
+        let value = value.trim();
+        ensure!(
+            !key.is_empty(),
+            "Custom environment variable on line {line_no} is missing a name"
+        );
+        ensure!(
+            !key.chars().any(|c| c.is_whitespace() || c == '\0' || c == '='),
+            "Custom environment variable name '{key}' on line {line_no} is invalid"
+        );
+        ensure!(
+            !value.contains('\0'),
+            "Custom environment variable '{key}' on line {line_no} contains a NUL character"
+        );
+        vars.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(vars)
 }
 
 pub fn absolute(path: &Path) -> Result<PathBuf> {
@@ -591,5 +624,30 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    #[test]
+    fn custom_env_parses_valid_lines_and_rejects_malformed_entries() {
+        let parsed = parse_custom_env(
+            "\n  # comment\n; semicolon comment\nLARP_HITCH_MS=100\n  LARP_LOG = debug \nEMPTY=\nWITH_EQ=a=b=c\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("LARP_HITCH_MS".into(), "100".into()),
+                ("LARP_LOG".into(), "debug".into()),
+                ("EMPTY".into(), "".into()),
+                ("WITH_EQ".into(), "a=b=c".into()),
+            ]
+        );
+        for bad in ["NO_EQUALS", "=value", "BAD KEY=1", "KEY=bad\0val"] {
+            assert!(parse_custom_env(bad).is_err(), "{bad:?} should fail");
+        }
+        let mut config = Config::default();
+        config.launch.custom_env = "LARP_HITCH_MS=100\nLARP_INFLATE_CACHE_MB=0".into();
+        config.validate().unwrap();
+        config.launch.custom_env = "INVALID_LINE".into();
+        assert!(config.validate().is_err());
     }
 }

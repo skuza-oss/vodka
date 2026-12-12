@@ -895,5 +895,8 @@ export default {
   "{0}/{1} Verified": "{0}/{1} verificados",
   "{0}/{1} runtimes verified": "{0}/{1} runtimes verificados",
   "−1 Level": "−1 nível",
-  "−2 Levels": "−2 níveis"
+  "−2 Levels": "−2 níveis",
+  "Custom Environment Variables": "Variáveis de ambiente personalizadas",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "Um par KEY=VALUE por linha. Aplicado ao iniciar o jogo ou preparar shaders.",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

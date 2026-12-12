@@ -64,6 +64,7 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  customEnv: string
 }
 
 export interface Theme {

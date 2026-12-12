@@ -1164,5 +1164,8 @@ export default {
   "{0}/{1} Verified": "{0}/{1} 검증됨",
   "{0}/{1} runtimes verified": "런타임 {0}/{1} 검증됨",
   "−1 Level": "−1단계",
-  "−2 Levels": "−2단계"
+  "−2 Levels": "−2단계",
+  "Custom Environment Variables": "사용자 지정 환경 변수",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "한 줄에 하나씩 KEY=VALUE 형식으로 입력합니다. 게임 실행 및 셰이더 준비 시 적용됩니다.",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

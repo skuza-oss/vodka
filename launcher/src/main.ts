@@ -1460,6 +1460,27 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       </div>`
   }
 
+  if (field.control === 'textarea') {
+    const strVal = String(val ?? '')
+    return `
+      <div class="setting-row is-path-row ${modified ? 'is-modified' : ''}" data-row-key="${esc(field.key)}">
+        <div class="setting-path-head">
+          <div class="setting-info">
+            <div class="setting-label-row">
+              <label class="setting-label" for="${id}">${tx(field.label)}</label>
+              <span class="mod-dot" title="${tx('Modified from default')}"></span>
+            </div>
+            <p class="setting-desc">${tx(desc)}</p>
+          </div>
+          <button type="button" class="btn sm icon-only ghost revert-btn"
+            data-revert-kind="option" data-revert-key="${esc(field.key)}"
+            title="${tx('Clear {0}', t(field.label))}" aria-label="${tx('Clear {0}', t(field.label))}">${icons.revert}</button>
+        </div>
+        <textarea class="input env-textarea" id="${id}" data-option="${esc(field.key)}" rows="3" spellcheck="false"
+          placeholder="${esc(t(field.placeholder ?? ''))}">${esc(strVal)}</textarea>
+      </div>`
+  }
+
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
 
@@ -3191,12 +3212,26 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   Object.assign(config.launch, { [key]: value })
   const field = launchFields.find(f => f.key === key)
   const label = key === 'resolution' ? t('Resolution') : t(field?.label ?? key)
-  const valStr = typeof value === 'boolean' ? (value ? t('On') : t('Off')) : value == null ? t('Default') : t(formatChoiceLabel(String(value)))
+  const valStr =
+    field?.control === 'textarea'
+      ? value
+        ? t('Saved')
+        : t('Default')
+      : typeof value === 'boolean'
+        ? value
+          ? t('On')
+          : t('Off')
+        : value == null
+          ? t('Default')
+          : t(formatChoiceLabel(String(value)))
   void saveConfig(`${label}: ${valStr}`).catch(() => undefined)
   refreshSettingsViewPreservingFocus()
 }
 
-function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
+function handleLaunchInput(
+  target: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  key: keyof LaunchOptions,
+): void {
   if (!target.reportValidity()) return
   const field = launchFields.find(f => f.key === key)
   let value: string | boolean | number | null = target.value
@@ -4009,7 +4044,7 @@ function wireEvents(): void {
   })
 
   app.addEventListener('change', event => {
-    const target = event.target as HTMLInputElement | HTMLSelectElement
+    const target = event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
     if (target.dataset.launcherLanguage) {
       void changeLanguage(target.value).catch(error => setNotice(error, true))
     } else if (target.dataset.path) {

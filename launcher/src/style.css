@@ -1965,6 +1965,17 @@ html[dir="rtl"] .console-empty {
   gap: 12px;
 }
 
+.env-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  white-space: pre;
+}
+
 /* Advanced Sub-Groups */
 .adv-group-title {
   padding: 12px 18px 8px;
