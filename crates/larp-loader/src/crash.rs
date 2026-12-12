@@ -837,6 +837,192 @@ mod tests {
         assert_eq!(unsafe { context.0.Anonymous.FltSave.XmmRegisters[1].Low }, 0x1111_1111_11CD_1111);
     }
 
+    fn padded(code: &[u8]) -> [u8; 15] {
+        let mut padded = [0x90; 15];
+        padded[..code.len()].copy_from_slice(code);
+        padded
+    }
+
+    #[test]
+    fn a_write_back_hint_has_the_length_of_its_operand() {
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x30])), Some(4)); // [rax]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x70, 0x08])), Some(5)); // [rax+8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xb0, 0, 1, 0, 0])), Some(8)); // [rax+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x35, 0, 1, 0, 0])), Some(8)); // [rip+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x34, 0x24])), Some(5)); // [rsp]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x34, 0x25, 0, 1, 0, 0])), Some(9)); // [0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x74, 0xc8, 0x08])), Some(6)); // [rax+rcx*8+8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xb4, 0xc8, 0, 1, 0, 0])), Some(9)); // [rax+rcx*8+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x41, 0x0f, 0xae, 0x30])), Some(5)); // [r8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x41, 0x0f, 0xae, 0x75, 0x00])), Some(6)); // [r13+0]
+        // Others: clflushopt (/7), a register operand, no 66 (xsaveopt), other opcodes.
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x38])), None);
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xf0])), None);
+        assert_eq!(clwb_len(padded(&[0x0f, 0xae, 0x30])), None);
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xaf, 0x30])), None);
+    }
+
+    /// `clwb [rcx]; add rcx, 0x40; cmp rcx, rdx; jbe` back to the `clwb`.
+    const WRITE_BACK: [u8; 13] = [0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40, 0x48, 0x39, 0xd1, 0x76, 0xf3];
+    /// The same with r9 and r10.
+    const WRITE_BACK_HIGH: [u8; 14] = [0x66, 0x41, 0x0f, 0xae, 0x31, 0x49, 0x83, 0xc1, 0x40, 0x4d, 0x39, 0xd1, 0x76, 0xf2];
+
+    #[test]
+    fn the_write_back_loop_is_told_by_its_four_instructions() {
+        let pass = clwb_loop(&WRITE_BACK).unwrap();
+        assert_eq!((pass.base, pass.limit, pass.len), (1, 2, 13));
+        let pass = clwb_loop(&WRITE_BACK_HIGH).unwrap();
+        assert_eq!((pass.base, pass.limit, pass.len), (9, 10, 14));
+        // Cut short anywhere, it is not known to be the loop.
+        for cut in 0..WRITE_BACK.len() {
+            assert!(clwb_loop(&WRITE_BACK[..cut]).is_none(), "{cut}");
+        }
+        // Another step, another register added to or compared, a jump
+        // elsewhere, another condition, a limit that is the base.
+        for (at, byte) in [(7, 0x20), (6, 0xc2), (10, 0xd2), (12, 0xf4), (11, 0x72), (10, 0xc9), (3, 0x71), (3, 0x34)] {
+            let mut other = WRITE_BACK;
+            other[at] = byte;
+            assert!(clwb_loop(&other).is_none(), "{at}: {byte:#x}");
+        }
+    }
+
+    /// `cmp a, b` on this processor.
+    fn processor_flags(a: u64, b: u64) -> u32 {
+        let flags: u64;
+        // SAFETY: a compare, and the flags read off the stack.
+        unsafe { std::arch::asm!("cmp {a}, {b}", "pushfq", "pop {f}", a = in(reg) a, b = in(reg) b, f = out(reg) flags) };
+        flags as u32 & CMP_FLAGS
+    }
+
+    #[test]
+    fn compare_flags_are_the_processor_s() {
+        let values = [0, 1, 0xF, 0x10, 0x80, 0xFF, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, u64::MAX];
+        for a in values {
+            for b in values {
+                assert_eq!(cmp_flags(a, b), processor_flags(a, b), "cmp {a:#x}, {b:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_back_loop_is_done_in_one_exception() {
+        let page = at_page_end(&[0x90; 64]);
+        // SAFETY: inside the page of `at_page_end`.
+        unsafe { std::ptr::copy_nonoverlapping(WRITE_BACK.as_ptr(), page as *mut u8, WRITE_BACK.len()) };
+        for (base, limit, after) in [
+            (0x1000u64, 0x1000u64, 0x1040u64),
+            (0x1000, 0x10FF, 0x1100),
+            (0x1000, 0x1100, 0x1140),
+            (0x1008, 0x1100, 0x1108),
+            (0x2000, 0x1000, 0x2040),
+        ] {
+            let (done, context) = illegal_at(page, |c| {
+                c.Rcx = base;
+                c.Rdx = limit;
+                c.EFlags = 0x202 | CMP_FLAGS;
+            });
+            assert!(done);
+            let c = &context.0;
+            assert_eq!((c.Rcx, c.Rdx, c.Rip), (after, limit, page as u64 + 13), "{base:#x} {limit:#x}");
+            assert_eq!(c.EFlags, 0x202 | processor_flags(after, limit));
+        }
+        // A lone hint is stepped over.
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping([0x90u8; 13].as_ptr(), (page + 5) as *mut u8, 13) };
+        let (done, context) = illegal_at(page + 1, |c| c.Rcx = 0x1000);
+        assert!(!done);
+        assert_eq!(context.0.Rip, page as u64 + 1);
+        let (done, context) = illegal_at(page, |c| c.Rcx = 0x1000);
+        assert!(done);
+        assert_eq!((context.0.Rip, context.0.Rcx), (page as u64 + 4, 0x1000));
+    }
+
+    #[test]
+    fn code_bytes_are_shown_up_to_the_page_s_end() {
+        let at = at_page_end(&[0x0f, 0x01, 0xfd]);
+        // SAFETY: the page is readable.
+        unsafe {
+            assert_eq!(instruction_bytes(at), "0f 01 fd");
+            assert_eq!(instruction_bytes(at + 2), "fd");
+            assert_eq!(instruction_bytes(at - 20).len(), 15 * 3 - 1);
+        }
+    }
+
+    #[test]
+    fn addresses_are_named_by_module_and_memory_by_its_state() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_NOACCESS, PAGE_READONLY, VirtualAlloc, VirtualProtect};
+        // SAFETY: our own module's handle.
+        let exe = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        let here = addresses_are_named_by_module_and_memory_by_its_state as *const () as usize;
+        let located = locate(here);
+        let (name, offset) = located.rsplit_once("+0x").unwrap();
+        assert!(name.to_ascii_lowercase().ends_with(".exe"), "{located}");
+        assert!(!name.contains('\\'));
+        assert_eq!(usize::from_str_radix(offset, 16).unwrap(), here - exe);
+        assert_eq!(locate(0x10), "0x10");
+
+        assert_eq!(memory_at(0x10), "nothing mapped there");
+        assert_eq!(memory_at(usize::MAX), "outside the address space");
+        let committed = at_page_end(&[0]) & !0xfff;
+        assert_eq!(memory_at(committed), "read-write");
+        assert_eq!(memory_at(committed + 0x1000), "reserved, never committed");
+        // SAFETY: a page of ours.
+        unsafe {
+            let mut old = 0;
+            VirtualProtect(committed as *const _, 0x1000, PAGE_READONLY, &mut old);
+            assert_eq!(memory_at(committed + 8), "read-only");
+            VirtualProtect(committed as *const _, 0x1000, PAGE_NOACCESS, &mut old);
+            assert_eq!(memory_at(committed + 8), "no access");
+            VirtualAlloc(committed as *const _, 0x1000, MEM_COMMIT, windows_sys::Win32::System::Memory::PAGE_READWRITE | windows_sys::Win32::System::Memory::PAGE_GUARD);
+            assert_eq!(memory_at(committed + 8), "a guard page");
+        }
+        let in_exe = memory_at(here);
+        assert!(in_exe.starts_with("read-execute, in ") && in_exe.contains("+0x"), "{in_exe}");
+    }
+
+    #[inline(never)]
+    fn deep(n: u32) -> Vec<u64> {
+        if n > 0 {
+            let frames = deep(n - 1);
+            std::hint::black_box(n);
+            return frames;
+        }
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureContext;
+        // SAFETY: zeroed is a valid CONTEXT, filled for this thread.
+        let mut context: Aligned16 = unsafe { std::mem::zeroed() };
+        // SAFETY: captures the calling thread's context into an aligned one.
+        unsafe { RtlCaptureContext(&mut context.0) };
+        unwind(context.0)
+    }
+
+    #[test]
+    fn a_stack_is_walked_by_its_unwind_data_and_no_further_than_asked() {
+        let frames = deep(3);
+        assert!(frames.len() >= 5 && frames.len() <= MAX_FRAMES, "{}", frames.len());
+        // Each level returns to the same call in the level above it.
+        assert!(frames[1] == frames[2] && frames[2] == frames[3] && frames[3] != frames[4], "{frames:x?}");
+        assert!(frames.iter().all(|&pc| pc != 0));
+        assert!(deep(100).len() == MAX_FRAMES);
+
+        // A stack pointer outside the thread's stack ends the walk at once.
+        // SAFETY: zeroed is a valid CONTEXT.
+        let mut context: Aligned16 = unsafe { std::mem::zeroed() };
+        context.0.Rip = 0x1234;
+        context.0.Rsp = 0x10;
+        assert_eq!(unwind(context.0), [0x1234]);
+        let mut frames = Vec::with_capacity(MAX_FRAMES);
+        let stack = [0x1111u64, 0x2222, 0, 0x4444];
+        let (low, high) = (stack.as_ptr() as usize, stack.as_ptr() as usize + 32);
+        context.0.Rsp = low as u64;
+        // Code of no module is taken as a leaf: the return addresses up to a null one.
+        unwind_into(context.0, low, high, &mut frames);
+        assert_eq!(frames, [0x1234, 0x1111, 0x2222]);
+        frames.clear();
+        unwind_into(context.0, low, low + 12, &mut frames);
+        assert_eq!(frames, [0x1234, 0x1111]);
+    }
+
     /// `throw;` raises with a null object and a null `ThrowInfo` (the
     /// handler that catches it takes both from the exception under way).
     /// Uncaught, that record reaches the unhandled-exception filter.

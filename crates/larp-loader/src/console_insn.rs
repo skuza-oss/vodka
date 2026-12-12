@@ -1369,3 +1369,214 @@ mod clzero_patch_tests {
         unsafe { VirtualFree(page as _, 0, MEM_RELEASE) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IP: u64 = 0x1_4000_1000;
+
+    fn op(bytes: &[u8]) -> Option<Op> {
+        classify(bytes, IP).op
+    }
+
+    /// The zeroing loop with `limit` in rdx.
+    const LOOP: [u8; 12] = [0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x48, 0x39, 0xD0, 0x72, 0xF4];
+
+    #[test]
+    fn instructions_are_told_apart() {
+        let d = classify(&[0x0F, 0x01, 0xFC, 0xC3], IP);
+        assert_eq!(d, Decoded { op: Some(Op::Clzero { addr32: false }), next: IP + 3, short: false });
+        assert_eq!(op(&[0x67, 0x0F, 0x01, 0xFC, 0xC3]), Some(Op::Clzero { addr32: true }));
+        assert_eq!(op(&[0x0F, 0x01, 0xFD]), Some(Op::Rdpru));
+        assert_eq!(op(&[0xF3, 0x0F, 0xC7, 0xF8]), Some(Op::Rdpid { reg: 0 }));
+        assert_eq!(op(&[0xF3, 0x41, 0x0F, 0xC7, 0xFA]), Some(Op::Rdpid { reg: 10 }));
+        assert_eq!(op(&[0x0F, 0x01, 0xFA]), Some(Op::Monitorx));
+        assert_eq!(op(&[0x0F, 0x01, 0xFB]), Some(Op::Mwaitx));
+        assert_eq!(op(&[0x66, 0x0F, 0xAE, 0x30]), Some(Op::Clwb { plain: true }));
+        assert_eq!(op(&[0x66, 0x41, 0x0F, 0xAE, 0x74, 0x24, 0x40]), Some(Op::Clwb { plain: true }));
+        assert_eq!(op(&[0x65, 0x66, 0x0F, 0xAE, 0x30]), Some(Op::Clwb { plain: false }));
+        let d = classify(&[0x66, 0x0F, 0xAE, 0xB0, 0, 1, 0, 0, 0x90], IP);
+        assert_eq!((d.next, d.short), (IP + 8, false));
+        // The title's own trap and ordinary code are not ours.
+        assert_eq!(op(&[0x0F, 0x0B]), None);
+        assert_eq!(op(&[0x48, 0x89, 0xC8]), None);
+        assert_eq!(op(&[]), None);
+    }
+
+    #[test]
+    fn bit_field_instructions_name_their_registers_and_fields() {
+        let immediate = Field::Immediate { len: 8, index: 16 };
+        assert_eq!(op(&[0x66, 0x0F, 0x78, 0xC1, 0x08, 0x10]), Some(Op::Extrq { dst: 1, field: immediate }));
+        assert_eq!(op(&[0x66, 0x41, 0x0F, 0x78, 0xC1, 0x08, 0x10]), Some(Op::Extrq { dst: 9, field: immediate }));
+        assert_eq!(op(&[0x66, 0x0F, 0x79, 0xCA]), Some(Op::Extrq { dst: 1, field: Field::Register(2) }));
+        assert_eq!(op(&[0xF2, 0x0F, 0x78, 0xCA, 0x08, 0x10]), Some(Op::Insertq { dst: 1, src: 2, field: immediate }));
+        assert_eq!(
+            op(&[0xF2, 0x45, 0x0F, 0x79, 0xCA]),
+            Some(Op::Insertq { dst: 9, src: 10, field: Field::Register(10) })
+        );
+    }
+
+    #[test]
+    fn the_zeroing_loop_is_told_from_a_lone_clzero() {
+        assert_eq!(classify(&LOOP, IP), Decoded { op: Some(Op::ZeroLoop { limit: 2 }), next: IP + 12, short: false });
+        // `cmp rax, r9` and a near `jb`.
+        let wide = [0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xC8, 0x0F, 0x82, 0xF0, 0xFF, 0xFF, 0xFF];
+        assert_eq!(classify(&wide, IP), Decoded { op: Some(Op::ZeroLoop { limit: 9 }), next: IP + 16, short: false });
+        // Cut anywhere, the answer is open; the lone instruction is what is known.
+        for cut in 3..LOOP.len() {
+            let d = classify(&LOOP[..cut], IP);
+            assert_eq!(d, Decoded { op: Some(Op::Clzero { addr32: false }), next: IP + 3, short: true }, "{cut}");
+        }
+        assert!(classify(&LOOP[..2], IP).short);
+        assert_eq!(classify(&LOOP[..2], IP).op, None);
+        // Not the loop: another step, a compare with itself, a jump elsewhere,
+        // another condition.
+        let mut other = LOOP;
+        other[6] = 0x20;
+        assert_eq!(op(&other), Some(Op::Clzero { addr32: false }));
+        let mut other = LOOP;
+        other[9] = 0xC0;
+        assert_eq!(op(&other), Some(Op::Clzero { addr32: false }));
+        let mut other = LOOP;
+        other[11] = 0xF5;
+        assert_eq!(op(&other), Some(Op::Clzero { addr32: false }));
+        let mut other = LOOP;
+        other[10] = 0x76;
+        assert_eq!(classify(&other, IP), Decoded { op: Some(Op::Clzero { addr32: false }), next: IP + 3, short: false });
+    }
+
+    #[test]
+    fn only_the_jump_put_over_a_clwb_counts_as_replaced() {
+        assert_eq!(op(&[0xEB, 0x02]), Some(Op::Replaced));
+        assert_eq!(op(&[0xEB, 0x0D]), Some(Op::Replaced));
+        assert_eq!(op(&[0xEB, 0x01]), None);
+        assert_eq!(op(&[0xEB, 0x0E]), None);
+        assert_eq!(op(&[0xEB, 0xFE]), None);
+        assert_eq!(op(&[0xE9, 0x02, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn fields_are_extracted_and_inserted_as_the_processor_does() {
+        assert_eq!(field_mask(0), u64::MAX);
+        assert_eq!(field_mask(64), u64::MAX);
+        assert_eq!(field_mask(1), 1);
+        assert_eq!(field_mask(63), u64::MAX >> 1);
+        assert_eq!(extrq(0x1122_3344_5566_7788, 8, 16), 0x66);
+        assert_eq!(extrq(0x1122_3344_5566_7788, 0, 0), 0x1122_3344_5566_7788);
+        assert_eq!(extrq(0x1122_3344_5566_7788, 16, 56), 0x11);
+        assert_eq!(extrq(u64::MAX, 4, 60), 0xF);
+        assert_eq!(insertq(0x1111_1111_1111_1111, 0xABCD, 8, 16), 0x1111_1111_11CD_1111);
+        assert_eq!(insertq(0, u64::MAX, 0, 0), u64::MAX);
+        assert_eq!(insertq(u64::MAX, 0, 4, 60), u64::MAX >> 4);
+        assert_eq!(insertq(0, 0xFFFF, 16, 56), 0xFF00_0000_0000_0000);
+        assert_eq!(field_of(0x0000_0000_0000_1008), (8, 16));
+        assert_eq!(field_of(u64::MAX), (63, 63));
+    }
+
+    /// `cmp a, b` on this processor.
+    #[cfg(target_arch = "x86_64")]
+    fn processor_flags(a: u64, b: u64) -> u32 {
+        let flags: u64;
+        // SAFETY: a compare, and the flags read off the stack.
+        unsafe { std::arch::asm!("cmp {a}, {b}", "pushfq", "pop {f}", a = in(reg) a, b = in(reg) b, f = out(reg) flags) };
+        flags as u32 & ARITHMETIC
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn compare_flags_are_the_processor_s() {
+        let values = [0, 1, 2, 0xF, 0x10, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, u64::MAX - 1, u64::MAX];
+        for a in values {
+            for b in values {
+                assert_eq!(cmp_flags(a, b), processor_flags(a, b), "cmp {a:#x}, {b:#x}");
+            }
+        }
+    }
+
+    /// The loop as the processor runs it, a step at a time.
+    fn stepped(mut rax: u64, limit: u64, max: u64) -> (u64, u64, bool) {
+        let mut iterations = 0;
+        loop {
+            rax = rax.wrapping_add(LINE);
+            iterations += 1;
+            if rax >= limit || iterations == max {
+                return (iterations, rax, rax < limit);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_of_the_loop_is_the_loop_stepped() {
+        let far = u64::MAX - 200;
+        for (rax, limit) in [
+            (0x1000, 0x1000),
+            (0x1000, 0x0FFF),
+            (0x1000, 0x1001),
+            (0x1000, 0x1040),
+            (0x1000, 0x1041),
+            (0x1007, 0x1047),
+            (0x1007, 0x1048),
+            (0x103F, 0x2000),
+            (0, 0),
+            (far, u64::MAX),
+            (far, far + 64),
+            (far, 5),
+        ] {
+            for max in [1, 2, 3, 1000] {
+                let run = zero_loop_run(rax, limit, max);
+                // A run ends at `max`, at the loop's end, or where RAX wraps
+                // (the loop goes on from there with the next run).
+                let wrapped = run.rax < rax;
+                assert!(run.iterations == max || !run.more || wrapped, "{rax:#x} {limit:#x} {max}");
+                let (iterations, after, more) = stepped(rax, limit, run.iterations);
+                assert_eq!((run.iterations, run.rax, run.more), (iterations, after, more), "{rax:#x} {limit:#x} {max}");
+                assert_eq!(run.flags, cmp_flags(after, limit));
+            }
+        }
+        // No iterations asked for is still one: the instruction that faulted.
+        assert_eq!(zero_loop_run(0x1000, 0x2000, 0).iterations, 1);
+        // RAX wraps at the last line of the address space and the loop goes on.
+        let run = zero_loop_run(u64::MAX - 63, u64::MAX, 10);
+        assert_eq!((run.iterations, run.rax, run.more), (1, 0, true));
+    }
+
+    #[test]
+    fn remembered_regions_answer_for_a_while() {
+        let mut regions = Regions::EMPTY;
+        assert_eq!(regions.find(0x1000), None);
+        regions.remember(0x1000, 0x3000);
+        assert_eq!(regions.find(0x0FFF), None);
+        assert_eq!(regions.find(0x3000), None);
+        for _ in 0..REGION_USES {
+            assert_eq!(regions.find(0x2FFF), Some(0x3000));
+        }
+        assert_eq!(regions.find(0x2FFF), None);
+        // Five regions: the fifth takes the place of one of four.
+        for i in 0..5u64 {
+            regions.remember(i << 20, (i << 20) + 0x1000);
+        }
+        let held = (0..5u64).filter(|&i| regions.find(i << 20).is_some()).count();
+        assert_eq!(held, 4);
+        assert_eq!(regions.find(4 << 20), Some((4 << 20) + 0x1000));
+    }
+
+    #[test]
+    fn remembered_answers_are_per_address() {
+        let mut answers = Answers::EMPTY;
+        assert_eq!(answers.get(0x1000), None);
+        answers.put(0x1000, true);
+        answers.put(0x2000, false);
+        assert_eq!(answers.get(0x1000), Some(true));
+        assert_eq!(answers.get(0x2000), Some(false));
+        assert_eq!(answers.get(0x3000), None);
+        for _ in 1..ANSWER_USES {
+            assert_eq!(answers.get(0x2000), Some(false));
+        }
+        assert_eq!(answers.get(0x2000), None);
+        for at in 0..4u64 {
+            answers.put(0x9000 + at, true);
+        }
+        assert_eq!(answers.get(0x1000), None);
+    }
+}
