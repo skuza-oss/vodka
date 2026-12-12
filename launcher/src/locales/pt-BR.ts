@@ -330,6 +330,7 @@ export default {
   "Imported {0} save files.": "Arquivos de save importados: {0}.",
   "Imposter quality": "Qualidade dos impostores",
   "In-game settings": "Configurações do jogo",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "O pacote de shaders incluído está incompleto (arquivos ausentes: {0}). Restaure a pasta shader-replace da versão correspondente do VODKA.",
   "Info": "Informações",
   "Initializing…": "Inicializando…",
   "Install": "Instalar",

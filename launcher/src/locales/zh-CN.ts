@@ -411,6 +411,7 @@ export default {
   "Imported {0} save files.": "已导入 {0} 个存档文件。",
   "Imposter quality": "远景替身贴图质量",
   "In-game settings": "游戏内设置",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "内置着色器包缺少 {0} 个文件。请从对应版本的 VODKA 中还原 shader-replace 文件夹。",
   "Info": "信息",
   "Initializing…": "正在初始化…",
   "Ink": "墨色",

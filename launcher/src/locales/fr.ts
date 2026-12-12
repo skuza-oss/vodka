@@ -436,6 +436,7 @@ export default {
   "Imposter quality": "Qualité des imposteurs",
   "In-game preset: Classic.": "Préréglage en jeu : Classique.",
   "In-game settings": "Paramètres en jeu",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "Le pack de shaders fourni est incomplet (nombre de fichiers manquants : {0}). Restaurez le dossier shader-replace depuis la version correspondante de VODKA.",
   "Info": "Informations",
   "Initializing…": "Initialisation…",
   "Ink": "Encre",

@@ -330,6 +330,7 @@ export default {
   "Imported {0} save files.": "عدد ملفات الحفظ المستوردة: {0}.",
   "Imposter quality": "جودة الصور البديلة للمجسمات",
   "In-game settings": "إعدادات داخل اللعبة",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "حزمة المظللات المرفقة غير مكتملة. عدد الملفات المفقودة {0}. استعد مجلد shader-replace من إصدار VODKA المطابق.",
   "Info": "معلومات",
   "Initializing…": "جارٍ التهيئة…",
   "Install": "تثبيت",

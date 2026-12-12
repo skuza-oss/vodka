@@ -619,11 +619,12 @@ fn check_game_files(game_dir: &Path) -> Check {
 #[derive(Debug, Default)]
 pub struct ShaderPackAudit {
     pub vodka_files: usize,
+    release_files: usize,
     /// Shader files and pack markers that are not VODKA's (see [`release_shader_name`]).
     pub foreign_files: Vec<PathBuf>,
     pub foreign_dxil: usize,
     pub has_victory_marker: bool,
-    pub is_source_tree: bool,
+    pub has_sources: bool,
 }
 
 /// Resolves the active `shader-replace` directory the same way `process.rs` does.
@@ -660,18 +661,22 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         .map(|e| e.path())
         .filter(|p| p.is_file())
         .collect();
-    // Dev checkouts pointing directly at `shaders/replace` contain `.hlsl` sources.
-    if files.iter().any(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("hlsl"))) {
-        audit.is_source_tree = true;
-        audit.vodka_files = files.len();
-        return audit;
-    }
+    // Protect source files from cleanup, but still count exact release names.
+    audit.has_sources = files.iter().any(|p| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("hlsl"))
+    });
     for path in files {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if RELEASE_SHADERS.binary_search(&name).is_ok() {
+            audit.release_files += 1;
+            audit.vodka_files += 1;
+            continue;
+        }
         let lower = name.to_ascii_lowercase();
-        if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
+        if audit.has_sources || KNOWN_SHADERS.binary_search(&lower.as_str()).is_ok() {
             audit.vodka_files += 1;
         } else if lower == ".shader-pack-version" || release_shader_name(&lower) {
             if lower == ".shader-pack-version" {
@@ -721,12 +726,26 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
         };
         return Check::new("shaders", title, status, detail).fix("Remove foreign shaders", false, false);
     }
-    if audit.vodka_files == 0 && !audit.is_source_tree {
+    if audit.vodka_files == 0 && !audit.has_sources {
         return Check::new(
             "shaders",
             title,
             Status::Bad,
             "The shader-replace folder has no VODKA shader files. Re-extract shader-replace from vodka-win64.zip.",
+        );
+    }
+    if config.paths.shader_replace.as_os_str().is_empty()
+        && dir == root.join("shader-replace")
+        && audit.release_files < RELEASE_SHADERS.len()
+    {
+        let missing = RELEASE_SHADERS.len() - audit.release_files;
+        return Check::new(
+            "shaders",
+            title,
+            Status::Warn,
+            format!(
+                "Incomplete bundled shader pack ({missing} missing). Restore shader-replace from the matching VODKA release."
+            ),
         );
     }
     Check::new(
@@ -997,6 +1016,102 @@ mod tests {
     }
 
     #[test]
+    fn partial_bundled_shaders_are_reported_without_a_cleanup_action() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.paths.shader_replace.clear();
+        assert!(!RELEASE_SHADERS.is_empty());
+        assert!(!RELEASE_SHADERS.contains(&"64ea0f3428db6a24.pixel.dxil"));
+        assert!(KNOWN_SHADERS.contains(&"6697dff15287e544.compute.dxil"));
+        assert!(!RELEASE_SHADERS.contains(&"6697dff15287e544.compute.dxil"));
+        for name in RELEASE_SHADERS {
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        assert_eq!(
+            check_shader_replace(&config, temp.path()).status,
+            Status::Ok
+        );
+        for name in KNOWN_SHADERS {
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        assert_eq!(
+            check_shader_replace(&config, temp.path()).status,
+            Status::Ok
+        );
+
+        fs::remove_file(dir.join(RELEASE_SHADERS[0])).unwrap();
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("1 missing"));
+        assert!(check.fix.is_none());
+
+        fs::write(
+            dir.join(RELEASE_SHADERS[0].to_ascii_uppercase()),
+            b"fixture",
+        )
+        .unwrap();
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("1 missing"));
+        assert!(check.fix.is_none());
+
+        fs::remove_file(dir.join(RELEASE_SHADERS[0].to_ascii_uppercase())).unwrap();
+        fs::write(dir.join(RELEASE_SHADERS[0]), b"fixture").unwrap();
+        assert_eq!(
+            check_shader_replace(&config, temp.path()).status,
+            Status::Ok
+        );
+    }
+
+    #[test]
+    fn retired_shaders_survive_cleanup_without_covering_missing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir(&dir).unwrap();
+        let mut config = Config::default();
+        config.paths.shader_replace.clear();
+        for name in &RELEASE_SHADERS[1..] {
+            fs::write(dir.join(name), b"fixture").unwrap();
+        }
+        let retired = dir.join("adc5c689b0552cc2.mesh.dxil");
+        fs::write(&retired, b"old").unwrap();
+        let foreign = dir.join("a53a7977fe762268.compute.dxil");
+        fs::write(&foreign, b"foreign").unwrap();
+        apply("shaders", &config, temp.path()).unwrap();
+        assert!(!foreign.exists());
+        assert!(retired.is_file());
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("1 missing"));
+        assert!(check.fix.is_none());
+    }
+
+    #[test]
+    fn source_files_do_not_hide_missing_bundled_shaders() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.paths.shader_replace.clear();
+        // With no bundled folder the launcher uses the development checkout.
+        let source = check_shader_replace(&config, temp.path());
+        assert_eq!(source.status, Status::Ok);
+        assert!(source.fix.is_none());
+
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("notes.hlsl"), b"source").unwrap();
+        fs::write(dir.join(RELEASE_SHADERS[0]), b"fixture").unwrap();
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.fix.is_none());
+        config.paths.shader_replace = dir;
+        let custom = check_shader_replace(&config, temp.path());
+        assert_eq!(custom.status, Status::Ok);
+        assert!(custom.fix.is_none());
+    }
+
+    #[test]
     fn fixed_pagefiles_count_each_path_once_and_saturate() {
         assert_eq!(
             parse_pagefile(r"C:\pagefile.sys 2048 12288\0D:\pagefile.sys 2048 12288"),
@@ -1117,11 +1232,14 @@ mod tests {
 
     #[test]
     fn shader_replace_audit_flags_and_removes_foreign_packs() {
-        assert!(!SHIPPED_SHADERS.is_empty(), "build.rs should populate SHIPPED_SHADERS");
+        assert!(
+            !KNOWN_SHADERS.is_empty(),
+            "build.rs should populate KNOWN_SHADERS"
+        );
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
         fs::create_dir_all(&dir).unwrap();
-        let shipped = SHIPPED_SHADERS[0];
+        let shipped = RELEASE_SHADERS[0];
         fs::write(dir.join(shipped), b"vodka").unwrap();
         let unrelated = ["vodka.exe", "launcher-config.json", "readme.txt", "custom.dxil", "user.views", "my.interface", "a53a7977fe762268.compute.dxil.bak"];
         for other in unrelated {

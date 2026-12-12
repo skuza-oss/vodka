@@ -106,6 +106,8 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.equal(t('Play'), catalog.Play)
     assert.ok(backendText('Custom, up to 42 GB.').includes('42'))
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
+    const incomplete = 'Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.'
+    assert.equal(backendText(incomplete.replace('{0}', '12')), t(incomplete, 12), code)
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
   }
 })

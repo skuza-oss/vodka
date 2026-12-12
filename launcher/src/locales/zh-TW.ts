@@ -430,6 +430,7 @@ export default {
   "Imposter quality": "遠景替身貼圖品質",
   "In-game preset: Classic.": "遊戲內預設：Classic。",
   "In-game settings": "遊戲內設定",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "內建著色器套件缺少 {0} 個檔案。請從對應版本的 VODKA 還原 shader-replace 資料夾。",
   "Info": "資訊",
   "Initializing…": "正在初始化…",
   "Ink": "墨色",

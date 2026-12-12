@@ -330,6 +330,7 @@ export default {
   "Imported {0} save files.": "{0} kayıt dosyası içe aktarıldı.",
   "Imposter quality": "Uzak nesne görsellerinin kalitesi",
   "In-game settings": "Oyun içi ayarlar",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "Birlikte gelen gölgelendirici paketinde {0} dosya eksik. shader-replace klasörünü aynı VODKA sürümünden geri yükleyin.",
   "Info": "Bilgi",
   "Initializing…": "Başlatılıyor…",
   "Install": "Yükle",

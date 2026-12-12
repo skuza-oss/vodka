@@ -437,6 +437,7 @@ export default {
   "Imported {0} save files.": "Импортировано файлов сохранения: {0}.",
   "Imposter quality": "Качество спрайтов дальних объектов",
   "In-game settings": "Внутриигровые настройки",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "В комплекте шейдеров не хватает файлов ({0}). Восстановите папку shader-replace из соответствующей версии VODKA.",
   "Info": "Сведения",
   "Initializing…": "Инициализация…",
   "Ink": "Чернила",

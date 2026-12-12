@@ -1,8 +1,11 @@
 use std::{env, fs, path::PathBuf};
 
+include!("../../crates/larp-gpu/src/retired_shaders.rs");
+
 fn emit_shipped_shaders() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let shaders_dir = manifest_dir.join("../../shaders/replace");
+    println!("cargo:rerun-if-changed=../../crates/larp-gpu/src/retired_shaders.rs");
     println!("cargo:rerun-if-changed={}", shaders_dir.display());
 
     let mut names: Vec<String> = Vec::new();
@@ -25,13 +28,29 @@ fn emit_shipped_shaders() {
             }
         }
     }
+    // Retired replacements can outlive their sources in shaders/replace.
+    // Recognize old files during cleanup without requiring them in a release.
+    for stem in RETIRED {
+        for ext in ["dxil", "views", "interface"] {
+            names.push(format!("{stem}.{ext}"));
+        }
+    }
     names.sort();
     names.dedup();
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let mut code = String::from("pub(crate) const SHIPPED_SHADERS: &[&str] = &[\n");
+    let mut code = String::from("pub(crate) const KNOWN_SHADERS: &[&str] = &[\n");
     for name in &names {
         code.push_str(&format!("    {name:?},\n"));
+    }
+    code.push_str("];\n");
+    code.push_str("pub(crate) const RELEASE_SHADERS: &[&str] = &[\n");
+    for name in &names {
+        if let Some((stem, _)) = name.rsplit_once('.')
+            && !RETIRED.contains(&stem)
+        {
+            code.push_str(&format!("    {name:?},\n"));
+        }
     }
     code.push_str("];\n");
     fs::write(out_dir.join("shipped_shaders.rs"), code).unwrap();

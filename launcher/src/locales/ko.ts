@@ -419,6 +419,7 @@ export default {
   "Imported {0} save files.": "세이브 파일 {0}개를 가져왔습니다.",
   "Imposter quality": "원거리 대체 이미지 품질",
   "In-game settings": "게임 내 설정",
+  "Incomplete bundled shader pack ({0} missing). Restore shader-replace from the matching VODKA release.": "기본 셰이더 팩에 파일 {0}개가 누락되었습니다. 같은 버전의 VODKA에서 shader-replace 폴더를 복원하세요.",
   "Info": "정보",
   "Initializing…": "초기화 중…",
   "Ink": "잉크 (Ink)",
