@@ -413,6 +413,31 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
         .collect()
 }
 
+/// A short, stable description of a network failure, so the launcher can
+/// translate it (see `launcher/src/backend-text.ts`).
+fn describe_network_error(error: &reqwest::Error) -> &'static str {
+    let text = error.to_string().to_ascii_lowercase();
+    if text.contains("certificate") || text.contains("unknownissuer") {
+        return "certificate verification failed";
+    }
+    if error.is_timeout() {
+        return "connection timed out";
+    }
+    if text.contains("dns") || text.contains("lookup") {
+        return "DNS lookup failed";
+    }
+    if error.is_connect() {
+        return "connection failed";
+    }
+    "network request failed"
+}
+
+fn describe_http_error(error: &reqwest::Error) -> String {
+    match error.status() {
+        Some(status) => format!("HTTP {status} error"),
+        None => describe_network_error(error).to_string(),
+    }
+}
 fn download(
     app: &AppHandle,
     client: &Client,
@@ -424,9 +449,9 @@ fn download(
     let mut response = client
         .get(url)
         .send()
-        .with_context(|| format!("Downloading {name}"))?
+        .map_err(|error| anyhow::anyhow!("Downloading {name}: {}", describe_network_error(&error)))?
         .error_for_status()
-        .with_context(|| format!("Downloading {name}"))?;
+        .map_err(|error| anyhow::anyhow!("Downloading {name}: {}", describe_http_error(&error)))?;
     let total = response.content_length();
     ensure!(
         total.is_none_or(|bytes| bytes <= MAX_DOWNLOAD),
