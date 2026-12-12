@@ -656,6 +656,59 @@ fn parse(file: &str) -> Result<Bindings, String> {
     parse_bindings(file, false)
 }
 
+/// The keys of a comma list, or `None` to reject the line. On the first read a name
+/// that is not a key is left out with a warning, so one typo does not turn mouse and
+/// keyboard off. A live edit with one is rejected and the bindings in use stay.
+fn key_list(input: &str, line: usize, action: &str, live: bool) -> Option<Vec<u8>> {
+    if is_unbound(input) {
+        return Some(Vec::new());
+    }
+    let mut keys = Vec::new();
+    let mut unknown = Vec::new();
+    for name in input.split(',').map(str::trim) {
+        match key(name) {
+            Some(vk) => keys.push(vk),
+            None => unknown.push(name),
+        }
+    }
+    if !unknown.is_empty() {
+        if live {
+            return None;
+        }
+        tracing::warn!(
+            line,
+            key = action,
+            ?unknown,
+            "bindings.ini: leaving out names that are not keys"
+        );
+    }
+    Some(keys)
+}
+
+/// The key of an action that takes one key (0 when unbound). The launcher could save a
+/// list here (#712, #496): the first key is used and the others are named in a warning.
+fn one_key(input: &str, line: usize, action: &str, live: bool) -> Option<u8> {
+    let keys = key_list(input, line, action, live)?;
+    let Some((&first, rest)) = keys.split_first() else {
+        return Some(0);
+    };
+    let ignored: Vec<String> = rest
+        .iter()
+        .filter(|&&vk| vk != first)
+        .map(|&vk| vk_name(vk))
+        .collect();
+    if !ignored.is_empty() {
+        tracing::warn!(
+            line,
+            key = action,
+            using = %vk_name(first),
+            ?ignored,
+            "bindings.ini: this action takes one key, ignoring the others"
+        );
+    }
+    Some(first)
+}
+
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
     let mut recognized = 0usize;
     let mut b = Bindings {
@@ -737,23 +790,23 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
             continue;
         }
         if out.eq_ignore_ascii_case("Headlights") || out.eq_ignore_ascii_case("headlights") {
-            b.native_actions.headlights = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.headlights = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("QuickThrow") || out.eq_ignore_ascii_case("quick_throw") {
-            b.native_actions.quick_throw = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.quick_throw = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("SwitchShoulder") || out.eq_ignore_ascii_case("switch_shoulder") {
-            b.native_actions.switch_shoulder = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.switch_shoulder = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Dive") || out.eq_ignore_ascii_case("dive") {
-            b.native_actions.dive = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.dive = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("VehicleAim") || out.eq_ignore_ascii_case("vehicle_aim") {
-            b.native_actions.vehicle_aim = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.native_actions.vehicle_aim = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Focus") {
@@ -761,32 +814,30 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
                 b.focus.clear();
                 focus_explicit = true;
             }
-            if !is_unbound(input) {
-                let keys = input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?;
-                b.focus.extend(keys);
-            }
+            let keys = key_list(input, i + 1, out, live).ok_or_else(err)?;
+            b.focus.extend(keys);
             continue;
         }
         if out.eq_ignore_ascii_case("Handbrake") {
-            b.handbrake = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.handbrake = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawLeft")
             || out.eq_ignore_ascii_case("aircraft_yaw_left")
             || out.eq_ignore_ascii_case("YawLeft")
         {
-            b.aircraft_yaw_left = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.aircraft_yaw_left = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawRight")
             || out.eq_ignore_ascii_case("aircraft_yaw_right")
             || out.eq_ignore_ascii_case("YawRight")
         {
-            b.aircraft_yaw_right = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.aircraft_yaw_right = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("RightStickMouse") || out.eq_ignore_ascii_case("right_stick_mouse") {
-            b.right_stick_mouse = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            b.right_stick_mouse = one_key(input, i + 1, out, live).ok_or_else(err)?;
             continue;
         }
         let target_is_sprint = out.eq_ignore_ascii_case("Sprint");
@@ -797,11 +848,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
             tracing::warn!(line = i + 1, key = out, "bindings.ini: ignoring unknown key");
             continue;
         }
-        let keys = if is_unbound(input) {
-            Vec::new()
-        } else {
-            input.split(',').map(|k| key(k).ok_or_else(err)).collect::<Result<Vec<_>, _>>()?
-        };
+        let keys = key_list(input, i + 1, out, live).ok_or_else(err)?;
         if target_is_sprint {
             b.sprint.extend(keys);
         } else if let Some(bit) = target_btn {
@@ -2149,6 +2196,51 @@ mod tests {
         let recovered = parse_bindings("Unknown = X\nMoveUp = Z\nAimSensitivity = 0.0012\n", true).unwrap();
         assert_eq!(recovered.axes[5], vec![b'Z']);
         assert_eq!(recovered.aim.sensitivity, Some(0.0012));
+    }
+
+    // The launcher could save a list for an action that takes one key (#712, #496).
+    #[test]
+    fn single_key_actions_take_the_first_key_of_a_list() {
+        let b = parse("SwitchShoulder = X, Mouse5\nRightStickMouse = Alt, Mouse4").unwrap();
+        assert_eq!(b.native_actions.switch_shoulder, b'X');
+        assert_eq!(b.right_stick_mouse, 0x12);
+        let fields: [(&str, fn(&Bindings) -> u8); 9] = [
+            ("Headlights", |b| b.native_actions.headlights),
+            ("QuickThrow", |b| b.native_actions.quick_throw),
+            ("SwitchShoulder", |b| b.native_actions.switch_shoulder),
+            ("Dive", |b| b.native_actions.dive),
+            ("VehicleAim", |b| b.native_actions.vehicle_aim),
+            ("Handbrake", |b| b.handbrake),
+            ("AircraftYawLeft", |b| b.aircraft_yaw_left),
+            ("AircraftYawRight", |b| b.aircraft_yaw_right),
+            ("RightStickMouse", |b| b.right_stick_mouse),
+        ];
+        for (action, field) in fields {
+            let text = format!("{action} = Z, Mouse5, z\nFocus = CapsLock, Mouse4\n");
+            for live in [false, true] {
+                let b = parse_bindings(&text, live).unwrap();
+                assert_eq!(field(&b), b'Z', "{action}");
+                assert_eq!(b.focus, vec![0x14, 5]);
+            }
+            let unbound = parse(&format!("{action} = none")).unwrap();
+            assert_eq!(field(&unbound), 0, "{action}");
+        }
+
+        // A name that is not a key is left out on the first read, and a live edit
+        // with one is rejected so the bindings in use stay.
+        let typos = "Handbrake = Spcae, Space\nDive = Bogus\n\
+                     RT = Mouse1, Mouse9\nFocus = Caps, Nope\n";
+        let b = parse(typos).unwrap();
+        assert_eq!(b.handbrake, 0x20);
+        assert_eq!(b.native_actions.dive, 0);
+        assert_eq!(b.axes[1], vec![1]);
+        assert_eq!(b.focus, vec![0x14]);
+        let live = parse_bindings(typos, true).err();
+        assert_eq!(live.as_deref(), Some("line 1: Handbrake = Spcae, Space"));
+        // A line without `=` and a bad setting value still fail the whole file.
+        let syntax = parse("Sensitivity = 0.1\nSwitchShoulder X").err();
+        assert_eq!(syntax.as_deref(), Some("line 2: SwitchShoulder X"));
+        assert!(parse("Sensitivity = fast").is_err());
     }
 
     // Run in a child so the process-wide store and watcher use a private file.
