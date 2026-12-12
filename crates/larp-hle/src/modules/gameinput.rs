@@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+pub(crate) mod calibration;
 pub(crate) mod menumouse;
 pub mod mnk;
 pub mod playstation;
@@ -453,10 +454,12 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-    // The left stick as a d-pad.
-    for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
-        if on {
-            held |= action;
+    // Leave the left stick free for the live calibration readout.
+    if !calibration::monitoring() {
+        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
+            if on {
+                held |= action;
+            }
         }
     }
     let anything = !keys.is_empty() || pad.pressed();
@@ -993,7 +996,8 @@ fn host() -> Box<dyn Source> {
     }
 }
 
-static HUB: LazyLock<&'static Hub> = LazyLock::new(|| Hub::start(script::wrap(host())));
+static HUB: LazyLock<&'static Hub> =
+    LazyLock::new(|| Hub::start(script::wrap(calibration::wrap(host()))));
 
 type This = *const Object;
 type Out = *mut *const c_void;
