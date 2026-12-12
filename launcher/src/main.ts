@@ -2380,26 +2380,27 @@ function syncSliderInPlace(key: string): void {
   if (row) row.classList.toggle('is-modified', isTitleModified(key))
 }
 
-function refreshSettingsViewPreservingFocus(): void {
-  if (tab === 'Play') {
-    updateQuickGraphics()
-    return
+// A selector that finds the control again after its row is re-rendered.
+function focusSelectorFor(node: Element | null): string | undefined {
+  if (!(node instanceof HTMLElement)) return undefined
+  if (node.id) return '#' + CSS.escape(node.id)
+  const { segKey, segValue, revertKey, option, setting } = node.dataset
+  if (segKey && segValue !== undefined) {
+    return `button[data-seg-key="${CSS.escape(segKey)}"][data-seg-value="${CSS.escape(segValue)}"]`
   }
-  if (tab !== 'Settings') return
-  const activeEl = document.activeElement
-  const activeKey =
-    activeEl instanceof HTMLElement
-      ? activeEl.id || activeEl.dataset.segKey || activeEl.dataset.option || activeEl.dataset.setting
-      : undefined
-  const activeSegVal = activeEl instanceof HTMLElement ? activeEl.dataset.segValue : undefined
-  drawSettingsTabContent()
-  if (activeKey) {
-    const nextFocus = activeSegVal
-      ? document.querySelector<HTMLElement>(
-          `button[data-seg-key="${CSS.escape(activeKey)}"][data-seg-value="${CSS.escape(activeSegVal)}"]`,
-        )
-      : el(activeKey)
-    nextFocus?.focus({ preventScroll: true })
+  if (revertKey) return `button[data-revert-key="${CSS.escape(revertKey)}"]`
+  if (option) return `[data-option="${CSS.escape(option)}"]`
+  if (setting) return `[data-setting="${CSS.escape(setting)}"]`
+  return undefined
+}
+
+function refreshSettingsViewPreservingFocus(): void {
+  if (tab !== 'Play' && tab !== 'Settings') return
+  const selector = focusSelectorFor(document.activeElement)
+  if (tab === 'Play') updateQuickGraphics()
+  else drawSettingsTabContent()
+  if (selector && !document.activeElement?.matches(selector)) {
+    document.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   }
 }
 
