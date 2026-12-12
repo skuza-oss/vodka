@@ -733,7 +733,8 @@ function updatePaletteTrigger(): void {
 }
 
 function updateChrome(): void {
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+  // Only the rail tabs rove; other [data-tab] shortcuts (Play facts bar) stay in the tab order.
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[role="tab"][data-tab]')) {
     const selected = btn.dataset.tab === tab
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
