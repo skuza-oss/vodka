@@ -429,15 +429,28 @@ unsafe fn thrown(p: &[usize]) -> String {
             ".H" | ".I" | ".J" | ".K" if p[1] != 0 => {
                 format!(" = {:#010x}", (p[1] as *const u32).read_unaligned())
             }
-            // std::exception keeps its message after the table pointer.
-            _ if (0..rva(types)).any(|i| name(i) == ".?AVexception@std@@") => {
-                let message = (p[1] as *const *const std::ffi::c_char).add(1).read();
-                if message.is_null() {
-                    String::new()
-                } else {
-                    format!(": {}", std::ffi::CStr::from_ptr(message).to_string_lossy())
+            // std::exception keeps its message after the table pointer. The
+            // base is at the displacement its catchable type gives (+8), not
+            // always at the object's start; a virtual base (+12 is not -1)
+            // is found through the object's own tables and left alone.
+            _ if p[1] != 0 => match (0..rva(types)).find(|&i| name(i) == ".?AVexception@std@@") {
+                Some(i) => {
+                    let kind = p[3] + rva(types + 4 + 4 * i);
+                    let (at, by_table) = (rva(kind + 8) as i32, rva(kind + 12) as i32);
+                    let base = p[1].wrapping_add_signed(at as isize);
+                    let message = if by_table < 0 {
+                        (base as *const *const std::ffi::c_char).add(1).read_unaligned()
+                    } else {
+                        std::ptr::null()
+                    };
+                    if message.is_null() {
+                        String::new()
+                    } else {
+                        format!(": {}", std::ffi::CStr::from_ptr(message).to_string_lossy())
+                    }
                 }
-            }
+                None => String::new(),
+            },
             _ => String::new(),
         };
         format!("{first}{value}")
@@ -719,6 +732,30 @@ mod tests {
         let p = parameters(&image, object.as_ptr() as usize);
         // SAFETY: as above.
         assert_eq!(unsafe { thrown(&p) }, ".?AVruntime_error@std@@: out of cheese");
+    }
+
+    /// A class whose `std::exception` base is not its first (Boost's
+    /// `wrapexcept<E>` has `clone_base` ahead of `E`): the message pointer
+    /// follows the table pointer of that base, not of the object.
+    #[test]
+    fn thrown_standard_exception_is_read_at_its_base() {
+        let image = throw_image(&[(".?AVwrapped@@", 0), (".?AVexception@std@@", 8)]);
+        let object: [usize; 4] = [0, 0, c"late base".as_ptr() as usize, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVwrapped@@: late base");
+    }
+
+    /// A virtual `std::exception` base is found through the object's own
+    /// tables, which the report does not walk.
+    #[test]
+    fn thrown_virtual_standard_exception_has_no_message() {
+        let mut image = throw_image(&[(".?AVvirtual@@", 0), (".?AVexception@std@@", 0)]);
+        image[0x320 + 12..0x320 + 16].copy_from_slice(&8u32.to_le_bytes()); // pdisp
+        let object: [usize; 3] = [0, 1, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVvirtual@@");
     }
 
     /// `throw;` raises with a null object and a null `ThrowInfo` (the
