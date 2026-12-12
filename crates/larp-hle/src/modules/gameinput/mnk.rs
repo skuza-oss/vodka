@@ -361,7 +361,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
 ];
 
 const DEFAULT_BINDINGS_INI: &str = "\
-# Edit while the game is closed, or live via F10 -> Controls.
+# Save to reload bindings while playing, or use F10 -> Controls.
 # Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
 Sensitivity = 0.135
 NativeAim = 1
@@ -906,6 +906,7 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
                         sprint = ?b.sprint_mode,
                         "mouse and keyboard: on, as bindings.ini binds them"
                     );
+                    watch_bindings(path.clone(), raw_text.clone());
                     Some(Mutex::new(LiveStore {
                         path,
                         raw_text,
@@ -922,7 +923,7 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
 }
 
 /// Thread-local cached bindings snapshot (never locks `store()` on the 8 ms poll
-/// unless settings were edited via `F10 -> Controls`, `[`/`]`, or `F8`).
+/// unless the file or in-game controls changed).
 fn load_bindings() -> Option<Arc<Bindings>> {
     let lock = store()?;
     thread_local! {
@@ -954,20 +955,94 @@ fn sync_live(b: &Bindings) {
     CONFIG_REV.fetch_add(1, Release);
 }
 
+impl LiveStore {
+    fn apply(&mut self, text: String, bindings: Bindings) {
+        sync_live(&bindings);
+        self.raw_text = text;
+        self.bindings = Arc::new(bindings);
+    }
+
+    fn reload(&mut self, text: &str) -> Result<bool, String> {
+        if text == self.raw_text {
+            return Ok(false);
+        }
+        let bindings = parse_live(text)?;
+        self.apply(text.to_owned(), bindings);
+        Ok(true)
+    }
+}
+
+fn parse_live(text: &str) -> Result<Bindings, String> {
+    if !text.lines().any(|line| line.split('#').next().unwrap_or("").contains('=')) {
+        return Err("empty bindings file".to_owned());
+    }
+    let bindings = parse(text)?;
+    if !bindings.enabled {
+        return Err("disabling keyboard input requires a restart".to_owned());
+    }
+    Ok(bindings)
+}
+
+// Read off the input thread. Require two identical samples to debounce editor
+// saves, including truncate/write and replacement by rename.
+fn watch_bindings(path: PathBuf, mut previous: String) {
+    let worker = std::thread::Builder::new().name("bindings-watch".into()).spawn(move || {
+        let Some(lock) = store() else { return };
+        let mut pending = false;
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let revision = CONFIG_REV.load(Acquire);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                pending = false;
+                previous.clear();
+                continue;
+            };
+            if text != previous {
+                previous = text;
+                pending = true;
+                continue;
+            }
+            if !pending {
+                continue;
+            }
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if CONFIG_REV.load(Acquire) != revision {
+                continue;
+            }
+            pending = false;
+            match guard.reload(&text) {
+                Ok(true) => tracing::info!(file = %path.display(), "reloaded keyboard and mouse bindings"),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(%error, "keeping previous keyboard and mouse bindings"),
+            }
+        }
+    });
+    if let Err(error) = worker {
+        tracing::warn!(%error, "could not watch keyboard and mouse bindings");
+    }
+}
+
+// Serialize F10 edits with reloads and publish only after the save succeeds.
+fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBuf, String> {
+    let lock = store().ok_or("bindings.ini not active")?;
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let disk = match std::fs::read_to_string(&guard.path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => guard.raw_text.clone(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let text = edit(&disk)?;
+    let bindings = parse_live(&text)?;
+    save_atomic(&guard.path, &text).map_err(|e| e.to_string())?;
+    guard.apply(text, bindings);
+    Ok(guard.path.clone())
+}
+
 fn mutate_key(key_name: &str, aliases: &[&str], value: &str) -> Result<PathBuf, String> {
-    let Some(lock) = store() else {
-        return Err("bindings.ini not active".to_owned());
-    };
-    let (path, text) = {
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let next_text = upsert_ini_key(&guard.raw_text, key_name, aliases, value);
-        let next_bindings = parse(&next_text)?;
-        sync_live(&next_bindings);
-        guard.raw_text = next_text.clone();
-        guard.bindings = Arc::new(next_bindings);
-        (guard.path.clone(), next_text)
-    };
-    save_atomic(&path, &text).map(|()| path).map_err(|e| e.to_string())
+    save_edit(|text| {
+        parse_live(text)?;
+        Ok(upsert_ini_key(text, key_name, aliases, value))
+    })
 }
 
 pub fn enabled() -> bool {
@@ -1183,19 +1258,7 @@ pub(crate) fn set_binding(control_key: &str, vk: Option<u8>) -> Result<PathBuf, 
 }
 
 pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
-    let Some(lock) = store() else {
-        return Err("bindings.ini not active".to_owned());
-    };
-    let (path, text) = {
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let next_text = DEFAULT_BINDINGS_INI.to_owned();
-        let next_bindings = parse(&next_text)?;
-        sync_live(&next_bindings);
-        guard.raw_text = next_text.clone();
-        guard.bindings = Arc::new(next_bindings);
-        (guard.path.clone(), next_text)
-    };
-    save_atomic(&path, &text).map(|()| path).map_err(|e| e.to_string())
+    save_edit(|_| Ok(DEFAULT_BINDINGS_INI.to_owned()))
 }
 
 /// The cursor is hidden: mouse and keyboard on, F10 closed, not unlocked via F6,
@@ -1867,6 +1930,68 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_edits_keep_last_good_bindings_and_recover() {
+        let original = "MoveUp = W\nAimSensitivity = 0.0015\n";
+        let mut live = LiveStore {
+            path: PathBuf::new(),
+            raw_text: original.into(),
+            bindings: Arc::new(parse(original).unwrap()),
+        };
+        let initial = Arc::clone(&live.bindings);
+        assert!(!live.reload(original).unwrap());
+        for invalid in ["", "# saving", "MoveUp = bogus", "AimSensitivity = NaN", "Enabled = 0"] {
+            assert!(live.reload(invalid).is_err());
+            assert!(Arc::ptr_eq(&initial, &live.bindings));
+            assert_eq!(live.raw_text, original);
+        }
+        let edited = "MoveUp = Z\nAimSensitivity = 0.0012\n";
+        assert!(live.reload(edited).unwrap());
+        assert_eq!(live.bindings.axes[5], vec![b'Z']);
+        assert_eq!(live.bindings.aim.sensitivity, Some(0.0012));
+        assert!(!live.reload(edited).unwrap());
+        assert!(live.reload(original).unwrap());
+    }
+
+    // Run in a child so the process-wide store and watcher use a private file.
+    #[test]
+    fn watch_external_saves() {
+        if std::env::var_os("VODKA_TEST_BINDINGS_CHILD").is_none() {
+            let path = std::env::temp_dir().join(format!("vodka-bindings-{}.ini", std::process::id()));
+            save_atomic(&path, "MoveUp = W\n").unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "modules::gameinput::mnk::tests::watch_external_saves"])
+                .env("VODKA_TEST_BINDINGS_CHILD", &path)
+                .env("LARP_MNK", "1")
+                .env("LARP_MNK_BINDINGS", &path)
+                .status()
+                .unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let path = PathBuf::from(std::env::var_os("VODKA_TEST_BINDINGS_CHILD").unwrap());
+        assert_eq!(path, PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap()));
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        let forward = || load_bindings().unwrap().axes[5].clone();
+        assert_eq!(forward(), vec![b'W']);
+        std::fs::write(&path, "MoveUp = bogus\n").unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(forward(), vec![b'W']);
+        assert!(set_aim_sensitivity(0.0014).is_err());
+        save_atomic(&path, "MoveUp = Z\nAimSensitivity = 0.0012\n").unwrap();
+        let start = Instant::now();
+        while forward() != vec![b'Z'] {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(aim_sensitivity(), 0.0012);
+        std::fs::write(&path, "MoveUp = S\n").unwrap();
+        set_aim_sensitivity(0.0014).unwrap();
+        assert_eq!(forward(), vec![b'S']);
+        assert!(std::fs::read_to_string(path).unwrap().contains("MoveUp = S"));
+    }
 
     fn ks(vk: u8) -> KeyState {
         KeyState { virtual_key: vk, ..Default::default() }
