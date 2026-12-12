@@ -14189,7 +14189,7 @@ impl Meter {
             since: now,
             frames: 0,
             report_frames: 0,
-            benchmark: std::env::var_os("LARP_FRAME_BENCH").is_some_and(|v| v == "1"),
+            benchmark: crate::dlssfg::config().benchmark,
             bench: None,
             drawn: crate::draw::drawn(),
             logged: now,
@@ -14237,6 +14237,7 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+        let output = crate::dlssfg::measured_output();
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
         if let Some(before) = self.presented.replace(now) {
@@ -14255,11 +14256,16 @@ impl Meter {
                         width = size >> 32,
                         height = size as u32,
                         dlss_ratio = ?crate::dlss::render_ratio(),
+                        frame_warp = crate::framewarp::active(),
+                        dynamic_mfg = crate::streamline::dynamic(),
                         "frame budget: warming up for 15 seconds"
                     );
-                    self.bench = Some(framebench::Window::start(crate::frame::current()));
+                    self.bench = Some(framebench::Window::start(
+                        crate::frame::current(),
+                        crate::dlssfg::dlss_generation_requested(),
+                    ));
                 } else if let Some(window) = &mut self.bench {
-                    window.frame(crate::frame::current(), dt_us);
+                    window.measured_frame(crate::frame::current(), dt_us, output);
                 }
             }
             let thresh = hitch_threshold_us();
@@ -14399,7 +14405,17 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+        let busy = card_clock_line(frames, ms);
+        crate::overlay::perf::second(busy, copy_mb);
+        crate::dlssfg::sample_load(
+            crate::dlssfg::tuning::Load {
+                frame_ms: ms,
+                busy_percent: busy,
+                prep_ms: cpu,
+                gpu_wait_ms: gpu,
+            },
+            draws,
+        );
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         crate::shadow::object_direct_line(frames);
@@ -14765,7 +14781,8 @@ impl Host {
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         let dlssfg_t0 = std::time::Instant::now();
-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        let mut inline = None;
+        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, &mut inline);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
             p.meter.frame(p.hwnd);
@@ -14833,7 +14850,7 @@ impl Host {
             // scene before `planes::record` and `overlay::record` composite the
             // HUD/UI unwarped on top.
             let sl_warped = crate::dlssfg::take_streamline_warped();
-            let direct_warped = if sl_warped.is_none() && !xefg && crate::framewarp::active() {
+            let direct_warped = if inline.is_none() && sl_warped.is_none() && !xefg && crate::framewarp::active() {
                 crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
                     let res = crate::framewarp::record_warp(
                         self,
@@ -14853,6 +14870,11 @@ impl Host {
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
             list.CopyResource(&back, copy_src);
+            if let Some(count) = inline {
+                let start = std::time::Instant::now();
+                crate::dlssfg::streamline_frame(self, &p.swap_chain, shown, &laid, size, size, format, false, count, Some((copy, &back)));
+                note_hitch_us(HITCH_DLSSFG, start.elapsed().as_micros() as u64);
+            }
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
@@ -14930,8 +14952,18 @@ impl Host {
                 }
                 let (sync_interval, flags) = present_params();
                 let present_t0 = std::time::Instant::now();
-                presented(p.swap_chain.Present(sync_interval, flags));
+                let marker = crate::reflex::dxgi_begin();
+                let result = p.swap_chain.Present(sync_interval, flags);
+                crate::reflex::dxgi_end(marker);
                 note_hitch_us(HITCH_PRESENT, present_t0.elapsed().as_micros() as u64);
+                if !xefg && crate::dlssfg::reporting() {
+                    crate::dlssfg::after_present(result.0 == 0);
+                    if result.0 != 0 {
+                        presented(result);
+                    }
+                } else {
+                    presented(result);
+                }
                 if xefg {
                     crate::xefg::after_present();
                 }
@@ -15190,8 +15222,8 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
-    crate::overlay::perf::presented();
     if result.0 == 0 {
+        crate::overlay::perf::presented();
         return;
     }
     BENCH_INVALID.store(true, Ordering::Relaxed);
@@ -15962,7 +15994,7 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
         && wparam == VK_F11
         && lparam & (1 << 30) == 0
         && hwnd as usize == shown
-        && std::env::var_os("LARP_FRAME_BENCH").is_some_and(|v| v == "1")
+        && crate::dlssfg::config().benchmark
     {
         BENCH_START.store(true, Ordering::Relaxed);
         return true;

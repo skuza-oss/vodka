@@ -246,7 +246,8 @@ pub(crate) extern "system" fn wait(
     let index = (kind as usize).min(LAST.len() - 1);
     let last = &LAST[index];
     let limit = Duration::from_millis(u64::from(timeout_ms));
-    let smooth = !origin && *SMOOTH;
+    let dynamic = !origin && crate::streamline::dynamic();
+    let smooth = !origin && *SMOOTH && !dynamic;
     let (wait, interval) = {
         let mut clocks = clock();
         let now = Instant::now();
@@ -268,7 +269,9 @@ pub(crate) extern "system" fn wait(
     } else {
         crate::framewaits::Call::EventWait
     });
-    let adaptive_us = wait.smooth.then_some(&SPIN_US[index]);
+    // Let dynamic MFG space output frames. Only compensate for timer overshoot here.
+    let adaptive_us = (wait.smooth || (dynamic && !wait.timed_out && limit >= interval))
+        .then_some(&SPIN_US[index]);
     let wait_us = sleep_then_spin(wait.deadline, adaptive_us).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);

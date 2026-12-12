@@ -232,6 +232,13 @@ fn api() -> Option<Backend> {
 /// The frame the present being made carries (0: none), for its constants
 /// (`crate::dlssfg`, with Streamline).
 static PRESENTING: AtomicU64 = AtomicU64::new(0);
+static DEFERRED: AtomicBool = AtomicBool::new(false);
+static DLSS_SLEEPS: AtomicU64 = AtomicU64::new(0);
+static EXTRA_SLEEPS: AtomicU64 = AtomicU64::new(0);
+
+fn precise() -> bool {
+    crate::dlssfg::config().optimize && crate::streamline::active() && crate::dlssfg::dlss_wanted()
+}
 
 pub(crate) fn presenting_frame() -> u64 {
     PRESENTING.load(Relaxed)
@@ -498,6 +505,9 @@ pub fn tick_begin() {
         }
         let slept = before.elapsed().as_micros() as u64;
         crate::host::note_hitch_us(crate::host::HITCH_REFLEX, slept);
+        if crate::streamline::active() && crate::dlssfg::dlss_wanted() {
+            DLSS_SLEEPS.fetch_add(1, Relaxed);
+        }
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
@@ -563,7 +573,7 @@ pub(crate) fn submit_begin() {
         (frame.0, submitting.current.replace(frame))
     };
     if let Some((previous, _)) = previous
-        && pacing()
+        && (pacing() || precise())
     {
         mark(api, previous, Kind::SubmitEnd);
     }
@@ -577,16 +587,46 @@ pub(crate) fn present_begin() -> u64 {
     let current = submitting().current.take();
     let (frame, ticked) = current.unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    if current.is_some() || !pacing() {
-        mark(api, frame, Kind::SubmitEnd);
+    if precise() {
+        if current.is_none() {
+            mark(api, frame, Kind::SubmitStart);
+        }
+        DEFERRED.store(true, Relaxed);
+    } else {
+        if current.is_some() || !pacing() {
+            mark(api, frame, Kind::SubmitEnd);
+        }
+        mark(api, frame, Kind::PresentStart);
     }
-    mark(api, frame, Kind::PresentStart);
     PRESENTING.store(frame, Relaxed);
     frame
 }
 
+pub(crate) fn dxgi_begin() -> u64 {
+    if !DEFERRED.swap(false, Relaxed) {
+        return 0;
+    }
+    let frame = presenting_frame();
+    mark(Backend::Streamline, frame, Kind::SubmitEnd);
+    mark(Backend::Streamline, frame, Kind::PresentStart);
+    frame
+}
+
+pub(crate) fn dxgi_end(frame: u64) {
+    if frame != 0 {
+        mark(Backend::Streamline, frame, Kind::PresentEnd);
+        PRESENTING.store(0, Relaxed);
+        count_sleeps();
+        PACER.reset();
+    }
+}
+
+fn count_sleeps() {
+    EXTRA_SLEEPS.fetch_add(DLSS_SLEEPS.swap(0, Relaxed).saturating_sub(1), Relaxed);
+}
+
 pub(crate) fn present_skipped() {
-    if pacing()
+    if (pacing() || precise())
         && let Some(api) = api()
     {
         let current = submitting().current.take();
@@ -599,11 +639,21 @@ pub(crate) fn present_skipped() {
 
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
-    PRESENTING.store(0, Relaxed);
+    if PRESENTING.swap(0, Relaxed) == 0 {
+        return;
+    }
+    if DEFERRED.swap(false, Relaxed) {
+        mark(Backend::Streamline, frame, Kind::SubmitEnd);
+        PACER.reset();
+        return;
+    }
     if frame != 0
         && let Some(api) = api()
     {
         mark(api, frame, Kind::PresentEnd);
+        if crate::streamline::active() {
+            count_sleeps();
+        }
         if pacing_enabled() {
             PACER.reset();
         }
@@ -617,7 +667,12 @@ pub(crate) fn line() {
     }
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
+    let extra_dlss_sleeps = EXTRA_SLEEPS.swap(0, Relaxed);
+    if crate::dlssfg::dlss_wanted() && crate::dlssfg::config().benchmark {
+        tracing::info!(sleeps, extra_dlss_sleeps, slept, "frame budget: Reflex sleep calls and total microseconds");
+    }
     tracing::debug!(
+        extra_dlss_sleeps,
         suppressed_sleeps = SUPPRESSED.swap(0, Relaxed),
         "Reflex since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
         sleeps,

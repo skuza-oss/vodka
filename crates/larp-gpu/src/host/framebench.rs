@@ -7,12 +7,18 @@ pub(super) struct Window {
     token: u64,
     repeated_us: u64,
     repeats: u64,
+    reported: u64,
+    samples: u64,
+    single: u64,
+    missing: u64,
+    track_output: bool,
     times: Vec<u32>,
 }
 
 impl Window {
-    pub(super) fn start(token: u64) -> Self {
+    pub(super) fn start(token: u64, track_output: bool) -> Self {
         Self {
+            track_output,
             warmup_us: 15_000_000,
             token,
             times: Vec::with_capacity(12_000),
@@ -20,7 +26,12 @@ impl Window {
         }
     }
 
-    pub(super) fn frame(&mut self, token: u64, us: u32) {
+    #[cfg(test)]
+    fn frame(&mut self, token: u64, us: u32) {
+        self.measured_frame(token, us, None);
+    }
+
+    pub(super) fn measured_frame(&mut self, token: u64, us: u32, output: Option<u32>) {
         if self.warmup_us > 0 {
             self.token = token;
             self.warmup_us = self.warmup_us.saturating_sub(u64::from(us));
@@ -31,6 +42,10 @@ impl Window {
         }
         // A replay has no new origin event. Charge its time to the next
         // distinct title frame so replaying a stalled picture cannot raise FPS.
+        self.samples += 1;
+        self.reported += u64::from(output.unwrap_or(0));
+        self.single += u64::from(output == Some(1));
+        self.missing += u64::from(output.is_none());
         self.elapsed_us += u64::from(us);
         if token == self.token {
             self.repeated_us += u64::from(us);
@@ -47,7 +62,21 @@ impl Window {
         let elapsed_us = std::mem::take(&mut self.elapsed_us);
         let repeats = std::mem::take(&mut self.repeats);
         let fps = frames as f64 * 1e6 / elapsed_us as f64;
-        let pending_us = std::mem::take(&mut self.repeated_us);
+        let reported = std::mem::take(&mut self.reported);
+        let samples = std::mem::take(&mut self.samples);
+        let single = std::mem::take(&mut self.single);
+        let missing = std::mem::take(&mut self.missing);
+        if missing < samples || self.track_output {
+            tracing::info!(
+                reported,
+                samples,
+                single,
+                missing,
+                reported_fps = ?(missing == 0).then_some(reported as f64 * 1e6 / elapsed_us as f64),
+                "frame budget: Streamline frames reported over this window"
+            );
+        }
+        let pending_us = self.repeated_us;
         let longest_us = u64::from(self.times.iter().copied().max().unwrap_or(0)).max(pending_us);
         if let Some(stats) = stats(&mut self.times) {
             tracing::info!(
@@ -103,8 +132,29 @@ fn stats(times: &mut [u32]) -> Option<Stats> {
 }
 
 #[test]
+fn report_only_measured_frames_and_flag_gaps() {
+    let mut window = Window::start(1, true);
+    window.measured_frame(2, 15_000_000, Some(4));
+    for (i, n) in [Some(2), Some(1), None, Some(0), Some(4)]
+        .into_iter()
+        .enumerate()
+    {
+        window.measured_frame(3 + i as u64, 11_111, n);
+    }
+    assert_eq!(
+        (
+            window.samples,
+            window.reported,
+            window.single,
+            window.missing
+        ),
+        (5, 7, 1, 1)
+    );
+}
+
+#[test]
 fn replays_count_toward_elapsed_time_but_do_not_create_frames() {
-    let mut window = Window::start(1);
+    let mut window = Window::start(1, false);
     window.frame(2, 15_000_000);
     window.frame(2, 90_000);
     window.frame(3, 10_000);
@@ -113,7 +163,10 @@ fn replays_count_toward_elapsed_time_but_do_not_create_frames() {
     window.frame(3, 119_900_000);
     assert_eq!(window.elapsed_us, 0);
     window.frame(4, 30_000);
-    assert_eq!(window.times, [30_000]);
+    assert_eq!(window.elapsed_us, 30_000);
+    assert_eq!(window.times, [119_930_000]);
+    window.frame(5, 10_000);
+    assert_eq!(window.times, [119_930_000, 10_000]);
 }
 
 #[test]
