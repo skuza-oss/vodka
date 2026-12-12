@@ -35,6 +35,63 @@ pub(super) static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
 /// `F6` toggles manual cursor unlock so the player can free the mouse anytime.
 static USER_UNLOCKED: AtomicBool = AtomicBool::new(false);
+/// Analog triggers, on while `native_actions::minigame_triggers_active`: a held
+/// trigger key raises its trigger gradually and a released one lowers it, so
+/// the safe drill's rings (and other minigames that read how far a trigger is
+/// pressed) can be held inside their zone.
+struct AnalogTriggers {
+    level: [f32; 2],
+    last: Option<Instant>,
+    /// A trigger key still held as the mode ends: the trigger rests until it is
+    /// let go, so it does not jump to full (on foot: fire).
+    held_over: [bool; 2],
+}
+
+static ANALOG: Mutex<AnalogTriggers> =
+    Mutex::new(AnalogTriggers { level: [0.0; 2], last: None, held_over: [false; 2] });
+
+/// Per second, how fast a held trigger rises and a released one falls.
+const ANALOG_RISE: f32 = 0.8;
+const ANALOG_FALL: f32 = 0.6;
+
+/// Moves each trigger toward its key: up while held, down while let go.
+fn analog_step(level: &mut [f32; 2], held: [bool; 2], dt: f32) {
+    for (l, h) in level.iter_mut().zip(held) {
+        *l = if h { *l + ANALOG_RISE * dt } else { *l - ANALOG_FALL * dt }.clamp(0.0, 1.0);
+    }
+}
+
+/// Puts the analog levels in place of the pad's triggers while `active`;
+/// otherwise rests them at zero, and keeps a trigger key held over from the
+/// mode at rest until it is let go.
+fn apply_analog(pad: &mut PadState, now: Instant, active: bool) {
+    let mut a = ANALOG.lock().unwrap_or_else(|e| e.into_inner());
+    let held = [pad.left_trigger > 0.5, pad.right_trigger > 0.5];
+    if !active {
+        if a.last.is_some() {
+            a.held_over = held;
+        }
+        a.level = [0.0; 2];
+        a.last = None;
+        for (over, h) in a.held_over.iter_mut().zip(held) {
+            *over &= h;
+        }
+        if a.held_over[0] {
+            pad.left_trigger = 0.0;
+        }
+        if a.held_over[1] {
+            pad.right_trigger = 0.0;
+        }
+        return;
+    }
+    a.held_over = [false; 2];
+    let dt = a.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(0.1));
+    a.last = Some(now);
+    analog_step(&mut a.level, held, dt);
+    pad.left_trigger = a.level[0];
+    pad.right_trigger = a.level[1];
+}
+
 /// True while `F10 -> Controls` is listening for the next key or Mouse1..Mouse5 click.
 static REBIND_CAPTURING: AtomicBool = AtomicBool::new(false);
 /// Captures a Mouse1..Mouse5 click (VK 1, 2, 4, 5, 6) during `REBIND_CAPTURING`.
@@ -1777,7 +1834,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
 
-    Some(eval_pad(
+    let mut pad = eval_pad(
         b,
         held,
         keys,
@@ -1788,7 +1845,11 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         ui_pad,
         sprint_buttons,
         m.stick,
-    ))
+    );
+    // In the world only: on the title's menus and map the triggers stay as they are.
+    let analog = ui == UiMode::None && crate::native_actions::minigame_triggers_active();
+    apply_analog(&mut pad, now, analog);
+    Some(pad)
 }
 
 
@@ -2200,6 +2261,31 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(aim_sensitivity(), 0.0014);
         assert_eq!(crate::mouselook::sensitivity(), 0.0014);
+    }
+
+    #[test]
+    fn analog_triggers_rise_while_held_and_fall_when_let_go() {
+        let mut level = [0.0, 0.5];
+        analog_step(&mut level, [true, false], 0.5);
+        assert!((level[0] - 0.4).abs() < 1e-6 && (level[1] - 0.2).abs() < 1e-6);
+        analog_step(&mut level, [true, false], 5.0);
+        assert_eq!(level, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_trigger_held_as_analog_mode_ends_rests_until_let_go() {
+        let now = Instant::now();
+        let pad = |rt: f32| PadState { right_trigger: rt, ..Default::default() };
+        let mut p = pad(1.0);
+        apply_analog(&mut p, now, true);
+        let mut p = pad(1.0);
+        apply_analog(&mut p, now, false);
+        assert_eq!(p.right_trigger, 0.0, "still held: rests");
+        let mut p = pad(0.0);
+        apply_analog(&mut p, now, false);
+        let mut p = pad(1.0);
+        apply_analog(&mut p, now, false);
+        assert_eq!(p.right_trigger, 1.0, "pressed again after letting go: as usual");
     }
 
     fn ks(vk: u8) -> KeyState {

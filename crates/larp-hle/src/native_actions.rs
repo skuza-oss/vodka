@@ -104,6 +104,10 @@ const LEFT_Y: u32 = 0x3011;
 const RIGHT_X: u32 = 0x3012;
 const RIGHT_Y: u32 = 0x3013;
 
+/// Pad trigger sources (`INPUT_AIM` is listed under `0x3009`, `INPUT_ATTACK` under `0x300c`).
+const LEFT_TRIGGER: u32 = 0x3009;
+const RIGHT_TRIGGER: u32 = 0x300c;
+
 /// Button copy sources (`0x1020..=0x1028`) and analog combo sources (`0x2200..=0x2208`).
 /// Never overlaps `0x1040`/`0x1041` (cursor buttons).
 const BUTTON_SRC_BASE: u32 = 0x1020;
@@ -129,6 +133,8 @@ const HASH_SWITCH_SHOULDER: u32 = 0x827e_9ee8;
 const HASH_DIVE: u32 = 0x0605_2d11;
 const HASH_VEH_CAR_AIM: u32 = 0x6777_b840;
 const HASH_VEH_BOAT_AIM: u32 = 0x92f5_f01e;
+const HASH_SCRIPT_LT: u32 = joaat("INPUT_SCRIPT_LT");
+const HASH_SCRIPT_RT: u32 = joaat("INPUT_SCRIPT_RT");
 
 // The radio station list also suppresses normal camera look.
 const RADIO_STICK_HASH: u32 = 0x69cf_4b1f;
@@ -423,6 +429,7 @@ pub(crate) fn clear_wheel() {
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static KBM_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
 static STICK_CONTEXT: AtomicU8 = AtomicU8::new(StickContext::Idle as u8);
+static MINIGAME_TRIGGERS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 static FORCE_RESCAN: AtomicBool = AtomicBool::new(false);
 static SLOT_USES_BUTTON: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(false) }; SLOT_COUNT];
@@ -492,6 +499,13 @@ impl StickContext {
 
 pub(crate) fn right_stick_context(seat: impl FnOnce() -> crate::vehicle::Seat) -> StickContext {
     StickContext::resolve(STICK_CONTEXT.load(Ordering::Acquire), seat)
+}
+
+/// True while a scripted minigame reads how far the triggers are pressed: an
+/// active `INPUT_SCRIPT_LT` / `INPUT_SCRIPT_RT` mapping under a trigger source
+/// (the safe drill; also on while the safe's dial is turned).
+pub(crate) fn minigame_triggers_active() -> bool {
+    MINIGAME_TRIGGERS_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Installs the surgical native-action and active-context hook when `mnk` is active
@@ -578,6 +592,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 scan_minigame_active(base as u64, &st.minigame_ctls, &st.camera_look_ctls);
             if due_scan {
                 log_new_right_stick_controls(base as u64, &mut st.seen_right_stick_hashes);
+            }
+            let triggers = scan_minigame_triggers(base as u64);
+            if MINIGAME_TRIGGERS_ACTIVE.swap(triggers, Ordering::Release) != triggers {
+                tracing::info!(active = triggers, "native actions: trigger minigame context switched");
             }
             if context as u8 != STICK_CONTEXT.swap(context as u8, Ordering::Release) {
                 let matched_hash = matched_ctl.and_then(|ctl| {
@@ -811,6 +829,55 @@ unsafe fn scan_minigame_active_in_map(
         }
     }
     (StickContext::Idle, None)
+}
+
+/// Whether any active (`+0x41 == 1`) mapping under `LEFT_TRIGGER` / `RIGHT_TRIGGER`
+/// is `INPUT_SCRIPT_LT` / `INPUT_SCRIPT_RT`.
+unsafe fn scan_minigame_triggers(base: u64) -> bool {
+    let Some((count, cptr)) = (unsafe { controls_header(base) }) else {
+        return false;
+    };
+    let hdr = (base as usize + SOURCES_CAP) as *const u8;
+    let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
+    let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
+    if groups == 0 || groups >= 4096 || !ptr_ok(gptr) {
+        return false;
+    }
+    for g in 0..groups {
+        let blk = gptr + (g * 0x790) as u64;
+        for j in 0..16u64 {
+            let ctrl = unsafe { ((blk + j) as *const u8).read() };
+            if ctrl >= 0x80 {
+                continue;
+            }
+            let rec = blk + 0x10 + j * 0x78;
+            let key = unsafe { (rec as *const u32).read_unaligned() };
+            if key != LEFT_TRIGGER && key != RIGHT_TRIGGER {
+                continue;
+            }
+            for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
+                let n = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
+                let p = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
+                if n == 0 || n > 256 || !ptr_ok(p) {
+                    continue;
+                }
+                for q in 0..n {
+                    let m = unsafe { ((p + (q * 8) as u64) as *const u64).read_unaligned() };
+                    if !ptr_ok(m) || unsafe { ((m + 0x41) as *const u8).read() } != 1 {
+                        continue;
+                    }
+                    let ctl = usize::from(unsafe { ((m + 0x18) as *const u16).read_unaligned() });
+                    if ctl < count
+                        && unsafe { control_enabled(cptr, count, ctl as u16) }
+                        && matches!(unsafe { control_hash(cptr, ctl) }, HASH_SCRIPT_LT | HASH_SCRIPT_RT)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Logs each distinct active (`+0x41 == 1`) control hash bound to `RIGHT_X`/`RIGHT_Y`
@@ -1480,6 +1547,13 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_trigger_hashes_match_the_titles_controls() {
+        // As the title lists them under the trigger sources during the safe drill.
+        assert_eq!(HASH_SCRIPT_LT, 0x2b31_4a1e);
+        assert_eq!(HASH_SCRIPT_RT, 0x26e9_cd17);
+    }
 
     #[test]
     fn joaat_matches_known_gtavi_controls() {
