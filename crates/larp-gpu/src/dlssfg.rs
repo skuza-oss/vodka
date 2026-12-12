@@ -314,12 +314,16 @@ pub fn status() -> String {
         format!("{}: taken at the title's next present.", generator.name())
     } else {
         match generator {
-            Generator::Dlss => format!("DLSS generates {count} to each frame ({}x); Streamline shows and paces them.", count + 1),
+            Generator::Dlss => dlss_status(count, SL_PRESENTS.load(Relaxed)),
             Generator::Fsr => format!("FSR generates {count} to each frame ({}x), by {}.", count + 1, fsr_version()),
         }
     };
     if asked > most {
-        said.push_str(&format!(" Its most is {}x.", most + 1));
+        if generator == Generator::Dlss {
+            said.push_str(&format!(" {}x requested, cap {}x.", asked + 1, most + 1));
+        } else {
+            said.push_str(&format!(" Its most is {}x.", most + 1));
+        }
     }
     said
 }
@@ -1608,9 +1612,33 @@ static SL_EACH: AtomicU32 = AtomicU32::new(0);
 static SL_EARLIER: Mutex<Option<View>> = Mutex::new(None);
 static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 
+// The presentation thread keeps the last eight valid Streamline counts, one
+// per byte. F10 can read a single snapshot without another SDK call or lock.
+static SL_PRESENTS: AtomicU64 = AtomicU64::new(0);
+
+fn recent_presents(previous: u64, continuous: bool, state: Option<(u32, u32, u32)>) -> u64 {
+    match state {
+        Some((0, n @ 1..=255, _)) if continuous => (previous << 8) | u64::from(n),
+        _ => 0,
+    }
+}
+
+fn dlss_status(generated: u32, recent: u64) -> String {
+    let configured = generated + 1;
+    if recent == 0 {
+        return format!("DLSS {configured}x configured, waiting for samples.");
+    }
+    let counts = recent.to_ne_bytes();
+    let samples = counts.iter().filter(|&&n| n != 0).count();
+    let shown: u32 = counts.into_iter().map(u32::from).sum();
+    let average = f64::from(shown) / samples as f64;
+    format!("DLSS {configured}x configured, recent average {average:.1}x.")
+}
+
 /// Streamline's frame generation off, its resources kept.
 fn streamline_off() {
     crate::streamline::dlssg(false, 1);
+    SL_PRESENTS.store(0, Relaxed);
     SL_EACH.store(0, Relaxed);
     GENERATED_EACH.store(0, Relaxed);
     RUNNING.store(0, Relaxed);
@@ -1672,11 +1700,13 @@ fn streamline_frame(
     count: u32,
 ) -> bool {
     let _zone = larp_tracy::zone!("frame generation: Streamline's inputs");
-    if count != SL_EACH.load(Relaxed) {
+    let changed = count != SL_EACH.load(Relaxed);
+    if changed {
         if count == 0 {
             streamline_off();
             return false;
         }
+        SL_PRESENTS.store(0, Relaxed);
         SL_EACH.store(count, Relaxed);
         GENERATED_EACH.store(count, Relaxed);
         RUNNING.store(Generator::Dlss.index() as u32 + 1, Relaxed);
@@ -1701,6 +1731,7 @@ fn streamline_frame(
     static SL_WAS_ON: AtomicBool = AtomicBool::new(false);
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, reason: &'static str| {
         counter.fetch_add(1, Relaxed);
+        SL_PRESENTS.store(0, Relaxed);
         *earlier = None;
         if SL_WAS_ON.swap(false, Relaxed) {
             tracing::info!(reason, "DLSS frame generation: paused for frame");
@@ -1886,6 +1917,7 @@ fn streamline_frame(
         SL_EACH.store(active_count, Relaxed);
         GENERATED_EACH.store(active_count, Relaxed);
     }
+    let continuous = focused && earlier.is_some() && !changed && active_count == count;
     *earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[Generator::Dlss.index()].fetch_add(u64::from(active_count), Relaxed);
@@ -1895,6 +1927,9 @@ fn streamline_frame(
     // SL_STUCK_AFTER presents in a row, it is switched off (on again at the
     // next frame), at most SL_STUCK_TRIES times until it shows more again.
     let state = crate::streamline::dlssg_state();
+    // This reading covers the preceding interval. Exclude transitions and
+    // record it before F9 applies its post-rearm grace estimate.
+    SL_PRESENTS.store(recent_presents(SL_PRESENTS.load(Relaxed), continuous, state), Relaxed);
     let (status, presented) = if let Some((status, presented, most)) = state {
         // The panel's shown rate (F9) counts only the frames Streamline actually
         // generated. Allow a brief post-rearm grace window (5 presents) so
@@ -1959,6 +1994,7 @@ fn streamline_frame(
             STUCK.store(0, Relaxed);
             let tries = TRIES.fetch_add(1, Relaxed) + 1;
             *held(&LAST_RETRY) = Some(Instant::now());
+            SL_PRESENTS.store(0, Relaxed);
             let _ = crate::streamline::dlssg(false, count);
             tracing::warn!(
                 presents = SL_STUCK_AFTER,
@@ -1979,6 +2015,7 @@ fn streamline_frame(
             TRIES.store(0, Relaxed);
             *held(&LAST_RETRY) = Some(Instant::now());
             REARM_GRACE.store(POST_REARM_GRACE, Relaxed);
+            SL_PRESENTS.store(0, Relaxed);
             *earlier = None;
             match crate::streamline::dlssg_rearm(active_count) {
                 Some(rearmed) => tracing::info!(
@@ -2006,6 +2043,7 @@ pub(crate) fn before_resize() {
         // Off for the resize (DLSS-G presents on a thread of its own while
         // on); the next frame with inputs turns it on again.
         crate::streamline::resizing();
+        SL_PRESENTS.store(0, Relaxed);
         *held(&SL_EARLIER) = None;
         if let Some(p) = held(&SL_SIDE).as_ref() {
             p.wait();
@@ -2092,7 +2130,36 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
+    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot, dlss_status, recent_presents};
+
+    #[test]
+    fn dlss_status_separates_configured_and_reported_frames() {
+        let mut seen = 0;
+        assert!(dlss_status(1, seen).contains("waiting for samples"));
+        // A reported 1 stays 1 even during F9's five-present grace period.
+        for _ in 0..5 {
+            seen = recent_presents(seen, true, Some((0, 1, 1)));
+        }
+        assert_eq!(dlss_status(1, seen), "DLSS 2x configured, recent average 1.0x.");
+        for _ in 0..4 {
+            seen = recent_presents(seen, true, Some((0, 2, 1)));
+        }
+        assert!(dlss_status(1, seen).ends_with("1.5x."));
+        for _ in 0..4 {
+            seen = recent_presents(seen, true, Some((0, 2, 1)));
+        }
+        assert!(dlss_status(1, seen).ends_with("2.0x."));
+    }
+
+    #[test]
+    fn dlss_status_discards_stale_and_unavailable_counts() {
+        let prior = recent_presents(0, true, Some((0, 4, 3)));
+        assert!(dlss_status(3, prior).ends_with("4.0x."));
+        assert_eq!(recent_presents(prior, false, Some((0, 4, 3))), 0);
+        for invalid in [None, Some((1, 2, 1)), Some((0, 0, 1)), Some((0, u32::MAX, 1))] {
+            assert_eq!(recent_presents(prior, true, invalid), 0);
+        }
+    }
 
     #[test]
     fn input_copy_pool_uses_only_idle_slots() {
