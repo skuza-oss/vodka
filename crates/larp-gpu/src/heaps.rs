@@ -204,11 +204,12 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+/// releases it before. Uploads arriving together share a new heap where
+/// possible. Other kinds and pieces returned during creation need not wait.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
+    static UPLOAD: crate::refill::Refill = crate::refill::Refill::new();
+    let available = || {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let fullest = pool
@@ -230,12 +231,21 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             }
             h.free_bytes -= len;
             h.empty_since = None;
-            return Some((h.heap.clone(), i, at));
+            return Some(Some((h.heap.clone(), i, at)));
         }
-        if pool.refused {
-            return None;
-        }
+        // A refused pool falls back to committed buffers without waiting.
+        pool.refused.then_some(None)
+    };
+    let grow = || make_heap(device, kind, len);
+    if kind == Kind::Upload {
+        UPLOAD.get_or_grow(available, grow)
+    } else {
+        available().unwrap_or_else(grow)
     }
+}
+
+#[track_caller]
+fn make_heap(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let size = heap_size_of(kind);
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,

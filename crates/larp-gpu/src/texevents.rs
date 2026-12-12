@@ -1330,31 +1330,40 @@ impl Queue {
 /// buffer of its own over [`OWN_UPLOAD`]) is made with the lock let go
 /// ([`make_upload`]), so that the drains are not held up by a creation;
 /// then the lock is taken again, `may` decided again, and the cut made
-/// with the new memory, which replaces the arena only if it still lacks
-/// room (another cut may have made one meanwhile; the spare is let go after
-/// the lock).
+/// with the new memory. On a burst of misses, recheck the arena another
+/// thread just installed before asking the driver for another 32 MiB.
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
-    let want = {
+    static REFILL: crate::refill::Refill = crate::refill::Refill::new();
+    // Keep the queue locked from a successful cut through `then`. A denied
+    // request is final (Some(None)); only missing capacity calls for growth.
+    let available = || {
         let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
         let q = g.get_or_insert_with(Queue::default);
         if !may(q) {
+            return Some(None);
+        }
+        let (cut, spare) = q.cut(len, None).ok()?;
+        Some(Some((g, cut, spare)))
+    };
+    let grow = |want| {
+        let made = make_upload(want)?;
+        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let q = g.get_or_insert_with(Queue::default);
+        if !may(q) {
+            drop(g);
+            drop(made);
             return None;
         }
-        match q.cut(len, None) {
-            Ok((cut, _)) => return Some(then(q, cut)),
-            Err(want) => want,
-        }
+        let (cut, spare) = q.cut(len, Some(made)).ok()?;
+        Some((g, cut, spare))
     };
-    let made = make_upload(want)?;
-    let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    let q = g.get_or_insert_with(Queue::default);
-    if !may(q) {
-        drop(g);
-        drop(made);
-        return None;
-    }
-    let (cut, spare) = q.cut(len, Some(made)).ok()?;
-    let r = then(q, cut);
+    let (mut g, cut, spare) = if len > OWN_UPLOAD {
+        // Dedicated buffers cannot share an arena.
+        available().unwrap_or_else(|| grow(Want::Own(len)))
+    } else {
+        REFILL.get_or_grow(available, || grow(Want::Arena))
+    }?;
+    let r = then(g.as_mut()?, cut);
     drop(g);
     drop(spare);
     Some(r)
