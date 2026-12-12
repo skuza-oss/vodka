@@ -2218,6 +2218,15 @@ function drawSettingsTabContent(): void {
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
           <div class="setting-row">
             <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">Quick Play</span></div>
+              <p class="setting-desc">Start with your saved settings from a desktop shortcut. The launcher minimizes during play.</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="create-quick-play">${icons.play}<span>Create desktop shortcut</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
               <div class="setting-label-row">
                 <span class="setting-label">NVIDIA Driver Shader Profile</span>
               </div>
@@ -2991,7 +3000,7 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
   if (typeof chosen === 'string') await changePath(key, chosen)
 }
 
-async function launchProcess(kind: ProcessKind): Promise<void> {
+async function launchProcess(kind: ProcessKind, quickPlay = false): Promise<void> {
   if (isBusyProcess() || runtimeBusy) return
   if (kind === 'play' && !ready) return
   starting = true
@@ -3002,7 +3011,8 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
   try {
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue])
-    await invoke<void>('start_process', { config, kind, changes: {} })
+    const launchConfig = quickPlay ? { ...config, launch: { ...config.launch, autoMinimize: true } } : config
+    await invoke<void>('start_process', { config: launchConfig, kind, changes: {} })
   } catch (error) {
     telemetry.startedAt = null
     setNotice(error, true)
@@ -3533,6 +3543,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       settingsTab = 'graphics'
       selectTab('Settings')
       break
+    case 'create-quick-play': {
+      const path = await invoke<string>('create_quick_play')
+      setNotice(`Created ${path}`)
+      break
+    }
     case 'hero-play':
     case 'topbar-launch':
       if (process?.active) await stopProcess()
@@ -4502,7 +4517,13 @@ async function main(): Promise<void> {
     setNotice(boot.notice + '\n' + boot.configPath, true)
   }
 
-  void refreshReady()
+  if (boot.quickPlay && !boot.notice) {
+    await refreshReady()
+    if (ready) await launchProcess('play', true)
+    else setNotice('Check the game paths in Settings before using Quick Play.', true)
+  } else {
+    void refreshReady()
+  }
   void refreshSettings()
   void refreshBindings()
   if (config.paths.larpExe) {

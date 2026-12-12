@@ -87,6 +87,7 @@ export interface Definition {
 }
 
 export interface Bootstrap {
+  quickPlay: boolean
   appVersion: string
   config: Config
   configPath: string

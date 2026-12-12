@@ -7,6 +7,8 @@ mod pcsetup;
 mod process;
 mod runtimes;
 mod settings;
+#[cfg(windows)]
+mod shortcut;
 mod updater;
 
 use std::{
@@ -38,6 +40,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Bootstrap {
+    quick_play: bool,
     app_version: String,
     config: Config,
     config_path: PathBuf,
@@ -48,11 +51,15 @@ struct Bootstrap {
 
 #[tauri::command]
 fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BOOTED: AtomicBool = AtomicBool::new(false);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
     Bootstrap {
+        quick_play: !BOOTED.swap(true, Ordering::Relaxed)
+            && std::env::args_os().skip(1).eq([std::ffi::OsString::from("--play")]),
         app_version: updater::CURRENT_VERSION.to_owned(),
         config,
         config_path: state.base.join("launcher-config.json"),
@@ -60,6 +67,21 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
         definitions: settings::definitions(),
         notice,
     }
+}
+
+#[tauri::command]
+async fn create_quick_play(app: AppHandle) -> Reply<PathBuf> {
+    #[cfg(windows)]
+    {
+        let desktop = app.path().desktop_dir().map_err(|e| e.to_string())?;
+        async_runtime::spawn_blocking(move || reply(std::env::current_exe()
+            .context("Could not find launcher")
+            .and_then(|exe| shortcut::create(&desktop, &exe))))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    Err("Desktop shortcuts require Windows".into())
 }
 
 #[tauri::command]
@@ -362,6 +384,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            create_quick_play,
             hardware_info,
             check_path,
             save_config,
