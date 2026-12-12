@@ -2200,6 +2200,74 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
     }
 }
 
+/// GI Ultra's row of the title's ray-tracing quality table (build 1.0.2.1:
+/// four rows of 0x100 bytes from title+0x6B4D760, Ultra the last) holds
+/// five ranges of four floats at +0x60..+0xB0, each [1, 1, 1, 1] as the
+/// title ships them. Each reset of the reflections copies them out, and
+/// the reflections' constants divide by each range's end less its start:
+/// by zero at Ultra, which puts NaN in the reflections (sov87,
+/// larp-rt-ultra). High's row has [1, 2] in the first of them.
+const ULTRA_RANGES: usize = 0x06b4_dac0;
+/// The floats of the five ranges.
+const ULTRA_RANGE_FLOATS: usize = 5 * 4;
+
+/// The build these offsets are for (1.0.2.1).
+const ULTRA_RANGES_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
+/// GI Ultra's five ranges as the title ships them, and as
+/// [`ultra_reflection_ranges`] makes them: each [1, 2, 1, 1].
+fn ultra_range_bytes() -> ([u8; ULTRA_RANGE_FLOATS * 4], [u8; ULTRA_RANGE_FLOATS * 4]) {
+    let (mut old, mut new) = ([0u8; ULTRA_RANGE_FLOATS * 4], [0u8; ULTRA_RANGE_FLOATS * 4]);
+    for (i, (o, n)) in old.chunks_exact_mut(4).zip(new.chunks_exact_mut(4)).enumerate() {
+        // The second float of a range is its end.
+        let end: f32 = if i % 4 == 1 { 2.0 } else { 1.0 };
+        o.copy_from_slice(&1.0f32.to_le_bytes());
+        n.copy_from_slice(&end.to_le_bytes());
+    }
+    (old, new)
+}
+
+/// Makes each of GI Ultra's five reflection ranges [1, 2, 1, 1] in the
+/// image at `base`, if it is the build they are known for and they are as
+/// the title ships them: the same start, so a value below 1 weighs as
+/// before, and an end past it, so nothing divides by zero. The rows of the
+/// lower qualities are not touched. Call before the title runs (it copies
+/// the row at its first reset of the reflections, after this).
+pub fn ultra_reflection_ranges(blake3_hex: &str, base: usize) {
+    if blake3_hex != ULTRA_RANGES_BUILD {
+        tracing::debug!("hook: none for this build (GI Ultra's reflection ranges)");
+        return;
+    }
+    let (old, new) = ultra_range_bytes();
+    // SAFETY: the image of this exact build (its hash), mapped at `base`;
+    // its writable data, compared with `old` before anything is written; no
+    // title code runs yet.
+    match unsafe { larp_loader::patch(base + ULTRA_RANGES, &old, &new) } {
+        Ok(()) => tracing::info!(
+            "hook: GI Ultra's five reflection ranges at title+{:#x} made [1, 2] from [1, 1] (no division by zero in \
+             the reflections' constants)",
+            ULTRA_RANGES
+        ),
+        Err(e) => tracing::warn!("hook: GI Ultra's reflection ranges at title+{:#x} not patched: {e}", ULTRA_RANGES),
+    }
+}
+
+#[cfg(test)]
+mod ultra_range_tests {
+    #[test]
+    fn each_range_keeps_its_start_and_ends_past_it() {
+        let (old, new) = super::ultra_range_bytes();
+        let floats = |b: &[u8]| b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect::<Vec<f32>>();
+        assert_eq!(floats(&old), vec![1.0f32; 20]);
+        let new = floats(&new);
+        assert_eq!(new.len(), 20);
+        for range in new.chunks_exact(4) {
+            assert_eq!(range, &[1.0f32, 2.0, 1.0, 1.0][..]);
+        }
+        assert_eq!(super::ULTRA_RANGES, 0x06b4_d760 + 3 * 0x100 + 0x60);
+    }
+}
+
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `larp_hle::settings`,
