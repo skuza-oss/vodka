@@ -307,32 +307,51 @@ fn containers(root: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     out.sort();
+    out.dedup(); // an old folder that stays (see `migrate`) beside its new one
     out
 }
 
 /// Moves a container of the old layout (blob files named by encoded name,
-/// a `.display` file) into a committed version, then removes it.
+/// a `.display` file) into a committed version, then removes it: every blob
+/// or none, and nothing that was not moved. A blob that cannot be read
+/// leaves the old container as it is, for the next time.
 fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
     let dir = container_dir(root, name);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(old).ok()? {
+        let entry = entry.ok()?;
+        if let Some(blob) = entry.file_name().to_str().and_then(decode) {
+            files.push((blob, entry.path()));
+        }
+    }
     let done = current_named(&dir, name).ok()?.is_some(); // a crash after the commit
+    if !done && files.is_empty() {
+        // Nothing to move: what stays of a folder moved earlier, or nothing
+        // of ours. Not a container, so a deleted one does not come back.
+        let _ = std::fs::remove_file(old.join(".display"));
+        let _ = std::fs::remove_dir(old);
+        return None;
+    }
     if !done {
         let display = std::fs::read_to_string(old.join(".display")).unwrap_or_default();
-        let mut blobs: Vec<(String, Vec<u8>)> = std::fs::read_dir(old)
-            .ok()?
-            .flatten()
-            .filter_map(|e| {
-                let blob = decode(e.file_name().to_str()?)?;
-                Some((blob, std::fs::read(e.path()).ok()?))
-            })
-            .collect();
+        let mut blobs = Vec::new();
+        for (blob, path) in &files {
+            blobs.push((blob.as_str(), std::fs::read(path).ok()?));
+        }
         blobs.sort();
         let sources: Vec<_> = blobs
             .iter()
-            .map(|(n, d)| (n.as_str(), Source::Data(d)))
+            .map(|(n, d)| (*n, Source::Data(d)))
             .collect();
         commit(&dir, 1, name, &display, &sources).ok()?;
     }
-    std::fs::remove_dir_all(old).ok()?;
+    for (_, path) in &files {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(old.join(".display"));
+    if let Err(e) = std::fs::remove_dir(old) {
+        tracing::warn!(dir = %old.display(), %e, "game save: the old container's folder is kept");
+    }
     tracing::debug!(container = name, "game save: moved to the versioned layout");
     Some(dir)
 }
@@ -518,6 +537,57 @@ fn a_bad_newer_version_does_not_displace_the_last_complete_save() {
     assert!(dir.join("v5/manifest").is_file());
     assert_eq!(read(&c, None).unwrap()[0].1, b"next");
     assert!(dir.join("v09").is_dir());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A container of the old layout is removed only once every blob in it was
+/// moved: one that could not be read was left out of the new version and
+/// then deleted with the folder.
+#[cfg(test)]
+#[test]
+fn an_old_container_with_an_unreadable_blob_is_left_as_it_is() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("larp-migrate-{}-{unique}", std::process::id()));
+    let old = root.join("SARC0001");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("save"), b"story").unwrap();
+    std::fs::write(old.join(".display"), b"Slot 1").unwrap();
+    // Stands for a blob the host would not let us read just now.
+    std::fs::create_dir(old.join("checkpoint")).unwrap();
+    std::fs::write(old.join("checkpoint/inside"), b"more").unwrap();
+    assert!(containers(&root).is_empty());
+    assert_eq!(std::fs::read(old.join("save")).unwrap(), b"story");
+    assert_eq!(std::fs::read(old.join("checkpoint/inside")).unwrap(), b"more");
+    assert!(!container_dir(&root, "SARC0001").exists());
+
+    // Readable again: moved whole, then removed.
+    std::fs::remove_dir_all(old.join("checkpoint")).unwrap();
+    std::fs::write(old.join("checkpoint"), b"more").unwrap();
+    let found = containers(&root);
+    assert_eq!(found.len(), 1);
+    let c = Container { name: "SARC0001".into(), dir: found[0].1.clone() };
+    let blobs = read(&c, None).unwrap();
+    assert_eq!(blobs, [("checkpoint".to_owned(), b"more".to_vec()), ("save".to_owned(), b"story".to_vec())]);
+    assert!(!old.exists());
+
+    // A file that is no blob is not ours to delete: it stays, and the
+    // container is still listed once.
+    let other = root.join("SARC0002");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("save"), b"second").unwrap();
+    std::fs::write(other.join("save.bak"), b"the player's own copy").unwrap();
+    for _ in 0..2 {
+        let names: Vec<String> = containers(&root).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["SARC0001", "SARC0002"]);
+    }
+    assert_eq!(std::fs::read(other.join("save.bak")).unwrap(), b"the player's own copy");
+    assert!(!other.join("save").exists());
+    let c = Container { name: "SARC0002".into(), dir: container_dir(&root, "SARC0002") };
+    assert_eq!(read(&c, None).unwrap(), [("save".to_owned(), b"second".to_vec())]);
+    // Nor does what stays bring the container back once it is deleted.
+    assert_eq!(delete(&root, "SARC0002"), S_OK);
+    assert_eq!(containers(&root).len(), 1);
+    assert!(other.join("save.bak").is_file());
     std::fs::remove_dir_all(root).unwrap();
 }
 
