@@ -422,8 +422,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_MFG_UNLOCKER", mfg);
         // VODKA already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
-        let text = fs::read_to_string(&ini).unwrap_or_default();
-        if let Some(seen) = mfg_menu_marked_seen(&text) {
+        // Only a missing file is an empty one: a file that cannot be read as
+        // text keeps the user's settings instead of being replaced.
+        let text = match fs::read_to_string(&ini) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(error) => {
+                eprintln!("could not read {}: {error}", ini.display());
+                None
+            }
+        };
+        if let Some(seen) = text.as_deref().and_then(mfg_menu_marked_seen) {
             if let Err(error) = fs::write(&ini, seen) {
                 eprintln!("could not write {}: {error}", ini.display());
             }
@@ -1472,5 +1481,44 @@ mod tests {
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+    }
+
+    #[test]
+    fn unreadable_mfg_settings_are_left_alone() {
+        // The unlocker's ini can hold bytes that are not UTF-8 (an ANSI or
+        // UTF-16 file): a failed read must not replace the user's settings.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        for (dir, file) in [("mfg", "MFGUnlocker.dll"), ("streamline", "sl.interposer.dll"), ("shader-replace", "x")] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(file), b"dll").unwrap();
+        }
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ini = root.join(MFG_UI_INI);
+        let ansi = b"[Overlay]\r\nLayoutScale=1.5\r\nFont=Caf\xe9\r\n[Hotkeys]\r\nMenu=45\r\n";
+        fs::write(&ini, ansi).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert!(child.get_envs().any(|(key, value)| key == "LARP_MFG_UNLOCKER" && value.is_some()));
+        assert_eq!(fs::read(&ini).unwrap(), ansi);
+
+        // A missing file is still created, and a readable one still updated.
+        fs::remove_file(&ini).unwrap();
+        prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"[Overlay]\r\nFirstLaunchMenuShown=1\r\n");
+        fs::write(&ini, b"[Overlay]\r\nLayoutScale=1.5\r\n").unwrap();
+        prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"[Overlay]\r\nLayoutScale=1.5\r\nFirstLaunchMenuShown=1\r\n");
     }
 }
