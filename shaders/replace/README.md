@@ -240,7 +240,7 @@ sampler 0 00000000 00c00000 18500000 00000000  # s0 from the console's four word
 
 The `.views` structure views follow, as for any replacement. Take the indices and samplers from the translation
 of the program changed so that it translates (the "Starting text" of `07c93bfb77fecebb.compute.hlsl` says how); the
-`shader does not translate: its replacement's interface is made ...` line prints the interface made.
+`shader replacement: the program does not translate, the replacement's interface is made ...` line prints the interface made.
 A program with a spilled user-data table is refused.
 
 ## From a translation
@@ -279,14 +279,15 @@ log line.
   parameter>/<dword>`, `+positions(u<248+k>,u254)` for one declared with positions),
   `positions` (whether the container reads the pool), `heap_structures` (a `heap` line), and the interface with
   them.
-- `shader does not translate: its replacement's interface is made from the console layout and its .interface
-  file`, with that interface, before `shader replaced`, for a program that does not translate.
+- `shader replacement: the program does not translate, the replacement's interface is made from the console
+  layout and its .interface file`, with that interface, before `shader replaced`, for a program that does not
+  translate.
 - `shader replacement refused: it binds <binding>, which the host does not declare` at the program's first
   use, or `it declares structure view k at ..., the translation at ...`: the translation runs instead.
 - Diagnostics report: in `host ray tracing, query programs per frame`, per program
   with declared views, `(a replacement with declared structure views)` and its views bound to a host top level,
   to the empty one, and its dispatches dropped before the host side was ready.
-- Diagnostics report: `shader replacements (since the start)` with the counts, `without_translation` among them.
+- Diagnostics report: `shader replacements since the start` with the counts, `without_translation` among them.
 - Diagnostics report: `host ray tracing: structures in view-heap slots`: slots showing a host top level and the
   empty one, slots made before the host side was ready, remakes after a build retired and run, dispatches of
   programs with a `heap` line and those with no slot showing a structure (warned once).

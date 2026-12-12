@@ -12,18 +12,22 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 - Support development: [Ko-fi](https://ko-fi.com/skuza)
 - Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
 
+**Safety:** do not run PowerShell commands or download files from links that strangers post in issue comments, even when they are offered as a fix. Only use releases from this repository or the mirror listed above.
+
 ## Requirements
 
 - **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
-- Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
+- Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2. Release builds are compiled for x86-64-v3 with no fallback. On a CPU without it, `vodka.exe` stops on an illegal instruction (`0xC000001D`).
 - A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
+- Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, DLSS Ray Reconstruction, Streamline, MFG-Unlocker, FidelityFX, XeSS, and SDL3 for the features you use.
 
 ## Quick start
 
 For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\VODKA-Setup.exe` before running it. Choose a dedicated VODKA folder.
 
 For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
+
+**Antivirus warnings:** if your antivirus flags a download, check it before deciding. Each line of `SHA256SUMS.txt` is a SHA-256 hash followed by the file name. `Get-FileHash` prints the hash in upper case and the list uses lower case, but the characters must be the same. Only trust a file whose hash matches the list from the same release, and download it again from this repository or the mirror if it does not.
 
 To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
 
@@ -52,6 +56,24 @@ $env:LARP_FRAME_RATE = '60'
 
 Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
+Without `-Components`, the downloader installs D3D12, DLSS, Streamline, MFG, FSR, XeSS and SDL3. `DLSSRR` (DLSS Ray Reconstruction, `nvngx_dlssd.dll`) and `DLSSINT8` are only installed when you name them. Files go beside `vodka.exe`, in the `D3D12`, `dlss`, `dlss-int8`, `streamline`, `mfg`, `fsr` and `xess` folders, with `SDL3.dll` next to the executable. Use `-Destination` for another folder and `-WhatIf` to see what would be downloaded.
+
+`run` only starts the game with `--execute`. `--console` takes `series-x` (the default) or `series-s`. `--card-budget <MB>` makes VODKA plan for a smaller amount of VRAM than the system reports, and `--stream-budget <MB>` sets a lower target for texture and geometry streaming. Arguments after `--` are passed to the game.
+
+| Command | What it does |
+| --- | --- |
+| `run <exe>` | Prepare, map and bind the game executable. Add `--execute` to start it. |
+| `prepare-shaders [paths]` | Pre-translate shaders into the shader cache. `--pipelines` also warms Direct3D 12 pipelines, `--jobs <n>` sets the worker threads. |
+| `config` | Show the game, cache and data paths and check them. |
+| `nvprofile` | Put NVIDIA's shader heap setting into the driver profile of `vodka.exe` (the launcher's PC Setup page runs this). |
+| `translate [paths]` | Run every shader found through the translator and report what it cannot handle. Takes `--validate`, `--pipelines`, `--list` and `--jobs <n>`. |
+| `shader-info [paths]` | Find shader containers and report their layout (`--verbose`, `--disasm`). |
+| `inspect <file>` | Summarise one PE image (`--imports`, `--exports`). |
+| `census [paths]` | Count the imports of every PE image under the paths and show which ones the runtime covers (`--strict`, `--missing`). |
+| `lib-exports <lib>` | List the exports an import library describes (`--list`). |
+
+Commands that take `[paths]` use the folder in `LARP_GAME_DIR` when you give none. `.\vodka.exe <command> --help` lists every option.
+
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
 On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
@@ -73,6 +95,12 @@ For Series S DLAA, select an output resolution up to 2560×1440, then choose DLS
 On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×544 for Performance. Scaled modes round to whole 16-pixel tiles to keep reflection buffers aligned. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+
+Intel XeSS works the same way (`upscaler = xess`, `frame_generator = xess`). Install it with `-Components XeSS` or from the launcher's **Runtimes** page. VODKA looks for it in `xess\` beside `vodka.exe`, or in the folder `LARP_XESS_PATH` names. XeSS frame generation is 2x on NVIDIA and AMD cards and needs a restart to take effect.
+
+`frame_generation` takes `off`, `2x`, `3x` or `4x`, and `reflex` takes `off`, `on` or `boost`. `ray_reconstruction = on` uses DLSS to denoise ray-traced reflections and shadows and needs `nvngx_dlssd.dll` (`-Components DLSSRR`).
+
+These keys live in `settings.ini`, in the game's folder under the data directory (`<data dir>\7952987A\settings.ini`, beside its `saves` folder). The launcher and the in-game `F10` menu write the same file. A setting's environment variable, where it has one (`LARP_UPSCALER`, `LARP_FRAME_GENERATION`, `LARP_REFLEX`, ...), wins over the file. `LARP_UPSCALER_SCALE` takes any render scale from `0.33` to `1.0` as a plain number, not only the listed modes. `LARP_DRAW_SCALE` takes `0.20` to `1.50`, or `20%` to `150%` with the percent sign. `LARP_CROWD_DENSITY` and `LARP_TRAFFIC_DENSITY` take `0` to `1.50`, or `0%` to `150%`. A value outside the range is logged as not used and the file's setting applies. The output resolution is not stored there: it comes from `LARP_RESOLUTION`, which the launcher sets from its Resolution list.
 
 ### PC Setup
 
@@ -204,6 +232,21 @@ To package a clean checkout, run the release script. For a local test build with
 ```
 
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with `vodka-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
+
+The script stops if the version differs between `launcher/src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `launcher/package.json` and the newest `CHANGELOG.md` heading. Set `MAKENSIS` if `makensis.exe` is not on `PATH` or in the default NSIS folder.
+
+To build without packaging, run the same steps by hand. `rust-toolchain.toml` pins Rust 1.98.1 with the `x86_64-pc-windows-msvc` target, rustfmt and clippy.
+
+```powershell
+cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+cd launcher
+pnpm install --frozen-lockfile
+pnpm run build
+cd src-tauri
+cargo build --release --locked
+```
+
+The first command writes `target\x86_64-pc-windows-msvc\release\vodka.exe` and compiles the replacement shaders into `target\shader-replace\`, where that executable looks for them. Keep `--target`: a `vodka.exe` in `target\release\` does not find that folder unless `LARP_SHADER_REPLACE` names it. The launcher builds as `larp-launcher.exe`. The release script copies it as `vodka-launcher.exe`. For a build with debug-level logs and the debugging switches, use `cargo build --profile diag -p larp --features diagnostics --target x86_64-pc-windows-msvc`.
 
 ## License and credits
 
