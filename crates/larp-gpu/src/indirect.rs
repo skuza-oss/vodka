@@ -20,7 +20,7 @@
 //!
 //! When a count buffer is given, threads at or past `min(max, count)` return
 //! immediately without charging the list's budget or reading uninitialized
-//! tail slots. Each list has a budget (2^27 vertex instances or threads,
+//! tail slots. Each list has a budget (2^29 vertex instances or threads,
 //! groups counted as 64 threads, mesh groups as 128): active records past it
 //! run empty, saturating without 32-bit wraparound so a list of thousands of
 //! garbage records cannot run for seconds either.
@@ -64,14 +64,15 @@ StructuredBuffer<uint> src_args : register(t0);
 StructuredBuffer<uint> count_buf : register(t1);
 RWStructuredBuffer<uint> dst_args : register(u0);
 // The list's work so far (vertex instances, threads): past the budget,
-// records run empty.
+// records run empty. (As `indirect::BUDGET`.)
 RWStructuredBuffer<uint> budget : register(u1);
-static const uint BUDGET = 1u << 27;
+static const uint BUDGET = 1u << 29;
 // The vertices or indices an instance from which a draw record runs empty.
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
+// (As `indirect::SPLIT`.)
+static const uint SPLIT = 8;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -471,10 +472,20 @@ fn validate_layout(
 }
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
-/// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+/// and the bytes between them (`SPLIT` as the clamp's source has it).
+/// Eight parts, 524,280 groups: the final gather's 8 groups a 16x16 tile
+/// up to 65,535 tiles (7680x2160 native, 480 x 136 tiles). Past that
+/// (larp-ultrawide takes up to 7680x4320) the programs [`Bound::Screen`]
+/// executes as made, a group a tile, pass [`PART`] themselves. Parts past
+/// a record's groups are records of none: no group runs, and no barrier
+/// comes between the parts.
+pub(crate) const SPLIT: u32 = 8;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
+
+/// A list's budget of indirect work (`BUDGET` as the clamp's source has
+/// it): one record of each of [`OVER`] at the most [`SPLIT`] parts hold.
+pub(crate) const BUDGET: u32 = 1 << 29;
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
@@ -486,7 +497,9 @@ pub(crate) const PART_BYTES: u64 = 12;
 /// console runs 115,200 groups in one dispatch (the title's final
 /// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
 /// to what the host runs, the tiles at the bottom of the screen kept what
-/// they showed before. The scratch buffer, and where in it the records are.
+/// they showed before (with two parts, from 16,384 tiles on: native and
+/// ultra quality at 3840x2160, ultrawide 4K). The scratch buffer, and
+/// where in it the records are.
 pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
@@ -544,9 +557,9 @@ pub(crate) fn expand_rect_draw(
 
 /// Why an indirect dispatch of a program with a group base is executed as
 /// the title made it, not in parts ([`bounded`]): what keeps its record at
-/// or below [`PART`] groups in x at every render size the layer gives (at
-/// most 3840x2160: 240 x 136 tiles of 16 pixels), or that nothing read
-/// says it can pass them.
+/// or below [`PART`] groups in x at every render size the layer gives (up
+/// to 7680x2160: 480 x 136 tiles of 16 pixels), or that nothing read says
+/// it can pass them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
     /// The CPU writes the count and caps it: the batch cull's blocks
@@ -556,7 +569,7 @@ pub(crate) enum Bound {
     /// own (the classified gathers, at most 9,180 at 2160p; the
     /// reconstruction, 1,170 at 1080p; the water simulation, 1,024).
     Writer = 1,
-    /// The writer adds once per 16x16 tile of the screen (at most 32,640).
+    /// The writer adds once per 16x16 tile of the screen (at most 65,280).
     Screen = 2,
     /// No bound is read for it, and nothing read says its record can pass
     /// the limit (it is not one of [`OVER`]); a diagnostics build checks
@@ -877,6 +890,34 @@ mod tests {
         assert_eq!(validate_layout((1, 16, 1), 0, None), None);
         assert_eq!(validate_layout((0, 16, 1), 2, None), None);
         assert_eq!(validate_layout((0, 16, 1), 0, Some(2)), None);
+    }
+
+    /// The parts hold the final gather at the largest output the layer
+    /// gives natively (#502, #508), as the clamp's source writes them, and
+    /// the budget holds what they then charge.
+    #[test]
+    fn split_parts_hold_the_largest_render_size() {
+        assert!(SOURCE.contains(&format!("static const uint SPLIT = {SPLIT};")), "SPLIT differs in SOURCE");
+        assert!(BUDGET.is_power_of_two());
+        let budget = format!("static const uint BUDGET = 1u << {};", BUDGET.trailing_zeros());
+        assert!(SOURCE.contains(&budget), "BUDGET differs in SOURCE");
+        assert!(SOURCE.contains("static const uint GROUPS = 1u << 20;"));
+        // larp-ultrawide's widest output at 2160 rows (32:9 4K), in 16x16
+        // tiles with the rows of the 2160p grid (`Bound`).
+        let tiles = (7680 / 16) * 136;
+        assert!(tiles <= PART, "the tile programs executed as made pass PART");
+        let final_gather = 8 * tiles;
+        assert!(final_gather <= SPLIT * PART, "{final_gather} groups in {SPLIT} parts");
+        assert!(final_gather <= 1 << 20, "past the clamp's GROUPS");
+        // Render sizes past two parts: those #502 and #508 saw stale tiles
+        // at, and native at the largest Resolution choice (3840x2400).
+        let sizes = [(2480, 1792), (2560, 1856), (2960, 1664), (3840, 2160), (5120, 1440), (5120, 2160), (3840, 2400)];
+        for (w, h) in sizes {
+            let groups = 8 * u32::div_ceil(w, 16) * u32::div_ceil(h, 16);
+            assert!(groups > 2 * PART && groups <= SPLIT * PART, "{w}x{h}: {groups}");
+        }
+        let largest_record = u64::from(SPLIT * PART) * 64;
+        assert!(OVER.len() as u64 * largest_record <= u64::from(BUDGET));
     }
 
     #[test]
