@@ -16,6 +16,13 @@
 //!    - `WheelDown` / `WheelUp` on foot -> `INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`
 //!      (PC-only created mappings via `0x1405630`, anchored to `INPUT_JUMP`)
 //!    - `WheelDown` / `WheelUp` in Weapon Wheel -> `INPUT_HUD_QUICK_SELECT_NEXT/PREV_ITEM`
+//!    - `WheelUp` / `WheelDown` -> zoom in / out (`WheelZoom`, default `always`; the game
+//!      keeps the weapon switch on through binoculars and scopes and reads the zoom there,
+//!      as a 0.6.0 session's log showed): the console's
+//!      `INPUT_SNIPER_ZOOM_IN/OUT_ONLY` and `_SECONDARY` mappings patched, and the PC-only
+//!      `INPUT_SNIPER_ZOOM_IN/OUT` and `_ALTERNATE` created (always active). Which zoom
+//!      control the binoculars read is not known from the dump: every wheel notch and every
+//!      change of the zoom-related controls' active set is logged ([`WATCH`]).
 //!    - `Headlights` (`H`) -> `INPUT_VEH_HEADLIGHT_NEXT` (tap without ducking)
 //!    - `QuickThrow` (`G`) -> `INPUT_QUICK_THROW_AIM`, `INPUT_DETONATE`, `INPUT_SCOPED_DETONATE`
 //!    - `SwitchShoulder` (`X`) -> `INPUT_SWITCH_SHOULDER`
@@ -104,8 +111,8 @@ const LEFT_Y: u32 = 0x3011;
 const RIGHT_X: u32 = 0x3012;
 const RIGHT_Y: u32 = 0x3013;
 
-/// Button copy sources (`0x1020..=0x1028`) and analog combo sources (`0x2200..=0x2208`).
-/// Never overlaps `0x1040`/`0x1041` (cursor buttons).
+/// Button copy sources (`0x1020..=0x102c`) and analog combo sources (`0x2200..=0x220c`), one
+/// per slot. Never overlaps `0x1040`/`0x1041` (cursor buttons).
 const BUTTON_SRC_BASE: u32 = 0x1020;
 const COMBO_SRC_BASE: u32 = 0x2200;
 
@@ -129,6 +136,60 @@ const HASH_SWITCH_SHOULDER: u32 = 0x827e_9ee8;
 const HASH_DIVE: u32 = 0x0605_2d11;
 const HASH_VEH_CAR_AIM: u32 = 0x6777_b840;
 const HASH_VEH_BOAT_AIM: u32 = 0x92f5_f01e;
+/// Zoom controls the wheel presses (`WheelZoom`): the console's halves of the sniper zoom
+/// axis and their secondary pair (control table 80..=83), and the PC-only block next to
+/// `INPUT_PREV_WEAPON` / `INPUT_NEXT_WEAPON` (468..=471).
+const HASH_SNIPER_ZOOM_IN_ONLY: u32 = 0xa5bd_cd3c;
+const HASH_SNIPER_ZOOM_OUT_ONLY: u32 = 0x4305_93aa;
+const HASH_SNIPER_ZOOM_IN_SECONDARY: u32 = 0x6be9_c207;
+const HASH_SNIPER_ZOOM_OUT_SECONDARY: u32 = 0x8a7b_8833;
+const HASH_SNIPER_ZOOM_IN: u32 = 0xe456_8aa1;
+const HASH_SNIPER_ZOOM_OUT: u32 = 0xe40c_e39e;
+const HASH_SNIPER_ZOOM_IN_ALTERNATE: u32 = 0x3a98_97c1;
+const HASH_SNIPER_ZOOM_OUT_ALTERNATE: u32 = 0xbc82_0489;
+
+/// Controls whose active mappings are logged when their set changes and at every wheel
+/// notch (`WheelZoom`), so one session's log shows which of them binoculars, the camera
+/// and scopes use: `(hash, name)`. The unnamed ones are named by their index in the exe's
+/// control table (858 hashes in enum order, beside `INPUT_INSPECT_UD` and
+/// `INPUT_INTERACT_LOCKON_STUDY_BINOCULARS_ALT`).
+const WATCH: [(u32, &str); 31] = [
+    (0xf84f_a74f, "INPUT_AIM"),
+    (HASH_JUMP, "INPUT_JUMP"),
+    (0x5e2d_66cd, "INPUT_VIEWFINDER_ENTER"),
+    (0x1f65_ae1c, "INPUT_VIEWFINDER_TAKE_PHOTO"),
+    (0x7abc_6a66, "INPUT_SNIPER_ZOOM"),
+    (HASH_SNIPER_ZOOM_IN_ONLY, "INPUT_SNIPER_ZOOM_IN_ONLY"),
+    (HASH_SNIPER_ZOOM_OUT_ONLY, "INPUT_SNIPER_ZOOM_OUT_ONLY"),
+    (HASH_SNIPER_ZOOM_IN_SECONDARY, "INPUT_SNIPER_ZOOM_IN_SECONDARY"),
+    (HASH_SNIPER_ZOOM_OUT_SECONDARY, "INPUT_SNIPER_ZOOM_OUT_SECONDARY"),
+    (0x3076_e97c, "INPUT_TOGGLE_WEAPON_SCOPE"),
+    (0xe72b_43f4, "INPUT_FOCUS_CAM"),
+    (0x0b7b_f12d, "INPUT_FOCUS_CAM_HOLD"),
+    (0x5329_6b75, "INPUT_INSPECT_ZOOM"),
+    (0x7791_97fd, "INPUT_ITEM_INSPECT_ZOOM"),
+    (0x1788_c283, "INPUT_INSPECT_LR"),
+    (0xf978_1997, "INPUT_INSPECT_UD"),
+    (0xcfd5_fc77, "control #118"),
+    (0x3f63_67b0, "control #119"),
+    (0x6b4b_1347, "control #120"),
+    (0x0ae6_9619, "control #121"),
+    (HASH_SNIPER_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN"),
+    (HASH_SNIPER_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT"),
+    (HASH_SNIPER_ZOOM_IN_ALTERNATE, "INPUT_SNIPER_ZOOM_IN_ALTERNATE"),
+    (HASH_SNIPER_ZOOM_OUT_ALTERNATE, "INPUT_SNIPER_ZOOM_OUT_ALTERNATE"),
+    (0xb3f3_88bc, "INPUT_INTERACT_LOCKON_STUDY_BINOCULARS"),
+    (0x69e6_224a, "INPUT_INTERACT_LOCKON_STUDY_BINOCULARS_ALT"),
+    (0xb81a_7688, "control #843"),
+    (0x654e_0f5e, "control #844"),
+    (0x23a5_8864, "control #845"),
+    (0x514c_df47, "control #846"),
+    (0xcba2_2a8f, "INPUT_AMBIENT_INFO_INSPECT_ZOOM"),
+];
+
+/// Lines of the zoom log ([`WATCH`]) per run, set changes and wheel notches apart.
+const WATCH_LOG_MAX: u32 = 400;
+const NOTCH_LOG_MAX: u32 = 200;
 
 // The radio station list also suppresses normal camera look.
 const RADIO_STICK_HASH: u32 = 0x69cf_4b1f;
@@ -234,10 +295,16 @@ const SLOT_QUICK_THROW: usize = 5;
 const SLOT_SWITCH_SHOULDER: usize = 6;
 const SLOT_DIVE: usize = 7;
 const SLOT_VEHICLE_AIM: usize = 8;
-const SLOT_COUNT: usize = 9;
+/// The console's zoom controls (patched) and the PC-only ones (created) on sources of their
+/// own, so that one never shares a source with the other.
+const SLOT_ZOOM_IN: usize = 9;
+const SLOT_ZOOM_OUT: usize = 10;
+const SLOT_PC_ZOOM_IN: usize = 11;
+const SLOT_PC_ZOOM_OUT: usize = 12;
+const SLOT_COUNT: usize = 13;
 
 /// Existing-mapping actions to patch: `(control_hash, slot, label)`.
-const PATCH_TARGETS: [(u32, usize, &str); 9] = [
+const PATCH_TARGETS: [(u32, usize, &str); 13] = [
     (HASH_HUD_QUICK_SELECT_NEXT_ITEM, SLOT_WHEEL_NEXT_HUD, "INPUT_HUD_QUICK_SELECT_NEXT_ITEM"),
     (HASH_HUD_QUICK_SELECT_PREV_ITEM, SLOT_WHEEL_PREV_HUD, "INPUT_HUD_QUICK_SELECT_PREV_ITEM"),
     (HASH_VEH_HEADLIGHT_NEXT, SLOT_HEADLIGHTS, "INPUT_VEH_HEADLIGHT_NEXT"),
@@ -247,17 +314,32 @@ const PATCH_TARGETS: [(u32, usize, &str); 9] = [
     (HASH_SWITCH_SHOULDER, SLOT_SWITCH_SHOULDER, "INPUT_SWITCH_SHOULDER"),
     (HASH_DIVE, SLOT_DIVE, "INPUT_DIVE"),
     (HASH_VEH_CAR_AIM, SLOT_VEHICLE_AIM, "INPUT_VEH_CAR_AIM"),
+    (HASH_SNIPER_ZOOM_IN_ONLY, SLOT_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN_ONLY"),
+    (HASH_SNIPER_ZOOM_OUT_ONLY, SLOT_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT_ONLY"),
+    (HASH_SNIPER_ZOOM_IN_SECONDARY, SLOT_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN_SECONDARY"),
+    (HASH_SNIPER_ZOOM_OUT_SECONDARY, SLOT_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT_SECONDARY"),
 ];
 
 /// Boat aim shares `SLOT_VEHICLE_AIM` with car aim.
 const EXTRA_VEHICLE_AIM_HASH: u32 = HASH_VEH_BOAT_AIM;
 
-/// PC-only controls with no console mapping: created via `MAPPING_CTOR` and kept
-/// active alongside `INPUT_JUMP`.
-const CREATED_TARGETS: [(u32, usize, &str); 2] = [
-    (HASH_NEXT_WEAPON, SLOT_WHEEL_NEXT_FOOT, "INPUT_NEXT_WEAPON"),
-    (HASH_PREV_WEAPON, SLOT_WHEEL_PREV_FOOT, "INPUT_PREV_WEAPON"),
+/// PC-only controls with no console mapping: created via `MAPPING_CTOR` in `INPUT_JUMP`'s
+/// context, `(control_hash, slot, label, follows_jump)`. The weapon cycle is kept active
+/// alongside `INPUT_JUMP`; the zoom controls are kept active (only a wheel notch presses
+/// their source, and the game reads them only where it zooms).
+const CREATED_TARGETS: [(u32, usize, &str, bool); 6] = [
+    (HASH_NEXT_WEAPON, SLOT_WHEEL_NEXT_FOOT, "INPUT_NEXT_WEAPON", true),
+    (HASH_PREV_WEAPON, SLOT_WHEEL_PREV_FOOT, "INPUT_PREV_WEAPON", true),
+    (HASH_SNIPER_ZOOM_IN, SLOT_PC_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN", false),
+    (HASH_SNIPER_ZOOM_OUT, SLOT_PC_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT", false),
+    (HASH_SNIPER_ZOOM_IN_ALTERNATE, SLOT_PC_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN_ALTERNATE", false),
+    (HASH_SNIPER_ZOOM_OUT_ALTERNATE, SLOT_PC_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT_ALTERNATE", false),
 ];
+
+/// Whether `slot` is one of the zoom slots.
+const fn is_zoom_slot(slot: usize) -> bool {
+    matches!(slot, SLOT_ZOOM_IN | SLOT_ZOOM_OUT | SLOT_PC_ZOOM_IN | SLOT_PC_ZOOM_OUT)
+}
 
 /// Rockstar Jenkins one-at-a-time hash (ASCII-lowercased).
 pub const fn joaat(name: &str) -> u32 {
@@ -399,12 +481,87 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Records an in-world `WM_MOUSEWHEEL` delta for native weapon / Weapon Wheel cycling.
+/// Whether the wheel is used at all: for the weapon cycle or for zoom.
+fn wheel_used(cfg: &mnk::NativeActionSettings) -> bool {
+    cfg.enabled && (cfg.wheel_weapon_switch || cfg.wheel_zoom != mnk::WheelZoom::Off)
+}
+
+/// What a wheel pulse presses this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct WheelTargets {
+    foot_next: bool,
+    foot_prev: bool,
+    hud_next: bool,
+    hud_prev: bool,
+    zoom_in: bool,
+    zoom_out: bool,
+}
+
+/// The pulse `dir` as presses: on the Weapon Wheel (`radial`) its item cycle; else the
+/// on-foot weapon cycle (`weapons`: `WheelWeaponSwitch`) and, by `zoom`, the zoom controls
+/// (wheel up zooms in). `weapon_ctx`: the game reads the weapon cycle now
+/// (`INPUT_NEXT_WEAPON` active and enabled), where `auto` leaves the wheel to it, as before;
+/// a scope that zooms with it keeps doing so alone.
+fn wheel_targets(
+    dir: Option<WheelDir>,
+    radial: bool,
+    weapons: bool,
+    zoom: mnk::WheelZoom,
+    weapon_ctx: bool,
+) -> WheelTargets {
+    let (up, down) = (dir == Some(WheelDir::Up), dir == Some(WheelDir::Down));
+    let zoom_on = !radial
+        && match zoom {
+            mnk::WheelZoom::Off => false,
+            mnk::WheelZoom::Auto => !(weapons && weapon_ctx),
+            mnk::WheelZoom::Always => true,
+        };
+    WheelTargets {
+        foot_next: down && !radial && weapons,
+        foot_prev: up && !radial && weapons,
+        hud_next: down && radial && weapons,
+        hud_prev: up && radial && weapons,
+        zoom_in: up && zoom_on,
+        zoom_out: down && zoom_on,
+    }
+}
+
+/// [`WATCH`]'s bit for `INPUT_VIEWFINDER_TAKE_PHOTO`: active while the phone camera is open.
+const PHONE_CAMERA_BIT: u64 = 1 << 3;
+
+/// The phone camera zooms with D-pad Up / Down (keyboard arrows), not with the zoom
+/// controls: while it is open, a wheel notch also holds D-pad Up (wheel up: in) or Down
+/// for its pulse. 0 none, 1 Up, 2 Down; read by the stand-in pad ([`phone_dpad`]).
+static PHONE_DPAD: AtomicU8 = AtomicU8::new(0);
+
+/// The D-pad direction a wheel pulse holds now in the phone camera: 1 Up, 2 Down.
+fn phone_dpad_for(mask: u64, zoom_in: bool, zoom_out: bool) -> u8 {
+    if mask & PHONE_CAMERA_BIT == 0 {
+        0
+    } else if zoom_in {
+        1
+    } else if zoom_out {
+        2
+    } else {
+        0
+    }
+}
+
+/// The D-pad direction the phone camera's wheel zoom holds now: `(up, down)`.
+pub(crate) fn phone_dpad() -> (bool, bool) {
+    match PHONE_DPAD.load(Ordering::Acquire) {
+        1 => (true, false),
+        2 => (false, true),
+        _ => (false, false),
+    }
+}
+
+/// Records an in-world `WM_MOUSEWHEEL` delta for native weapon / Weapon Wheel cycling and zoom.
 pub(crate) fn note_wheel(delta: i32) {
     if BASE.load(Ordering::Acquire) == 0 || delta == 0 {
         return;
     }
-    if mnk::native_action_settings().is_some_and(|cfg| cfg.enabled && cfg.wheel_weapon_switch) {
+    if mnk::native_action_settings().is_some_and(|cfg| wheel_used(&cfg)) {
         wheel_pulse().scroll(delta);
     }
 }
@@ -429,6 +586,15 @@ static SLOT_USES_BUTTON: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(fal
 static SLOT_USES_COMBO: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(false) }; SLOT_COUNT];
 static SLOT_BTN_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
 static SLOT_COMBO_STATE: [AtomicU32; SLOT_COUNT] = [const { AtomicU32::new(0) }; SLOT_COUNT];
+/// The game reads the on-foot weapon cycle this frame: `INPUT_NEXT_WEAPON`'s created mapping
+/// active (with `INPUT_JUMP`) and the control enabled (`WheelZoom = auto` leaves it the wheel).
+static WEAPON_CTX: AtomicBool = AtomicBool::new(false);
+/// [`WATCH`] controls with an active mapping and enabled this frame, a bit each.
+static WATCH_MASK: AtomicU64 = AtomicU64::new(0);
+/// The last frame's wheel pulse (0 none, 1 up, 2 down), for the notch log.
+static LAST_PULSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static NOTCHES_LOGGED: AtomicU32 = AtomicU32::new(0);
+static PHONE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Created PC-only mapping entry `(control_hash, slot, mapping_ptr)`.
 struct CreatedMap {
@@ -436,6 +602,8 @@ struct CreatedMap {
     slot: usize,
     mapping: u64,
     label: &'static str,
+    /// Kept active with `INPUT_JUMP` (the weapon cycle), else always.
+    follows_jump: bool,
 }
 
 /// Mutable state owned exclusively by the `input_update` thread (guarded by `Mutex`
@@ -458,6 +626,17 @@ struct EngineState {
     created: Vec<CreatedMap>,
     /// Whether all KBM source records (`0x1020..`, `0x2200..`) have been pre-registered.
     sources_registered: bool,
+    /// `INPUT_NEXT_WEAPON`'s index, for its enabled flag ([`WEAPON_CTX`]).
+    next_weapon_ctl: Option<u16>,
+    /// [`WATCH`]'s controls by index into it.
+    watch_ctls: [Option<u16>; WATCH.len()],
+    /// The zoom log: the set last logged, and lines logged.
+    watch_last: u64,
+    watch_logged: u32,
+    /// Zoom controls whose mappings could not be patched, logged once each.
+    logged_unpatched: Vec<u32>,
+    /// PC-only controls left uncreated because the build gave them mappings, logged once.
+    logged_uncreated: Vec<u32>,
 }
 
 fn engine_state() -> std::sync::MutexGuard<'static, EngineState> {
@@ -596,7 +775,19 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
                 if due_scan {
                     bind_actions(base, &mut st);
                 }
-                sync_created_mappings(base, &st);
+                let jump = jump_active(base, &st);
+                sync_created_mappings(base, &st, jump);
+                let weapon_ctx = jump
+                    && st.next_weapon_ctl.is_some_and(|ctl| {
+                        controls_header(base as u64).is_some_and(|(count, cptr)| control_enabled(cptr, count, ctl))
+                    });
+                WEAPON_CTX.store(weapon_ctx, Ordering::Release);
+                let mask = watch_mask(base as u64, &st);
+                WATCH_MASK.store(mask, Ordering::Release);
+                log_watch_change(&mut st, mask, weapon_ctx, cfg.wheel_zoom);
+            } else {
+                WEAPON_CTX.store(false, Ordering::Release);
+                WATCH_MASK.store(0, Ordering::Release);
             }
             drop(st);
             unlock(base + SYSTEM_LOCK);
@@ -605,6 +796,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         if subscribed {
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
             unsafe { feed_slots(base, cfg) };
+        } else {
+            PHONE_DPAD.store(0, Ordering::Release);
         }
     });
 }
@@ -687,10 +880,18 @@ unsafe fn update_control_indices(base: u64, st: &mut EngineState) {
     st.minigame_ctls.clear();
     st.camera_look_ctls.clear();
     st.jump_ctl = None;
+    st.next_weapon_ctl = None;
+    st.watch_ctls = [None; WATCH.len()];
     for i in 0..count {
         let h = unsafe { control_hash(cptr, i) };
         if h == HASH_JUMP {
             st.jump_ctl = u16::try_from(i).ok();
+        }
+        if h == HASH_NEXT_WEAPON {
+            st.next_weapon_ctl = u16::try_from(i).ok();
+        }
+        if let Some(w) = WATCH.iter().position(|&(wh, _)| wh == h) {
+            st.watch_ctls[w] = u16::try_from(i).ok();
         }
         if MINIGAME_RIGHT_STICK_HASHES.contains(&h)
             && let Ok(idx) = u16::try_from(i)
@@ -1099,6 +1300,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
                 let rs_cnt = unsafe { ((m + 0x2c) as *const u32).read_unaligned() } as usize;
                 let owner = unsafe { ((m + 0x08) as *const u64).read_unaligned() };
                 if st_cnt != cnt || st_cnt > 32 || rs_cnt != cnt || !ptr_ok(st_ptr) || !ptr_ok(owner) {
+                    note_unpatched(st, slot, hash, "plain mapping with unexpected state arrays", vt, &entries);
                     continue;
                 }
                 let fresh = u64::from(unsafe { ((owner + 0x10) as *const u32).read_unaligned() });
@@ -1172,6 +1374,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
                     }
                 }
                 if !changed {
+                    note_unpatched(st, slot, hash, "steps/threshold mapping with no free button entry", vt, &entries);
                     continue;
                 }
                 let new_set = alloc(8, 0x10 + cnt * 12);
@@ -1210,12 +1413,12 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
                     );
                 }
             }
-            _ => {}
+            _ => note_unpatched(st, slot, hash, "mapping of an unknown class", vt, &entries),
         }
     }
 
-    // 2. Create mappings once for PC-only controls (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`)
-    //    anchored to `INPUT_JUMP`'s context.
+    // 2. Create mappings once for PC-only controls (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`,
+    //    the PC-only zoom block) anchored to `INPUT_JUMP`'s context.
     if st.created.len() < CREATED_TARGETS.len()
         && let Some(jump_ctl) = st.jump_ctl
     {
@@ -1238,7 +1441,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
         if let Some((ctx, stamp)) = anchor {
             let ctor: extern "win64" fn(usize, usize, *const u8) -> usize =
                 unsafe { std::mem::transmute(base + MAPPING_CTOR) };
-            for &(hash, slot, label) in &CREATED_TARGETS {
+            for &(hash, slot, label, follows_jump) in &CREATED_TARGETS {
                 if st.created.iter().any(|c| c.hash == hash) {
                     continue;
                 }
@@ -1248,6 +1451,14 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
                 // Only create when the console build left the control without mappings.
                 let existing = unsafe { ((cptr + (ctl * CONTROL_SIZE) as u64 + 4) as *const u32).read_unaligned() };
                 if existing != 0 {
+                    if !st.logged_uncreated.contains(&hash) {
+                        st.logged_uncreated.push(hash);
+                        tracing::info!(
+                            action = label,
+                            mappings = existing,
+                            "native actions: PC-only control already has mappings; none created"
+                        );
+                    }
                     continue;
                 }
                 let src = button_src(slot);
@@ -1274,6 +1485,7 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
                         slot,
                         mapping: m,
                         label,
+                        follows_jump,
                     });
                     tracing::info!(
                         action = label,
@@ -1292,26 +1504,137 @@ unsafe fn bind_actions(base: usize, st: &mut EngineState) {
     }
 }
 
-/// Keeps created PC-only mappings (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`) active
-/// whenever `INPUT_JUMP` is active, and listed under their button source while active.
-unsafe fn sync_created_mappings(base: usize, st: &EngineState) {
-    if st.created.is_empty() {
+/// Logs once per control a zoom slot's mapping that could not be given our source, with
+/// its class and source entries (`(source, second source, mode)`), for the next try.
+fn note_unpatched(st: &mut EngineState, slot: usize, hash: u32, why: &str, vt: u64, entries: &[(u32, u32, u32)]) {
+    if !is_zoom_slot(slot) || st.logged_unpatched.contains(&hash) {
         return;
     }
-    let Some(jump_ctl) = st.jump_ctl else {
+    st.logged_unpatched.push(hash);
+    tracing::info!(
+        action = label_for_hash(hash),
+        why,
+        class = format_args!("{vt:#x}"),
+        entries = ?entries.iter().map(|&(a, b, c)| format!("{a:#x}/{b:#x}/{c}")).collect::<Vec<_>>(),
+        "native actions: zoom mapping not patched"
+    );
+}
+
+/// [`WATCH`]'s controls with an active mapping (`+0x41 == 1`) and enabled this frame, a bit
+/// each: their own mapping lists and the pad-source records (`0x3000..=0x3013`) read afresh,
+/// as the minigame reader does, so no mapping is read after the game let it go. Ours
+/// (created) are left out.
+unsafe fn watch_mask(base: u64, st: &EngineState) -> u64 {
+    let Some((count, cptr)) = (unsafe { controls_header(base) }) else {
+        return 0;
+    };
+    let ours = |m: u64| st.created.iter().any(|c| c.mapping == m);
+    let bit_of = |ctl: u16| st.watch_ctls.iter().position(|&w| w == Some(ctl));
+    // SAFETY (closure): `m` is a mapping pointer read just now from the game's own lists.
+    let on = |m: u64, ctl: u16| {
+        ptr_ok(m)
+            && !ours(m)
+            && unsafe { ((m + 0x41) as *const u8).read() } == 1
+            && unsafe { control_enabled(cptr, count, ctl) }
+    };
+    let mut mask = 0u64;
+    for (bit, ctl) in st.watch_ctls.iter().enumerate() {
+        let Some(ctl) = *ctl else { continue };
+        let idx = usize::from(ctl);
+        if idx >= count {
+            continue;
+        }
+        let obj = cptr + (idx * CONTROL_SIZE) as u64;
+        let n = unsafe { ((obj + 4) as *const u32).read_unaligned() } as usize;
+        let mptr = unsafe { ((obj + 8) as *const u64).read_unaligned() };
+        if n == 0 || n > 16 || !ptr_ok(mptr) {
+            continue;
+        }
+        for k in 0..n {
+            if on(unsafe { ((mptr + (k * 8) as u64) as *const u64).read_unaligned() }, ctl) {
+                mask |= 1 << bit;
+                break;
+            }
+        }
+    }
+    let hdr = (base as usize + SOURCES_CAP) as *const u8;
+    let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
+    let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
+    if groups == 0 || groups >= 4096 || !ptr_ok(gptr) {
+        return mask;
+    }
+    for g in 0..groups {
+        let blk = gptr + (g * 0x790) as u64;
+        for j in 0..16u64 {
+            if unsafe { ((blk + j) as *const u8).read() } >= 0x80 {
+                continue;
+            }
+            let rec = blk + 0x10 + j * 0x78;
+            let key = unsafe { (rec as *const u32).read_unaligned() };
+            if !(0x3000..=0x3013).contains(&key) {
+                continue;
+            }
+            for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
+                let n = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
+                let p = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
+                if n == 0 || n > 256 || !ptr_ok(p) {
+                    continue;
+                }
+                for q in 0..n {
+                    let m = unsafe { ((p + (q * 8) as u64) as *const u64).read_unaligned() };
+                    if !ptr_ok(m) {
+                        continue;
+                    }
+                    let ctl = unsafe { ((m + 0x18) as *const u16).read_unaligned() };
+                    if let Some(bit) = bit_of(ctl)
+                        && mask & (1 << bit) == 0
+                        && on(m, ctl)
+                    {
+                        mask |= 1 << bit;
+                    }
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// The [`WATCH`] controls in `mask`, by name.
+fn watch_names(mask: u64) -> String {
+    let names: Vec<&str> =
+        WATCH.iter().enumerate().filter(|&(bit, _)| mask & (1 << bit) != 0).map(|(_, &(_, name))| name).collect();
+    if names.is_empty() { "none".to_owned() } else { names.join(", ") }
+}
+
+/// Logs a change of the [`WATCH`] controls' active set (entering binoculars, a scope, the
+/// camera), up to [`WATCH_LOG_MAX`] lines a run.
+fn log_watch_change(st: &mut EngineState, mask: u64, weapon_ctx: bool, zoom: mnk::WheelZoom) {
+    if mask == st.watch_last || st.watch_logged >= WATCH_LOG_MAX {
         return;
+    }
+    st.watch_last = mask;
+    st.watch_logged += 1;
+    tracing::info!(
+        weapon_cycle = weapon_ctx,
+        wheel_zoom = zoom.as_str(),
+        active = %watch_names(mask),
+        "native actions: zoom-related controls active"
+    );
+}
+
+/// Whether `INPUT_JUMP` has an active mapping: its own list first (fast path), then the
+/// pad-source records in case an active context mapping lives only there.
+unsafe fn jump_active(base: usize, st: &EngineState) -> bool {
+    let Some(jump_ctl) = st.jump_ctl else {
+        return false;
     };
     let Some((count, cptr)) = (unsafe { controls_header(base as u64) }) else {
-        return;
+        return false;
     };
     let jump_idx = usize::from(jump_ctl);
     if jump_idx >= count {
-        return;
+        return false;
     }
-
-    // Check INPUT_JUMP's own mapping list first (fast path); if none there is active,
-    // also inspect active pad-source records in case an active context mapping lives only there.
-    let mut jump_active = false;
     let obj = cptr + (jump_idx * CONTROL_SIZE) as u64;
     let n = unsafe { ((obj + 4) as *const u32).read_unaligned() } as usize;
     let mptr = unsafe { ((obj + 8) as *const u64).read_unaligned() };
@@ -1319,47 +1642,54 @@ unsafe fn sync_created_mappings(base: usize, st: &EngineState) {
         for k in 0..n {
             let m = unsafe { ((mptr + (k * 8) as u64) as *const u64).read_unaligned() };
             if ptr_ok(m) && unsafe { ((m + 0x41) as *const u8).read() } == 1 {
-                jump_active = true;
-                break;
+                return true;
             }
         }
     }
-    if !jump_active {
-        let hdr = (base + SOURCES_CAP) as *const u8;
-        let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
-        let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
-        if groups > 0 && groups < 4096 && ptr_ok(gptr) {
-            'outer: for g in 0..groups {
-                let blk = gptr + (g * 0x790) as u64;
-                for j in 0..16u64 {
-                    if unsafe { ((blk + j) as *const u8).read() } >= 0x80 {
-                        continue;
-                    }
-                    let rec = blk + 0x10 + j * 0x78;
-                    let key = unsafe { (rec as *const u32).read_unaligned() };
-                    if !(0x3000..=0x3013).contains(&key) {
-                        continue;
-                    }
-                    for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
-                        let ln = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
-                        let lp = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
-                        if ln == 0 || ln > 256 || !ptr_ok(lp) {
-                            continue;
-                        }
-                        for q in 0..ln {
-                            let m = unsafe { ((lp + (q * 8) as u64) as *const u64).read_unaligned() };
-                            if ptr_ok(m)
-                                && unsafe { ((m + 0x18) as *const u16).read_unaligned() } == jump_ctl
-                                && unsafe { ((m + 0x41) as *const u8).read() } == 1
-                            {
-                                jump_active = true;
-                                break 'outer;
-                            }
-                        }
+    let hdr = (base + SOURCES_CAP) as *const u8;
+    let groups = (unsafe { hdr.cast::<u32>().read_unaligned() } & 0x0fff_ffff) as usize;
+    let gptr = unsafe { hdr.add(8).cast::<u64>().read_unaligned() };
+    if groups == 0 || groups >= 4096 || !ptr_ok(gptr) {
+        return false;
+    }
+    for g in 0..groups {
+        let blk = gptr + (g * 0x790) as u64;
+        for j in 0..16u64 {
+            if unsafe { ((blk + j) as *const u8).read() } >= 0x80 {
+                continue;
+            }
+            let rec = blk + 0x10 + j * 0x78;
+            let key = unsafe { (rec as *const u32).read_unaligned() };
+            if !(0x3000..=0x3013).contains(&key) {
+                continue;
+            }
+            for (cnt_off, ptr_off) in [(0x0cu64, 0x10u64), (0x1cu64, 0x20u64)] {
+                let ln = unsafe { ((rec + cnt_off) as *const u32).read_unaligned() } as usize;
+                let lp = unsafe { ((rec + ptr_off) as *const u64).read_unaligned() };
+                if ln == 0 || ln > 256 || !ptr_ok(lp) {
+                    continue;
+                }
+                for q in 0..ln {
+                    let m = unsafe { ((lp + (q * 8) as u64) as *const u64).read_unaligned() };
+                    if ptr_ok(m)
+                        && unsafe { ((m + 0x18) as *const u16).read_unaligned() } == jump_ctl
+                        && unsafe { ((m + 0x41) as *const u8).read() } == 1
+                    {
+                        return true;
                     }
                 }
             }
         }
+    }
+    false
+}
+
+/// Keeps created PC-only mappings active and listed under their button source while
+/// active: the weapon cycle (`INPUT_NEXT_WEAPON` / `INPUT_PREV_WEAPON`) whenever `INPUT_JUMP`
+/// is active (`jump_active`), the zoom block always.
+unsafe fn sync_created_mappings(base: usize, st: &EngineState, jump_active: bool) {
+    if st.created.is_empty() {
+        return;
     }
 
     let set_active: extern "win64" fn(usize, u8) = unsafe { std::mem::transmute(base + MAPPING_SET_ACTIVE) };
@@ -1371,12 +1701,13 @@ unsafe fn sync_created_mappings(base: usize, st: &EngineState) {
         if !ptr_ok(cm.mapping) {
             continue;
         }
+        let want = !cm.follows_jump || jump_active;
         let active = unsafe { ((cm.mapping + 0x41) as *const u8).read() } == 1;
-        if active != jump_active {
-            set_active(cm.mapping as usize, u8::from(jump_active));
-            tracing::trace!(action = cm.label, active = jump_active, "native actions: synced created mapping");
+        if active != want {
+            set_active(cm.mapping as usize, u8::from(want));
+            tracing::trace!(action = cm.label, active = want, "native actions: synced created mapping");
         }
-        if jump_active {
+        if want {
             let src = button_src(cm.slot);
             if let Some(val) = unsafe { record_value(find_insert, base, src) }
                 && unsafe { !list_has(val, cm.mapping) }
@@ -1425,12 +1756,45 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
     let radial = in_world && crate::mouselook::radial_wheel_active();
     let cinematic = in_world && crate::vehicle::is_cinematic_camera_active();
 
-    let wheel_dir = if in_world && cfg.wheel_weapon_switch && !unlocked {
+    let wheel_dir = if in_world && wheel_used(&cfg) && !unlocked {
         wheel_pulse().poll(now_ms())
     } else {
         wheel_pulse().clear();
         None
     };
+    let weapon_ctx = WEAPON_CTX.load(Ordering::Acquire);
+    let wheel = wheel_targets(wheel_dir, radial, cfg.wheel_weapon_switch, cfg.wheel_zoom, weapon_ctx);
+    let pulse = match wheel_dir {
+        None => 0,
+        Some(WheelDir::Up) => 1,
+        Some(WheelDir::Down) => 2,
+    };
+    let phone = phone_dpad_for(WATCH_MASK.load(Ordering::Acquire), wheel.zoom_in, wheel.zoom_out);
+    if PHONE_DPAD.swap(phone, Ordering::AcqRel) == 0
+        && phone != 0
+        && PHONE_LOGGED.fetch_add(1, Ordering::Relaxed) < NOTCH_LOG_MAX
+    {
+        tracing::info!(
+            dpad = if phone == 1 { "up" } else { "down" },
+            "native actions: wheel notch in the phone camera, held as D-pad"
+        );
+    }
+    // A notch starts after the gap between pulses: logged with what it pressed.
+    if LAST_PULSE.swap(pulse, Ordering::Relaxed) == 0
+        && pulse != 0
+        && NOTCHES_LOGGED.fetch_add(1, Ordering::Relaxed) < NOTCH_LOG_MAX
+    {
+        tracing::info!(
+            dir = if pulse == 1 { "up" } else { "down" },
+            weapon_cycle = weapon_ctx,
+            radial,
+            wheel_zoom = cfg.wheel_zoom.as_str(),
+            zoom = wheel.zoom_in || wheel.zoom_out,
+            weapons = wheel.foot_next || wheel.foot_prev || wheel.hud_next || wheel.hud_prev,
+            active = %watch_names(WATCH_MASK.load(Ordering::Acquire)),
+            "native actions: wheel notch"
+        );
+    }
 
     let vehicle_aim_allowed = in_world
         && !unlocked
@@ -1440,15 +1804,19 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         && crate::vehicle::keyboard_driving();
 
     let desired: [bool; SLOT_COUNT] = [
-        wheel_dir == Some(WheelDir::Down) && !radial, // SLOT_WHEEL_NEXT_FOOT
-        wheel_dir == Some(WheelDir::Up) && !radial,   // SLOT_WHEEL_PREV_FOOT
-        wheel_dir == Some(WheelDir::Down) && radial,  // SLOT_WHEEL_NEXT_HUD
-        wheel_dir == Some(WheelDir::Up) && radial,    // SLOT_WHEEL_PREV_HUD
+        wheel.foot_next,                              // SLOT_WHEEL_NEXT_FOOT
+        wheel.foot_prev,                              // SLOT_WHEEL_PREV_FOOT
+        wheel.hud_next,                               // SLOT_WHEEL_NEXT_HUD
+        wheel.hud_prev,                               // SLOT_WHEEL_PREV_HUD
         in_world && vk_down(cfg.headlights),          // SLOT_HEADLIGHTS
         in_world && vk_down(cfg.quick_throw),         // SLOT_QUICK_THROW
         in_world && vk_down(cfg.switch_shoulder),     // SLOT_SWITCH_SHOULDER
         in_world && vk_down(cfg.dive),                // SLOT_DIVE
         vehicle_aim_allowed && vk_down(cfg.vehicle_aim), // SLOT_VEHICLE_AIM
+        wheel.zoom_in,                                // SLOT_ZOOM_IN
+        wheel.zoom_out,                               // SLOT_ZOOM_OUT
+        wheel.zoom_in,                                // SLOT_PC_ZOOM_IN
+        wheel.zoom_out,                               // SLOT_PC_ZOOM_OUT
     ];
 
     // SAFETY: verified `KBM_SET_SOURCE` prologue and `KBM_DEVICE` address.
@@ -1667,5 +2035,96 @@ mod tests {
         }
         assert_eq!(StickContext::resolve(Minigame as u8, || unreachable!()), Minigame);
         assert_eq!(StickContext::resolve(Idle as u8, || unreachable!()), Idle);
+    }
+
+    #[test]
+    fn zoom_and_watched_controls_are_the_named_ones() {
+        for (hash, name) in [
+            (HASH_SNIPER_ZOOM_IN_ONLY, "INPUT_SNIPER_ZOOM_IN_ONLY"),
+            (HASH_SNIPER_ZOOM_OUT_ONLY, "INPUT_SNIPER_ZOOM_OUT_ONLY"),
+            (HASH_SNIPER_ZOOM_IN_SECONDARY, "INPUT_SNIPER_ZOOM_IN_SECONDARY"),
+            (HASH_SNIPER_ZOOM_OUT_SECONDARY, "INPUT_SNIPER_ZOOM_OUT_SECONDARY"),
+            (HASH_SNIPER_ZOOM_IN, "INPUT_SNIPER_ZOOM_IN"),
+            (HASH_SNIPER_ZOOM_OUT, "INPUT_SNIPER_ZOOM_OUT"),
+            (HASH_SNIPER_ZOOM_IN_ALTERNATE, "INPUT_SNIPER_ZOOM_IN_ALTERNATE"),
+            (HASH_SNIPER_ZOOM_OUT_ALTERNATE, "INPUT_SNIPER_ZOOM_OUT_ALTERNATE"),
+        ] {
+            assert_eq!(joaat(name), hash, "{name}");
+        }
+        // Every named control of the log is its own name's hash; the unnamed ones are by index.
+        for &(hash, name) in &WATCH {
+            if name.starts_with("INPUT_") {
+                assert_eq!(joaat(name), hash, "{name}");
+            } else {
+                assert!(name.starts_with("control #"), "{name}");
+            }
+        }
+        let mut hashes: Vec<u32> = WATCH.iter().map(|&(h, _)| h).collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        assert_eq!(hashes.len(), WATCH.len(), "a control is watched once");
+        assert!(WATCH.len() <= 64, "one bit each");
+        // Labels of the patched zoom controls.
+        assert_eq!(label_for_hash(HASH_SNIPER_ZOOM_IN_ONLY), "INPUT_SNIPER_ZOOM_IN_ONLY");
+        assert_eq!(slot_for_hash(HASH_SNIPER_ZOOM_OUT_SECONDARY), Some(SLOT_ZOOM_OUT));
+        // The PC-only zoom block is created, never patched.
+        for &(hash, slot, _, follows_jump) in &CREATED_TARGETS {
+            assert_eq!(is_zoom_slot(slot), !follows_jump);
+            assert_eq!(slot_for_hash(hash), None);
+        }
+    }
+
+    #[test]
+    fn every_slot_has_sources_of_its_own_below_the_cursor_buttons() {
+        assert!(button_src(SLOT_COUNT - 1) < 0x1040);
+        assert!(combo_src(SLOT_COUNT - 1) < 0x2300);
+        let mut sources: Vec<u32> = (0..SLOT_COUNT).flat_map(|s| [button_src(s), combo_src(s)]).collect();
+        sources.sort_unstable();
+        sources.dedup();
+        assert_eq!(sources.len(), 2 * SLOT_COUNT);
+        assert!(sources.iter().all(|&s| !(0x3000..=0x3013).contains(&s)));
+    }
+
+    #[test]
+    fn the_wheel_zooms_where_it_does_not_cycle_weapons() {
+        use mnk::WheelZoom::{Always, Auto, Off};
+        let up = Some(WheelDir::Up);
+        let down = Some(WheelDir::Down);
+        // Off: as before, the weapon cycle only.
+        let t = wheel_targets(up, false, true, Off, false);
+        assert!(t.foot_prev && !t.zoom_in && !t.zoom_out);
+        // Auto, the game reading the weapon cycle (on foot, a scope that zooms with it): left to it.
+        let t = wheel_targets(up, false, true, Auto, true);
+        assert!(t.foot_prev && !t.zoom_in);
+        // Auto, the weapon cycle not read (binoculars disable it, or no on-foot context): zoom.
+        let t = wheel_targets(up, false, true, Auto, false);
+        assert!(t.zoom_in && !t.zoom_out && t.foot_prev);
+        let t = wheel_targets(down, false, true, Auto, false);
+        assert!(t.zoom_out && !t.zoom_in && t.foot_next);
+        // Auto with the weapon switch off: the wheel only zooms.
+        let t = wheel_targets(down, false, false, Auto, true);
+        assert!(t.zoom_out && !t.foot_next && !t.hud_next);
+        // Always: both.
+        let t = wheel_targets(down, false, true, Always, true);
+        assert!(t.zoom_out && t.foot_next);
+        // The Weapon Wheel open: its item cycle, never zoom.
+        for zoom in [Off, Auto, Always] {
+            let t = wheel_targets(up, true, true, zoom, false);
+            assert!(t.hud_prev && !t.foot_prev && !t.zoom_in && !t.zoom_out);
+        }
+        // No pulse: nothing.
+        assert_eq!(wheel_targets(None, false, true, Always, false), WheelTargets::default());
+    }
+
+    #[test]
+    fn watched_names_list_the_set_bits() {
+        assert_eq!(watch_names(0), "none");
+        assert_eq!(watch_names(1), "INPUT_AIM");
+        assert_eq!(watch_names(0b110), "INPUT_JUMP, INPUT_VIEWFINDER_ENTER");
+        assert_eq!(WATCH[PHONE_CAMERA_BIT.trailing_zeros() as usize].1, "INPUT_VIEWFINDER_TAKE_PHOTO");
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT, true, false), 1, "wheel up zooms the phone in");
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT | 1, false, true), 2);
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT, false, false), 0);
+        assert_eq!(phone_dpad_for(1 << 4, true, false), 0, "out of the phone camera: no D-pad");
     }
 }
