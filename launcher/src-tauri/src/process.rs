@@ -1001,6 +1001,13 @@ fn fault_site(lower: &str, code: u32) -> Option<(&str, u64)> {
 }
 
 fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: &str) -> String {
+    let missing = crate::pcsetup::missing_cpu_features(&crate::pcsetup::detected_cpu_features());
+    diagnose_run_on(kind, code, panic, crash_tail, &missing)
+}
+
+/// [`diagnose_run`] for a processor without the `missing_cpu` features of
+/// [`crate::pcsetup::CPU_FEATURES`].
+fn diagnose_run_on(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: &str, missing_cpu: &[&str]) -> String {
     let Some(raw) = code else {
         return format!("{} ended unexpectedly", kind.label());
     };
@@ -1039,6 +1046,15 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
         (name.starts_with("larp-image-") && name.ends_with(".dll")).then_some(offset)
     });
     match hex {
+        // vodka.exe is built for x86-64-v3 (#815). With those instructions
+        // there, the cause is another one (#319).
+        0xC000_001D if !missing_cpu.is_empty() => {
+            format!(
+                "{} stopped on an illegal instruction (0xC000001D): this processor lacks {}. VODKA needs a processor with AVX2 (x86-64-v3: Intel Haswell / AMD Excavator or newer) and cannot run on this one.",
+                kind.label(),
+                missing_cpu.join(", ")
+            )
+        }
         0xC000_001D => {
             let location = site
                 .map(|(name, offset)| format!(" at {name}+0x{offset:x}"))
@@ -1177,7 +1193,7 @@ mod tests {
     fn illegal_instruction_only_reports_a_matching_site() {
         let code = Some(0xC000_001D_u32 as i32);
         let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
-        let message = diagnose_run(Kind::Play, code, None, tail);
+        let message = diagnose_run_on(Kind::Play, code, None, tail, &[]);
         assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
         assert!(!message.contains("07 85"));
         for invalid in [
@@ -1185,7 +1201,7 @@ mod tests {
             tail.replace("28589f", "xyz"),
             format!("{tail}\nlarp: unhandled exception 0xc0000005 at other.dll+0x1"),
         ] {
-            let text = diagnose_run(Kind::Shaders, code, None, &invalid);
+            let text = diagnose_run_on(Kind::Shaders, code, None, &invalid, &[]);
             assert!(text.starts_with("Prepare Shaders stopped on an illegal instruction (0xC000001D)."));
         }
     }
@@ -1540,5 +1556,25 @@ mod tests {
         // U+201A and U+201B, and reads a doubled one as that character.
         assert_eq!(ps_single_quote("C:\\O\u{2019}Brien"), "'C:\\O\u{2019}\u{2019}Brien'");
         assert_eq!(ps_single_quote("\u{2018}a\u{201A}b\u{201B}"), "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'");
+    }
+
+    #[test]
+    fn illegal_instruction_names_a_processor_without_avx2() {
+        let code = Some(0xC000_001D_u32 as i32);
+        let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+        // #815: Prepare Shaders on an i7-3770K, with and without a crash record.
+        for tail in [tail, ""] {
+            let old = diagnose_run_on(Kind::Shaders, code, None, tail, &["AVX2", "BMI2"]);
+            assert!(old.starts_with("Prepare Shaders stopped on an illegal instruction (0xC000001D)"), "{old}");
+            assert!(old.contains("lacks AVX2, BMI2") && old.contains("x86-64-v3"), "{old}");
+            assert!(!old.contains("Include your CPU model"), "{old}");
+        }
+        // #319: the same code on a processor that has them keeps the report request.
+        let modern = diagnose_run_on(Kind::Play, code, None, tail, &[]);
+        assert!(modern.contains("at vodka.exe+0x28589f. Include your CPU model"), "{modern}");
+        assert!(!modern.contains("lacks"), "{modern}");
+        // Other exits never blame the processor.
+        let other = diagnose_run_on(Kind::Play, Some(0xC000_0005_u32 as i32), None, "", &["AVX2"]);
+        assert!(!other.contains("AVX2"), "{other}");
     }
 }
