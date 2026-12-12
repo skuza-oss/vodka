@@ -524,7 +524,8 @@ fn portable_component(name: &str) -> bool {
         && !name.contains(|c: char| c.is_control() || r#":*?"<>|"#.contains(c))
 }
 
-fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+/// `bytes` in a temporary file beside `dest`, ready to be renamed over it.
+fn stage_file(dest: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let parent = dest
         .parent()
         .context("Missing destination parent directory")?;
@@ -535,6 +536,10 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     temp.write_all(bytes)
         .with_context(|| format!("Writing {}", dest.display()))?;
     temp.flush()?;
+    Ok(temp)
+}
+
+fn persist_staged(temp: NamedTempFile, dest: &Path) -> Result<()> {
     let mut temp = Some(temp);
     persist_over(dest, || match temp.take() {
         Some(file) => file.persist(dest).map(drop).map_err(|e| {
@@ -543,6 +548,53 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
         }),
         None => Err(std::io::ErrorKind::NotFound.into()),
     })
+}
+
+fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+    persist_staged(stage_file(dest, bytes)?, dest)
+}
+
+/// A copy of the file at `dest`, beside it; none if nothing is there.
+fn keep_copy(dest: &Path) -> Result<Option<NamedTempFile>> {
+    let metadata = match fs::symlink_metadata(dest) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("Checking {}", dest.display())),
+    };
+    ensure!(metadata.is_file(), "Cannot replace {}: it is not a file", dest.display());
+    let parent = dest
+        .parent()
+        .context("Missing destination parent directory")?;
+    let mut backup = NamedTempFile::new_in(parent)
+        .with_context(|| format!("Creating temp file in {}", parent.display()))?;
+    File::open(dest)
+        .and_then(|mut old| std::io::copy(&mut old, backup.as_file_mut()))
+        .and_then(|_| backup.as_file().sync_all())
+        .with_context(|| format!("Keeping a copy of {} before replacing it", dest.display()))?;
+    Ok(Some(backup))
+}
+
+/// Puts back what [`keep_copy`] kept of `dest`. A copy that cannot be put
+/// back is left beside it and named in the error, never deleted.
+fn put_back(dest: &Path, old: Option<NamedTempFile>) -> Result<()> {
+    let Some(old) = old else {
+        return match fs::remove_file(dest) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("Removing {}", dest.display()))
+            }
+            _ => Ok(()),
+        };
+    };
+    if let Err(restore) = old.persist(dest) {
+        let kept = restore.file.keep().map_or_else(|e| e.file.path().to_owned(), |(_, path)| path);
+        bail!(
+            "{} could not be put back ({}). Its previous contents are in {}",
+            dest.display(),
+            restore.error,
+            kept.display()
+        );
+    }
+    Ok(())
 }
 
 /// Puts a new file at `dest` through `persist`, a rename over it. On Windows
@@ -555,16 +607,10 @@ fn persist_over(dest: &Path, mut persist: impl FnMut() -> std::io::Result<()>) -
     let Err(first) = persist() else {
         return Ok(());
     };
-    let parent = dest.parent().filter(|_| dest.is_file());
-    let Some(parent) = parent else {
+    if !dest.is_file() {
         return Err(anyhow!("Replacing {}: {first}", dest.display()));
-    };
-    let mut backup = NamedTempFile::new_in(parent)
-        .with_context(|| format!("Creating temp file in {}", parent.display()))?;
-    File::open(dest)
-        .and_then(|mut old| std::io::copy(&mut old, backup.as_file_mut()))
-        .and_then(|_| backup.as_file().sync_all())
-        .with_context(|| format!("Keeping a copy of {} before replacing it", dest.display()))?;
+    }
+    let backup = keep_copy(dest)?;
     fs::remove_file(dest).with_context(|| {
         format!(
             "Could not replace {} — close VODKA / the game before updating",
@@ -574,17 +620,35 @@ fn persist_over(dest: &Path, mut persist: impl FnMut() -> std::io::Result<()>) -
     let Err(second) = persist() else {
         return Ok(());
     };
-    if let Err(restore) = backup.persist(dest) {
-        // Never delete the only copy: say where it is.
-        let kept = restore.file.keep().map_or_else(|e| e.file.path().to_owned(), |(_, path)| path);
-        bail!(
-            "Replacing {} failed ({second}) and it could not be put back ({}). Its previous contents are in {}",
-            dest.display(),
-            restore.error,
-            kept.display()
-        );
-    }
+    put_back(dest, backup).with_context(|| format!("Replacing {} failed ({second})", dest.display()))?;
     Err(anyhow!("Replacing {}: {second}", dest.display()))
+}
+
+/// Installs `files` (paths under `install_dir`) all or none. Every file is
+/// written beside its destination before any is replaced, so a full disk or
+/// a folder that cannot be written changes nothing; a replacement that fails
+/// later puts the files already replaced back as they were.
+fn install_files(install_dir: &Path, files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+    let mut staged = Vec::new();
+    for (rel, bytes) in files {
+        let dest = install_dir.join(rel);
+        staged.push((stage_file(&dest, bytes)?, dest));
+    }
+    let mut replaced: Vec<(PathBuf, Option<NamedTempFile>)> = Vec::new();
+    for (temp, dest) in staged {
+        match keep_copy(&dest).and_then(|old| persist_staged(temp, &dest).map(|()| old)) {
+            Ok(old) => replaced.push((dest, old)),
+            Err(mut error) => {
+                for (dest, old) in replaced.into_iter().rev() {
+                    if let Err(left) = put_back(&dest, old) {
+                        error = error.context(format!("{left:#}"));
+                    }
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
@@ -702,7 +766,7 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.
     let mut new_shader_files = std::collections::HashSet::new();
-    for (rel, bytes) in entries {
+    for (rel, _) in &entries {
         if let Ok(inner) = rel.strip_prefix("shader-replace") {
             if let Some(name) = inner.file_name().map(|name| name.to_ascii_lowercase())
                 && name.to_str().is_some_and(crate::pcsetup::release_shader_name)
@@ -710,9 +774,8 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
                 new_shader_files.insert(name);
             }
         }
-        let dest = install_dir.join(&rel);
-        write_atomic_file(&dest, &bytes)?;
     }
+    install_files(install_dir, &entries)?;
     if !new_shader_files.is_empty() {
         let shader_dir = install_dir.join("shader-replace");
         if let Ok(read_dir) = fs::read_dir(&shader_dir) {
@@ -1064,6 +1127,73 @@ mod tests {
         let target = install_launcher(&running, &install, b"newer").unwrap();
         assert_eq!(target, running);
         assert_eq!(fs::read(&running).unwrap(), b"newer");
+    }
+
+    fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut pending = vec![dir.to_owned()];
+        while let Some(next) = pending.pop() {
+            for entry in fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    out.push((path.strip_prefix(dir).unwrap().to_owned(), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn an_update_that_fails_partway_puts_every_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("install");
+        fs::create_dir_all(install.join("scripts")).unwrap();
+        fs::create_dir_all(install.join("shader-replace")).unwrap();
+        fs::write(install.join("vodka.exe"), b"installed").unwrap();
+        fs::write(install.join("scripts/a.lua"), b"old a").unwrap();
+        fs::write(install.join("shader-replace/0123456789abcdef.pixel.dxil"), b"old shader").unwrap();
+        fs::write(install.join("shader-replace/fedcba9876543210.pixel.dxil"), b"retired").unwrap();
+        // Something in the way of one file of the release.
+        fs::create_dir(install.join("README.md")).unwrap();
+        fs::write(install.join("README.md/kept"), b"kept").unwrap();
+        let before = tree(&install);
+
+        let mut writer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        let options = SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("scripts/a.lua", "new a"),
+            ("scripts/b.lua", "new b"),
+            ("shader-replace/0123456789abcdef.pixel.dxil", "new shader"),
+            ("README.md", "new readme"),
+            ("vodka-launcher.exe", "new launcher"),
+            ("vodka.exe", "new core"),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(bytes.as_bytes()).unwrap();
+        }
+        let zip = writer.finish().unwrap();
+        assert!(apply_archive(zip.try_clone().unwrap(), &install).is_err());
+        assert_eq!(tree(&install), before);
+
+        // With nothing in the way the same release installs whole.
+        fs::remove_dir_all(install.join("README.md")).unwrap();
+        apply_archive(zip, &install).unwrap();
+        let names = |list: Vec<(PathBuf, Vec<u8>)>| -> Vec<String> {
+            list.into_iter().map(|(p, b)| format!("{}={}", p.display(), String::from_utf8(b).unwrap())).collect()
+        };
+        assert_eq!(
+            names(tree(&install)),
+            [
+                "README.md=new readme",
+                "scripts/a.lua=new a",
+                "scripts/b.lua=new b",
+                "shader-replace/0123456789abcdef.pixel.dxil=new shader",
+                "vodka.exe=new core",
+            ]
+        );
     }
 
     #[test]
