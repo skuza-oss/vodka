@@ -1804,7 +1804,7 @@ async function persistBindings(label = t('Saved')): Promise<void> {
     }
     if (!config.paths.bindings && payload.path) {
       config.paths.bindings = payload.path
-      await invoke<void>('save_config', { config })
+      await saveConfig()
     }
     flashSaved(label)
   } catch (error) {
@@ -3280,7 +3280,7 @@ async function resetActiveSettingsTab(): Promise<void> {
       bindingsError = undefined
       if (!config.paths.bindings && payload.path) {
         config.paths.bindings = payload.path
-        await invoke<void>('save_config', { config })
+        await saveConfig()
       }
       drawSettingsTabContent()
       flashSaved(t('Keybinds reset'))
