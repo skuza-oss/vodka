@@ -52,7 +52,7 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 44] = [
+const RUNTIME_ONLY: &[&str] = &[
     "LARP_THIN_PRIORITY",
     "LARP_THIN_CORES",
     "LARP_BG_ECORES",
@@ -75,6 +75,7 @@ const RUNTIME_ONLY: [&str; 44] = [
     "LARP_CARD_TIMES",
     "LARP_TRACY_FINE",
     "LARP_TRACY_WAIT",
+    "LARP_FRAME_BENCH",
     "LARP_WARM_MANIFEST",
     "LARP_STALL_S",
     "LARP_STACKS",
@@ -93,6 +94,8 @@ const RUNTIME_ONLY: [&str; 44] = [
     "LARP_SHED_DXIL",
     "LARP_COMPACT_TEXTURES",
     "LARP_GPU_DETILE",
+    "LARP_RT_PARALLEL",
+    "LARP_RT_BATCH_COPIES",
     "LARP_DLSS_KEEP_SR",
     "LARP_MMCSS_RELAY",
     "LARP_ALIAS_TILED",
