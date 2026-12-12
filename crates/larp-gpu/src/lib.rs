@@ -145,6 +145,7 @@ pub use host::{
     on_failure, on_frame_thread, set_frame_threads,
     on_report, on_window_input, window_input,
 };
+pub use draw::no_letterbox;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call

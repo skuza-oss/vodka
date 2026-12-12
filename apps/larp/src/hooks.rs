@@ -2147,6 +2147,41 @@ pub fn aim_vignette(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Removes the cinematic bars at their source when "Remove letterboxing" asks for it
+/// (`larp_gpu::no_letterbox`): the instruction that makes the letterbox height,
+/// `vmulps xmm0, xmm2, xmm0` (`c5 e8 59 c0`) at title+0x1914942, becomes
+/// `vxorps xmm0, xmm2, xmm2` (`c5 e8 57 c2`), so the height is 0. The bytes before and after it
+/// are compared first, so another build (or another mod's patch there) is left alone. Call before
+/// the title runs.
+///
+/// Found by DriveLab (codefloe.com/eswrg1243124srg/DriveLab, MIT,
+/// `src/helpers/test_letterbox_code.py`), for game build 1.0.2.1.
+pub fn letterbox(base: usize) {
+    if !larp_gpu::no_letterbox() {
+        return;
+    }
+    const SITE: usize = 0x191_4942;
+    const GUARDS: [(usize, &[u8]); 3] = [
+        (0x191_4932, &[0xC5, 0xFB, 0x10, 0x15, 0x92, 0xCD, 0xFA, 0x07]),
+        (SITE, &[0xC5, 0xE8, 0x59, 0xC0]),
+        (0x191_4946, &[0xC5, 0xF8, 0x13, 0x05, 0x8A, 0xCD, 0xFA, 0x07]),
+    ];
+    for (rva, bytes) in GUARDS {
+        // SAFETY: a read of the image's code, mapped at `base`, before the title runs.
+        let found = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) };
+        if found != bytes {
+            tracing::warn!("hook: letterbox height not patched: title+{rva:#x} is {found:02x?}, expected {bytes:02x?} (another build?)");
+            return;
+        }
+    }
+    // SAFETY: the bytes around and at the site compared above, no title code runs yet; the
+    // write keeps the instruction's length (4 bytes, the last two changed).
+    match unsafe { larp_loader::patch(base + SITE + 2, &[0x59, 0xC0], &[0x57, 0xC2]) } {
+        Ok(()) => tracing::info!("hook: letterbox height made 0 at title+{SITE:#x} (vmulps -> vxorps; found by DriveLab)"),
+        Err(e) => tracing::warn!("hook: letterbox height not patched: {e}"),
+    }
+}
+
 /// The title's camera selector as it was, the accessor of the object that
 /// holds the view mode, and the mode's offset in it
 /// (`larp_game::hooks::FirstPerson`).
