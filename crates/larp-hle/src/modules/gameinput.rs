@@ -34,6 +34,8 @@ use crate::{HleExport, HleModule};
 pub(crate) mod menumouse;
 pub mod mnk;
 pub mod playstation;
+#[cfg(any(windows, test))]
+mod gyro;
 mod haptics;
 mod ps5_trigger;
 mod touchpad;
@@ -43,6 +45,19 @@ pub(crate) use mnk::aim_settings;
 pub(crate) fn f10_open() -> bool {
     mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
+/// Copy the selected device ID before locking the HID readers.
+pub(crate) fn take_gyro() -> [f32; 2] {
+    #[cfg(windows)]
+    {
+        let active = PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).first().copied();
+        playstation::take_gyro(active)
+    }
+    #[cfg(not(windows))]
+    {
+        [0.0; 2]
+    }
+}
+
 mod script;
 mod sdl;
 mod stats;
