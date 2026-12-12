@@ -180,6 +180,8 @@ let bindingsExists = false
 let bindingsLoading = false
 let bindingsError: string | undefined
 let bindingsSaveTimer: number | undefined
+// Bumped by every local edit and reload, so a reply to an older request cannot replace newer edits.
+let bindingsRevision = 0
 let capturingBind: { action: string; index: number | null } | null = null
 // Set when a mouse button was just captured as a binding, so that press does not also click.
 let swallowCaptureClick = false
@@ -1762,11 +1764,13 @@ function mouseButtonToToken(button: number): string | null {
 async function refreshBindings(notify = false): Promise<void> {
   bindingsLoading = true
   bindingsError = undefined
+  const revision = ++bindingsRevision
   try {
     const payload = await invoke<BindingsPayload>('load_bindings', {
       bindingsPath: config.paths.bindings,
       gameDir: config.paths.gameDir,
     })
+    if (revision !== bindingsRevision) return
     bindingsState = payload.bindings
     bindingsPath = payload.path
     bindingsExists = payload.exists
@@ -1782,6 +1786,7 @@ async function refreshBindings(notify = false): Promise<void> {
 
 async function persistBindings(label = t('Saved')): Promise<void> {
   if (!bindingsState) return
+  const revision = ++bindingsRevision
   savingCount++
   updateSyncPill()
   try {
@@ -1790,10 +1795,13 @@ async function persistBindings(label = t('Saved')): Promise<void> {
       gameDir: config.paths.gameDir,
       bindings: bindingsState,
     })
-    bindingsState = payload.bindings
-    bindingsPath = payload.path
-    bindingsExists = payload.exists
-    bindingsError = undefined
+    // An edit made while this save was in flight is newer than its reply.
+    if (revision === bindingsRevision) {
+      bindingsState = payload.bindings
+      bindingsPath = payload.path
+      bindingsExists = payload.exists
+      bindingsError = undefined
+    }
     if (!config.paths.bindings && payload.path) {
       config.paths.bindings = payload.path
       await invoke<void>('save_config', { config })
@@ -1808,6 +1816,7 @@ async function persistBindings(label = t('Saved')): Promise<void> {
 }
 
 function scheduleBindingsSave(label = t('Saved'), delay = 180): void {
+  bindingsRevision++
   window.clearTimeout(bindingsSaveTimer)
   bindingsSaveTimer = window.setTimeout(() => {
     void persistBindings(label)
@@ -3256,6 +3265,8 @@ function applyBestPreset(): void {
 async function resetActiveSettingsTab(): Promise<void> {
   if (settingsTab === 'keybinds') {
     capturingBind = null
+    window.clearTimeout(bindingsSaveTimer)
+    bindingsRevision++
     savingCount++
     updateSyncPill()
     try {
