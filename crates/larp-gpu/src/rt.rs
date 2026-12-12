@@ -782,6 +782,12 @@ fn count(hash: &str, what: usize) {
 }
 /// Bytes of the layer's own scratch (a rehydrate call's builds) of one call, the most.
 static SCRATCH_MOST: AtomicU64 = AtomicU64::new(0);
+static REDIRECTED_BUILDS: AtomicU64 = AtomicU64::new(0);
+static PAIRED_COPIES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn build_activity() -> (u64, u64) {
+    (REDIRECTED_BUILDS.load(Ordering::Relaxed), PAIRED_COPIES.load(Ordering::Relaxed))
+}
 
 /// Why a structure gets no host structure. Those [`header`] and [`describe`] find (a format, a
 /// stride, procedural, the layout, a description that cannot be read) are of the description

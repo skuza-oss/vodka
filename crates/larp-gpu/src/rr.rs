@@ -27,11 +27,12 @@ static ASKED_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 static FAILED_IN_A_ROW: AtomicU64 = AtomicU64::new(0);
 static USED: AtomicU64 = AtomicU64::new(0);
+static SR_USED: AtomicU64 = AtomicU64::new(0);
 static FELL_BACK: AtomicU64 = AtomicU64::new(0);
 static LAST_TAKEN: AtomicU8 = AtomicU8::new(0);
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static HIT: Mutex<Option<(usize, u64)>> = Mutex::new(None);
-static VIEW: Mutex<Option<View>> = Mutex::new(None);
+static VIEW: Mutex<Option<(View, u64)>> = Mutex::new(None);
 
 fn env_flag(name: &str) -> Option<bool> {
     let v = std::env::var(name).ok()?;
@@ -329,11 +330,12 @@ impl View {
 
 pub(crate) fn note_view(words: &[u32]) {
     if let Some(view) = View::of_constants(words) {
+        let frame = crate::queue::presented() + 1;
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::info!(forward = ?view.view_to_world[2], position = ?view.position, "Ray Reconstruction: captured camera view");
         }
-        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
+        *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some((view, frame));
     }
 }
 
@@ -362,11 +364,46 @@ fn hit_off() -> bool {
     turned_off(&OFF, "LARP_RR_HIT", Some("DARNER_RR_HIT"))
 }
 
-pub(crate) fn view() -> Option<View> {
+pub(crate) fn evaluations() -> (u64, u64) {
+    (USED.load(Relaxed), SR_USED.load(Relaxed))
+}
+
+fn sync_guides() -> bool {
+    static SYNC: OnceLock<bool> = OnceLock::new();
+    *SYNC.get_or_init(|| env_flag("LARP_RR_SYNC").unwrap_or(false))
+}
+
+#[derive(Clone, Copy)]
+struct GuideFrames {
+    now: u64,
+    target: Option<u64>,
+}
+
+impl GuideFrames {
+    fn new(now: u64, bound: u64, sync: bool) -> Option<Self> {
+        if now.saturating_sub(bound) > FRESH_FRAMES || (sync && bound != now) {
+            return None;
+        }
+        Some(Self { now, target: sync.then_some(bound) })
+    }
+
+    fn matches(self, frame: u64) -> bool {
+        self.target.is_none_or(|target| frame == target)
+    }
+
+    fn accepts_hit(self, frame: u64) -> bool {
+        self.matches(frame) && self.now.saturating_sub(frame) <= FRESH_FRAMES
+    }
+}
+
+fn view(frames: GuideFrames) -> Option<View> {
     if camera_off() {
         return None;
     }
-    let mut v = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let (mut v, frame) = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
+    if !frames.matches(frame) {
+        return None;
+    }
     if translation_off() {
         v.world_to_view[3] = [0.0, 0.0, 0.0, 1.0];
     }
@@ -380,6 +417,9 @@ pub(crate) fn switching(by_rr: bool) -> bool {
 }
 
 pub(crate) fn took(by_rr: bool) {
+    if !by_rr {
+        SR_USED.fetch_add(1, Relaxed);
+    }
     let want = if by_rr { 2 } else { 1 };
     let before = LAST_TAKEN.swap(want, Relaxed);
     if before != 0 && before != want {
@@ -491,15 +531,15 @@ pub(crate) fn gather(
     } else {
         return fallback(&format!("G-buffer {} not yet seen", gbuffer::pass_key(&map.pass)));
     };
-    if now.saturating_sub(bound.frame) > FRESH_FRAMES {
-        return fallback(&format!("G-buffer {} not bound in the last {FRESH_FRAMES} frames", gbuffer::pass_key(&map.pass)));
-    }
+    let Some(frames) = GuideFrames::new(now, bound.frame, sync_guides()) else {
+        return fallback("G-buffer outside the allowed frame interval");
+    };
     let mut held = Vec::new();
     let mut hit_tex = None;
     if !hit_off() {
         let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((res, frame)) = noted
-            && now.saturating_sub(frame) <= FRESH_FRAMES
+            && frames.accepts_hit(frame)
             && let Ok(tex) = prepared_texture(list, res, "specular hit distance", &mut held, [1, 1])
             && matches!(unsafe { tex.GetDesc() }.Format.0 as u32, 41 | 54)
         {
@@ -510,7 +550,7 @@ pub(crate) fn gather(
         let &addr = bound.slots.get(slot).ok_or_else(|| format!("{name}: slot {slot} missing"))?;
         prepared_texture(list, addr, name, &mut held, render)
     };
-    let view = view();
+    let view = view(frames);
     if map.converts() {
         let mut cache: Vec<(usize, ID3D12Resource)> = Vec::new();
         let mut get_slot = |slot: usize, name: &str| -> Result<ID3D12Resource, String> {
@@ -613,6 +653,28 @@ pub(crate) fn gather(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synced_guides_require_the_current_frame() {
+        let frames = GuideFrames::new(10, 10, true).unwrap();
+        assert!(frames.matches(10) && frames.accepts_hit(10));
+        for frame in [9, 11, 12, 13] {
+            assert!(!frames.matches(frame));
+            assert!(!frames.accepts_hit(frame));
+        }
+        assert!(GuideFrames::new(12, 11, true).is_none());
+        assert!(GuideFrames::new(12, 13, true).is_none());
+    }
+
+    #[test]
+    fn sync_disabled_keeps_independent_guides_and_the_gbuffer_age_limit() {
+        assert!(GuideFrames::new(12, 12 - FRESH_FRAMES, false).is_some());
+        assert!(GuideFrames::new(12, 11 - FRESH_FRAMES, false).is_none());
+        let frames = GuideFrames::new(12, 10, false).unwrap();
+        assert!(frames.matches(1));
+        assert!(frames.accepts_hit(12));
+        assert!(!frames.accepts_hit(11 - FRESH_FRAMES));
+    }
 
     #[test]
     fn built_in_map_matches_default_gbuffer() {

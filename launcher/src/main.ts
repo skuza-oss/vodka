@@ -933,17 +933,20 @@ function dropNativeOnSeriesS(): void {
   }
 }
 
-function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
-  const def = definitions.get('upscaler_mode')
-  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'])
-  const current = settingValue('upscaler_mode')
+function renderQuickSettingSelectHtml(key: 'upscaler_mode' | 'frame_rate', id: string, disabled = false): string {
+  const def = definitions.get(key)
+  const fallback = key === 'frame_rate'
+    ? ['20', '30', '40', '60']
+    : ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance']
+  const choices = choicesFor(key, def?.choices ?? fallback)
+  const current = settingValue(key)
   const opts: [string, string][] = [
-    ['default', 'Auto'],
-    ...choices.map(c => [c, formatChoiceLabel(c)] as [string, string]),
+    ['default', t('Auto')],
+    ...choices.map(c => [c, t(formatChoiceLabel(c))] as [string, string]),
   ]
   return `
     <div class="select-wrap">
-      <select id="${id}" class="select-native" data-setting="upscaler_mode"${disabled ? ' disabled' : ''}>
+      <select id="${id}" class="select-native" data-setting="${key}" aria-label="${esc(t(def?.label ?? key))}"${disabled ? ' disabled' : ''}>
         ${opts.map(([v, l]) => `<option value="${esc(v)}"${current === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}
       </select>
       <span class="select-chevron">${icons.chevron}</span>
@@ -1197,7 +1200,7 @@ function renderQuickGraphicsInner(): string {
         t('Upscaler'),
         t('Draws at a lower resolution and upscales the picture.'),
         renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
-          renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'),
+          renderQuickSettingSelectHtml('upscaler_mode', 'quick-upscaler-mode', up === 'off'),
       )}
       ${row(
         t('Frame generation'),
@@ -1211,8 +1214,8 @@ function renderQuickGraphicsInner(): string {
       )}
       ${row(
         'FPS cap',
-        'Highest frame rate the game runs at.',
-        renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate),
+        friendlyDescriptions.frame_rate,
+        renderQuickSettingSelectHtml('frame_rate', 'quick-frame-rate'),
       )}
     </div>
     ${renderXessBannerOnPlay()}
