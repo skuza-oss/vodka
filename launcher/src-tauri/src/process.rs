@@ -531,6 +531,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     Ok(child)
 }
 
+// Use the original argument forms for Full and Fast so both still work
+// when the launcher points at a runtime predating --prepare-mode.
+fn prepare_args(mode: &str) -> &'static [&'static str] {
+    match mode {
+        "fast" => &[],
+        "balanced" => &["--prepare-mode", "balanced"],
+        _ => &["--pipelines"],
+    }
+}
+
 fn progress(text: &str) -> Option<(u64, u64)> {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix("PROGRESS ") {
@@ -750,7 +760,7 @@ impl Runner {
                 first
                     .arg("prepare-shaders")
                     .arg(&config.paths.game_dir)
-                    .arg("--pipelines");
+                    .args(prepare_args(&config.launch.prepare_mode));
             }
             Kind::Profile => {
                 first.arg("nvprofile");
@@ -773,15 +783,19 @@ impl Runner {
             && report.unknown_prepare
             && !self.active.lock().unwrap().cancelled
         {
+            ensure!(
+                config.launch.prepare_mode != "balanced",
+                "This runtime does not support Balanced preparation. Update vodka.exe or choose Fast or Full."
+            );
             output.status.done = None;
             output.status.total = None;
             output.message("Translating shaders in compatibility mode");
-            output.note("This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
+            output.note("This LARP build uses translate. Compatibility mode may leave the gameplay cache unchanged.");
             let mut fallback = prepare_command(config, root, kind)?;
             fallback
                 .arg("translate")
                 .arg(&config.paths.game_dir)
-                .arg("--pipelines");
+                .args(prepare_args(&config.launch.prepare_mode));
             let mut report = self.execute(fallback, output, false)?;
             report.compatibility_mode = true;
             return Ok(report);
@@ -859,6 +873,7 @@ impl Runner {
                 } else if !fault.is_empty() && fault.len() < 9 && trimmed.starts_with("title said:") {
                     fault.push(line.text.trim().to_owned());
                 }
+                unknown_prepare |= lower.contains("--prepare-mode") && lower.contains("unexpected argument");
                 unknown_prepare |= lower.contains("prepare-shaders")
                     && (lower.contains("unrecognized subcommand")
                         || lower.contains("unknown command")
@@ -1203,6 +1218,13 @@ mod tests {
         ] {
             assert!(!text.contains("internal VODKA error") && !text.contains("VRAM"), "{text}");
         }
+    }
+
+    #[test]
+    fn preparation_flags_are_independent_of_gameplay_settings() {
+        assert_eq!(prepare_args("full"), ["--pipelines"]);
+        assert!(prepare_args("fast").is_empty());
+        assert_eq!(prepare_args("balanced"), ["--prepare-mode", "balanced"]);
     }
 
     #[test]
