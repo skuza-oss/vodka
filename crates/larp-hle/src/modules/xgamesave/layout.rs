@@ -89,9 +89,9 @@ pub(super) fn version_number(name: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// The name, display name and blob names of a complete version. A torn
-/// manifest, a different container or a missing blob permits an older version.
-pub(super) fn complete_manifest(path: &Path) -> std::io::Result<Option<Manifest>> {
+/// Decode the manifest and check that it belongs to the enclosing container.
+/// Each reader checks the numbered files with its own link policy.
+pub(super) fn read_manifest(path: &Path) -> std::io::Result<Option<Manifest>> {
     let manifest = match std::fs::read(path.join(MANIFEST)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -108,6 +108,12 @@ pub(super) fn complete_manifest(path: &Path) -> std::io::Result<Option<Manifest>
     {
         return Ok(None);
     }
+    Ok(Some(names))
+}
+
+/// A torn manifest, a different container or a missing blob permits an older version.
+pub(super) fn complete_manifest(path: &Path) -> std::io::Result<Option<Manifest>> {
+    let Some(names) = read_manifest(path)? else { return Ok(None) };
     let complete = (0..names.blobs.len()).try_fold(true, |ok, b| -> std::io::Result<bool> {
         match std::fs::metadata(path.join(b.to_string())) {
             Ok(m) => Ok(ok && m.is_file()),
