@@ -3388,7 +3388,7 @@ async function applySetupFix(id: string): Promise<boolean> {
           await flushSettingWrites(t('Recommended settings'))
         }
       }
-      setupResults[id] = t('Recommended settings applied.')
+      setupResults[id] = 'Recommended settings applied.'
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
@@ -3425,11 +3425,16 @@ async function applyAllSetupFixes(): Promise<void> {
   setNotice(reboot ? t('Recommended fixes applied. Restart Windows so the pagefile / GPU scheduling changes take effect.') : t('Recommended fixes applied.'))
 }
 
+// Results survive language changes, so translate them when drawing the row.
+function renderSetupResult(id: string): string {
+  const result = setupResults[id]
+  return result ? `<p class="runtime-files-note">${esc(backendText(result))}</p>` : ''
+}
+
 function renderSetupRow(check: SetupCheck): string {
   const dot = check.status === 'ok' ? 'ok' : check.status === 'info' ? 'hollow' : 'warn'
   const label = check.status === 'ok' ? t('OK') : check.status === 'bad' ? t('Fix needed') : check.status === 'warn' ? t('Recommended') : t('Info')
   const busy = setupBusy === check.id
-  const result = setupResults[check.id]
   const flags = [check.admin ? t('asks for admin') : '', check.reboot ? t('needs a restart') : ''].filter(Boolean).join(' · ')
   return `
     <article class="runtime-row setup-row" data-status="${esc(check.status)}">
@@ -3440,7 +3445,7 @@ function renderSetupRow(check: SetupCheck): string {
           <span class="runtime-tag setup-tag-${esc(check.status)}">${esc(label)}</span>
         </div>
         <p class="runtime-detail">${esc(backendText(check.detail))}</p>
-        ${result ? `<p class="runtime-files-note">${esc(backendText(result))}</p>` : ''}
+        ${renderSetupResult(check.id)}
       </div>
       <div class="runtime-actions">
         ${
@@ -3471,7 +3476,7 @@ function renderSaves(): string {
                   <span class="runtime-tag">${tx('Saves: {0}', src.slots)}</span>
                 </div>
                 <p class="runtime-detail">${tx('{0} · newest {1}', src.dataDir, when)}</p>
-                ${setupResults['saves:' + src.dataDir] ? `<p class="runtime-files-note">${esc(setupResults['saves:' + src.dataDir])}</p>` : ''}
+                ${renderSetupResult('saves:' + src.dataDir)}
               </div>
               <div class="runtime-actions">
                 <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}>

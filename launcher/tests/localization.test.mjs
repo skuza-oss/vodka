@@ -35,6 +35,21 @@ test('Windows display language, regional aliases and manual overrides', async ()
   assert.equal(t('toString'), 'toString')
 })
 
+test('PC Setup results use the current language and preserve the save backup path', async () => {
+  const preset = 'Recommended settings applied.'
+  const imported = 'Imported 3 save files.'
+  const path = String.raw`E:\A & B\saves.backup`
+  const withBackup = imported + ` Your previous VODKA saves were kept in ${path}.`
+  for (const code of [...languages, 'en']) {
+    await setLanguage(code, null)
+    if (code !== 'en') assert.notEqual(backendText(preset), preset, code)
+    assert.equal(backendText(preset), t(preset), code)
+    const count = t('Imported {0} save files.', 3)
+    assert.equal(backendText(imported), count, code)
+    assert.equal(backendText(withBackup), count + t(' Your previous VODKA saves were kept in {0}.', path), code)
+  }
+})
+
 test('Game Default labels only the upscaler and preserves the saved off value', () => {
   const button = key => segmentedTitleControls[key].find(option => option.value === 'off')
   assert.equal(button('upscaler').label, 'Game Default (TAAU)')
