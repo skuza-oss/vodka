@@ -106,6 +106,8 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.equal(t('Play'), catalog.Play)
     assert.ok(backendText('Custom, up to 42 GB.').includes('42'))
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
+    const missingCache = 'The cache folder does not exist yet. Prepare shaders first.'
+    assert.equal(backendText(missingCache), catalog[missingCache], code)
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
   }
 })

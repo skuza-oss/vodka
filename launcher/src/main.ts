@@ -146,6 +146,8 @@ let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
 let settingsRequest = 0
+let cacheRequest = 0
+let cacheEdit: Promise<boolean> | undefined
 let configQueue: Promise<void> = Promise.resolve()
 let settingsQueue: Promise<void> = Promise.resolve()
 let pendingSettingWrites: Values = {}
@@ -1546,6 +1548,7 @@ function renderPathSettingRow(key: keyof Paths): string {
         <input class="input" id="path-${field.key}" data-path="${field.key}" spellcheck="false"
           value="${esc(val)}" placeholder="${tx(field.help)}" title="${esc(val)}">
         ${clearBtn}
+        ${key === 'cacheDir' ? `<button type="button" class="btn sm" data-action="open-cache">${tx('Open cache')}</button>` : ''}
         <button type="button" class="btn sm" data-pick="${field.key}">${icons.folder}<span>${tx('Browse')}</span></button>
       </div>
     </div>`
@@ -2890,7 +2893,7 @@ function wireConsoleScroll(): void {
  * Backend Data Sync & IPC Actions
  * ============================================================================ */
 
-async function refreshReady(): Promise<void> {
+async function refreshReady(preserveCacheRow = false): Promise<void> {
   const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
   const requiredKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir']
   const snapshot = allKeys.map(k => config.paths[k])
@@ -2928,7 +2931,18 @@ async function refreshReady(): Promise<void> {
     updateFactsBar()
     updateChrome()
   } else if (tab === 'Settings' && (settingsTab === 'game' || settingsTab === 'advanced')) {
-    drawSettingsTabContent()
+    if (preserveCacheRow && settingsTab === 'game') {
+      // Replacing the focused button here can swallow the click or Enter key.
+      const status = pathStates.cacheDir
+      const dot = el('path-dot-cacheDir')
+      const detail = el('path-state-cacheDir')
+      if (dot) dot.className = 'dot ' + (status.state === 'ok' ? 'ok' : 'warn')
+      if (detail) {
+        detail.classList.toggle('ok', status.state === 'ok')
+        detail.classList.toggle('warn', status.state !== 'ok')
+        detail.textContent = backendText(status.detail)
+      }
+    } else drawSettingsTabContent()
     updateChrome()
   } else {
     updateChrome()
@@ -2953,16 +2967,31 @@ async function refreshSettings(report = false): Promise<void> {
   }
 }
 
-async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<void> {
+function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<boolean> {
+  const edit = savePath(key, value)
+  // The input may blur before Open cache activates, or the row may be redrawn.
+  if (key === 'cacheDir') cacheEdit = edit
+  return edit
+}
+
+async function savePath(key: keyof Paths | 'mfgUnlocker', value: string): Promise<boolean> {
+  const request = key === 'cacheDir' ? ++cacheRequest : undefined
   const previous = key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]
-  if (value === previous) return
+  if (value === previous) return true
   const input = el<HTMLInputElement>('path-' + key)
+  const original = input?.value
+  const syncInput = (next: string) => {
+    const current = el<HTMLInputElement>('path-' + key)
+    if (!current || current.value !== (current === input ? original : previous)) return
+    current.value = current.title = next
+  }
   try {
     await invoke<void>('check_path', { key, path: value })
+    if (request !== undefined && request !== cacheRequest) return false
     if (key === 'dataDir') await flushSettingWrites()
     if (key === 'mfgUnlocker') config.launch.mfgUnlocker = value
     else config.paths[key] = value
-    if (input) input.value = input.title = value
+    syncInput(value)
     setNotice()
     await saveConfig(key === 'mfgUnlocker' ? t('Custom MFG DLL') : pathFields.find(f => f.key === key)?.label)
 
@@ -2984,13 +3013,16 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       runtimeRequest++
       void refreshRuntimes(tab === 'Runtimes')
     }
-    if (tab === 'Settings') drawSettingsTabContent()
-    await refreshReady()
+    if (tab === 'Settings' && key !== 'cacheDir') drawSettingsTabContent()
+    await refreshReady(key === 'cacheDir')
+    return true
   } catch (error) {
-    if (input && (key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]) === previous) {
-      input.value = previous
+    if (request !== undefined && request !== cacheRequest) return false
+    if ((key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]) === previous) {
+      syncInput(previous)
     }
     setNotice(error, true)
+    return false
   }
 }
 
@@ -3692,6 +3724,17 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       appendConsoleLines([], true)
       setNotice()
       break
+    case 'open-cache': {
+      const edit = cacheEdit
+      if (edit) {
+        const valid = await edit
+        if (cacheEdit !== edit) return
+        cacheEdit = undefined
+        if (!valid || (triggerBtn && !triggerBtn.isConnected)) return
+      }
+      await invoke<void>('open_cache', { path: config.paths.cacheDir })
+      break
+    }
     case 'open-logs':
       await invoke<void>('open_logs')
       break

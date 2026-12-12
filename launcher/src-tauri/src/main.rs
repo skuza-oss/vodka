@@ -312,21 +312,65 @@ fn open_link(name: String) -> Reply<()> {
     })())
 }
 
+fn open_directory(path: &Path) -> Result<()> {
+    let explorer = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .context("The Windows folder could not be located")?
+        .join("explorer.exe");
+    process::command(explorer)
+        .arg(path)
+        .spawn()
+        .with_context(|| format!("Opening {}", path.display()))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
-    reply((|| {
-        let logs = state.base.join("logs");
-        fs::create_dir_all(&logs).context("Creating the logs folder")?;
-        let explorer = std::env::var_os("WINDIR")
-            .map(PathBuf::from)
-            .context("The Windows folder could not be located")?
-            .join("explorer.exe");
-        process::command(explorer)
-            .arg(logs)
-            .spawn()
-            .context("Opening the logs folder")?;
-        Ok(())
-    })())
+    let logs = state.base.join("logs");
+    reply(
+        fs::create_dir_all(&logs)
+            .context("Creating the logs folder")
+            .and_then(|_| open_directory(&logs)),
+    )
+}
+
+fn cache_folder(path: &Path) -> Result<&Path> {
+    validate_path("cacheDir", path)?;
+    ensure!(
+        path.is_dir(),
+        "The cache folder does not exist yet. Prepare shaders first."
+    );
+    Ok(path)
+}
+
+#[tauri::command]
+fn open_cache(path: PathBuf) -> Reply<()> {
+    reply(cache_folder(&path).and_then(open_directory))
+}
+
+#[test]
+fn cache_folder_only_opens_existing_cache_directories() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("shader cache");
+    let error = cache_folder(&path).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The cache folder does not exist yet. Prepare shaders first."
+    );
+    assert!(!path.exists());
+    assert!(cache_folder(Path::new(".")).is_err());
+    assert!(cache_folder(Path::new("")).is_err());
+
+    let file = temp.path().join("file");
+    fs::write(&file, b"keep").unwrap();
+    assert!(cache_folder(&file).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+
+    fs::create_dir(&path).unwrap();
+    assert_eq!(cache_folder(&path).unwrap(), path);
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    fs::write(path.join(".larp-root"), b"").unwrap();
+    assert!(cache_folder(&path).is_err());
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
@@ -389,6 +433,7 @@ fn main() {
             check_update,
             install_update,
             open_logs,
+            open_cache,
             open_link,
             pc_checks,
             pc_fix,
