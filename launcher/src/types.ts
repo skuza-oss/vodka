@@ -59,6 +59,7 @@ export interface LaunchOptions {
   weatherFix: boolean
   dsTriggers: boolean
   dsTriggerStrength: string
+  dsTouchpadMapSpeed: number | null
   dsLightbar: string
   dsHaptics: boolean
   dstorageCacheGb: number | null
