@@ -322,6 +322,8 @@ export default {
   "Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).": "Segure Tab para abrir a roda de armas. Mova o mouse para selecionar e use a roda para alternar entre itens.",
   "Hold for Mouse Right-Stick": "Segurar para usar o mouse como analógico direito",
   "Hooks the game camera for raw 1:1 mouse input without stick acceleration.": "Usa o movimento direto do mouse na câmera do jogo em escala 1:1, sem a aceleração do analógico.",
+  "Horn": "Buzina",
+  "Horn in cars and boats while keyboard driving, where Shift and Ctrl only lean (T by default).": "Buzina em carros e barcos ao dirigir pelo teclado, onde Shift e Ctrl apenas inclinam (T por padrão).",
   "How many screen refreshes each frame stays visible.": "Número de atualizações da tela em que cada quadro permanece visível.",
   "Import": "Importar",
   "Import local verified files": "Importar arquivos locais verificados",

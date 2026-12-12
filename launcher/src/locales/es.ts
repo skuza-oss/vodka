@@ -322,6 +322,8 @@ export default {
   "Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).": "Mantén pulsada Tab para abrir la rueda de armas. Selecciona con el ratón y cambia de objeto con la rueda.",
   "Hold for Mouse Right-Stick": "Mantener para usar el ratón como stick derecho",
   "Hooks the game camera for raw 1:1 mouse input without stick acceleration.": "Conecta el ratón directamente a la cámara del juego para lograr un movimiento 1:1 sin la aceleración del stick.",
+  "Horn": "Bocina",
+  "Horn in cars and boats while keyboard driving, where Shift and Ctrl only lean (T by default).": "Bocina en autos y barcos al conducir con teclado, donde Shift y Ctrl solo inclinan (T por defecto).",
   "How many screen refreshes each frame stays visible.": "Cuántos ciclos de refresco permanece visible cada fotograma.",
   "Import": "Importar",
   "Import local verified files": "Importar archivos locales verificados",

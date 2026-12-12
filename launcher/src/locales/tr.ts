@@ -322,6 +322,8 @@ export default {
   "Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).": "Silah çarkı için Tab'ı basılı tutun. Fareyle seçim yapın, tekerlekle öğeler arasında geçiş yapın.",
   "Hold for Mouse Right-Stick": "Sağ çubuğu fareyle kontrol etmek için basılı tut",
   "Hooks the game camera for raw 1:1 mouse input without stick acceleration.": "Ham fare girdisini çubuk hızlandırması olmadan 1:1 oranında doğrudan oyun kamerasına iletir.",
+  "Horn": "Korna",
+  "Horn in cars and boats while keyboard driving, where Shift and Ctrl only lean (T by default).": "Klavyeyle sürüşte arabada ve teknede korna çalar; burada Shift ve Ctrl yalnızca eğmek için kullanılır (varsayılan: T).",
   "How many screen refreshes each frame stays visible.": "Her karenin kaç ekran yenilemesi boyunca gösterileceğini belirler.",
   "Import": "İçe aktar",
   "Import local verified files": "Doğrulanmış yerel dosyaları içe aktar",

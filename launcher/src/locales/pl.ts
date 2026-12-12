@@ -322,6 +322,8 @@ export default {
   "Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).": "Przytrzymaj Tab, aby otworzyć koło broni. Wybieraj myszą i zmieniaj przedmioty kółkiem.",
   "Hold for Mouse Right-Stick": "Przytrzymaj, by sterować prawym drążkiem myszą",
   "Hooks the game camera for raw 1:1 mouse input without stick acceleration.": "Przekazuje ruch myszy bezpośrednio do kamery gry w skali 1:1, bez przyspieszenia drążka.",
+  "Horn": "Klakson",
+  "Horn in cars and boats while keyboard driving, where Shift and Ctrl only lean (T by default).": "Klakson w aucie i łodzi przy jeździe z klawiatury, gdzie Shift i Ctrl służą tylko do przechylania (domyślnie T).",
   "How many screen refreshes each frame stays visible.": "Liczba odświeżeń ekranu, przez które widać każdą klatkę.",
   "Import": "Importuj",
   "Import local verified files": "Importuj zweryfikowane pliki lokalne",

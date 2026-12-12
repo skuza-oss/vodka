@@ -322,6 +322,8 @@ export default {
   "Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).": "اضغط مطولًا على Tab لفتح عجلة الأسلحة. حرّك الماوس للتحديد ومرّر العجلة للتنقل بين العناصر.",
   "Hold for Mouse Right-Stick": "اضغط مطولًا للتحكم بالعصا اليمنى بالماوس",
   "Hooks the game camera for raw 1:1 mouse input without stick acceleration.": "يربط الماوس بكاميرا اللعبة مباشرةً بنسبة 1:1 دون تسارع العصا.",
+  "Horn": "البوق",
+  "Horn in cars and boats while keyboard driving, where Shift and Ctrl only lean (T by default).": "البوق في السيارات والقوارب أثناء القيادة بلوحة المفاتيح، حيث يقتصر Shift وCtrl على الإمالة (T افتراضيًا).",
   "How many screen refreshes each frame stays visible.": "عدد مرات تحديث الشاشة التي يظل فيها كل إطار ظاهرًا.",
   "Import": "استيراد",
   "Import local verified files": "استيراد ملفات محلية تم التحقق منها",

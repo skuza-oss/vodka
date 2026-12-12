@@ -37,6 +37,7 @@ pub const ACTION_KEYS: &[&str] = &[
     "Dive",
     "VehicleAim",
     "Handbrake",
+    "Horn",
     "AircraftYawLeft",
     "AircraftYawRight",
     "Focus",
@@ -56,6 +57,7 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "Dive",
     "VehicleAim",
     "Handbrake",
+    "Horn",
     "AircraftYawLeft",
     "AircraftYawRight",
     "Focus",
@@ -122,6 +124,7 @@ impl Default for Bindings {
             ("Dive", &["Ctrl"][..]),
             ("VehicleAim", &["Mouse2"][..]),
             ("Handbrake", &["Space"][..]),
+            ("Horn", &["T"][..]),
             ("AircraftYawLeft", &["Q"][..]),
             ("AircraftYawRight", &["E"][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
@@ -556,6 +559,7 @@ pub fn format_ini(b: &Bindings) -> String {
         "Dive",
         "VehicleAim",
         "Handbrake",
+        "Horn",
         "AircraftYawLeft",
         "AircraftYawRight",
         "Focus",
@@ -679,6 +683,7 @@ mod tests {
         assert!(text.contains("WheelWeaponSwitch = 1"));
         assert!(text.contains("Sprint = none"));
         assert!(text.contains("A = Shift, Enter"));
+        assert!(text.contains("Horn = T"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
@@ -739,6 +744,7 @@ mod tests {
         assert!(parsed.native_actions);
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
+        assert_eq!(parsed.keys["Horn"], vec!["T"]);
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
     }
 

@@ -349,7 +349,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "Y", aliases: &[], label: "Enter / Exit Vehicle (Y)", about: "Xbox Y button.", default_text: "F" },
     ControlMeta { key: "LB", aliases: &[], label: "Weapon Wheel / Loadout (LB)", about: "Xbox Left Bumper.", default_text: "Tab" },
     ControlMeta { key: "RB", aliases: &[], label: "Cover / Car Fire (RB)", about: "Xbox Right Bumper.", default_text: "Q, Mouse5" },
-    ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).", default_text: "Ctrl" },
+    ControlMeta { key: "LS", aliases: &[], label: "Crouch / Horn (LS)", about: "Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft; Shift/Ctrl only lean when KeyboardDriving=1, see Horn).", default_text: "Ctrl" },
     ControlMeta { key: "RS", aliases: &[], label: "Look Behind (RS)", about: "Xbox Right Stick click.", default_text: "C, Mouse3" },
     ControlMeta { key: "Focus", aliases: &[], label: "Focus / Special (LS+RS)", about: "1-button LS + RS press simultaneously.", default_text: "CapsLock, Mouse4" },
     ControlMeta { key: "Menu", aliases: &[], label: "Pause / Menu (Start)", about: "Open pause menu.", default_text: "Esc" },
@@ -359,6 +359,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "DpadLeft", aliases: &[], label: "D-Pad Left", about: "D-Pad Left / Vehicle Menu.", default_text: "Left" },
     ControlMeta { key: "DpadRight", aliases: &[], label: "D-Pad Right / Interact", about: "D-Pad Right / Context Interact / Partner Menu.", default_text: "E, Right" },
     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
+    ControlMeta { key: "Horn", aliases: &[], label: "Vehicle Horn (LS)", about: "Horn in cars and boats when KeyboardDriving=1 (Shift/Ctrl lean there, so an LS on Ctrl can't honk).", default_text: "T" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
@@ -396,6 +397,7 @@ SwitchShoulder = X
 Dive = Ctrl
 VehicleAim = Mouse2
 Handbrake = Space
+Horn = T
 AircraftYawLeft = Q
 AircraftYawRight = E
 Focus = CapsLock, Mouse4
@@ -472,6 +474,9 @@ struct Bindings {
     /// Land-vehicle handbrake key (`Seat::Driver` -> `A`; default Space; yields to `X`
     /// on boats for boat-to-boat jump and in Cinematic Camera for Auto Drive).
     handbrake: u8,
+    /// Car / boat horn key (`Seat::Driver` / `Seat::BoatDriver` -> `LS`; default T): the
+    /// lean keys (Shift / Ctrl) press nothing else there, so an `LS` on Ctrl cannot honk.
+    horn: u8,
     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
@@ -671,6 +676,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         prompts: PromptMode::default(),
         focus: vec![0x14],
         handbrake: 0x20,
+        horn: b'T',
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
         right_stick_mouse: 0x12,
@@ -769,6 +775,10 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("Handbrake") {
             b.handbrake = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            continue;
+        }
+        if out.eq_ignore_ascii_case("Horn") {
+            b.horn = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
             continue;
         }
         if out.eq_ignore_ascii_case("AircraftYawLeft")
@@ -1266,6 +1276,9 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     if control_key.eq_ignore_ascii_case("Handbrake") {
         return fmt_one(b.handbrake);
     }
+    if control_key.eq_ignore_ascii_case("Horn") {
+        return fmt_one(b.horn);
+    }
     if control_key.eq_ignore_ascii_case("AircraftYawLeft") {
         return fmt_one(b.aircraft_yaw_left);
     }
@@ -1460,6 +1473,8 @@ fn eval_pad(
     let driving = in_world && matches!(seat, Seat::Driver | Seat::BoatDriver);
     let handbrake_active =
         in_world && seat == Seat::Driver && !cinematic && !quick_nav_held && b.handbrake != 0;
+    // Shift / Ctrl only lean while driving (a wheelie must not honk), so `Horn` sends LS.
+    let horn_active = driving && b.horn != 0;
     let piloting = in_world && seat == Seat::AircraftPilot && !quick_nav_held;
     let yaw_left_vk = if piloting { b.aircraft_yaw_left } else { 0 };
     let yaw_right_vk = if piloting { b.aircraft_yaw_right } else { 0 };
@@ -1495,9 +1510,10 @@ fn eval_pad(
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, bit)| {
-            !(driving && lean_key(vk) && bit != LEFT_STICK)
+        .filter(|&&(vk, _)| {
+            !(driving && lean_key(vk))
                 && !(handbrake_active && vk == b.handbrake)
+                && !(horn_active && vk == b.horn)
                 && !(yaw_left_vk != 0 && vk == yaw_left_vk)
                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
                 && !(shoot_fallback_vk != 0 && vk == shoot_fallback_vk)
@@ -1509,6 +1525,9 @@ fn eval_pad(
 
     if handbrake_active && held(b.handbrake) {
         buttons |= A;
+    }
+    if horn_active && held(b.horn) {
+        buttons |= LEFT_STICK;
     }
     if yaw_left_vk != 0 && held(yaw_left_vk) {
         buttons |= X;
@@ -2252,24 +2271,48 @@ mod tests {
     }
 
     #[test]
-    fn driving_allows_left_stick_click_on_lean_keys() {
-        let press = |b: &Bindings, vk| {
+    fn driving_leans_on_shift_ctrl_and_honks_on_the_horn_key() {
+        let press_in = |b: &Bindings, vk, seat, cinematic| {
             let keys = [ks(vk)];
             eval_pad(
-                b, |key| key_held(&keys, key), &keys, Seat::Driver, false, false,
+                b, |key| key_held(&keys, key), &keys, seat, cinematic, false,
                 UiMode::None, PadState::default(), 0, [0.0; 2],
             )
         };
+        let press = |b: &Bindings, vk| press_in(b, vk, Seat::Driver, false);
+        let b = stock_bindings();
+        assert_eq!(b.horn, b'T', "Horn defaults to T when bindings.ini does not name it");
+        assert_eq!(parse(DEFAULT_BINDINGS_INI).expect("default bindings parse").horn, b'T');
+
+        // Ctrl (LS) only leans back while driving: a wheelie does not honk (#814).
         for ctrl in [0xA2, 0xA3] {
-            let pad = press(&stock_bindings(), ctrl);
-            assert_eq!(pad.buttons, LEFT_STICK);
-            assert_eq!(pad.left_y, -1.0);
+            let pad = press(&b, ctrl);
+            assert_eq!((pad.buttons, pad.left_y), (0, -1.0));
         }
         let custom = parse("LS = Shift\nA = Shift\n").unwrap();
-        assert_eq!(press(&custom, 0xA0).buttons, LEFT_STICK);
-        assert_eq!(press(&custom, 0xA2).buttons, 0);
+        let shift = press(&custom, 0xA0);
+        assert_eq!((shift.buttons, shift.left_y), (0, 1.0));
+        // The Horn key honks in cars and boats, Cinematic Camera included (#278).
+        assert_eq!(press(&b, b'T').buttons, LEFT_STICK);
+        assert_eq!(press_in(&b, b'T', Seat::BoatDriver, false).buttons, LEFT_STICK);
+        assert_eq!(press_in(&b, b'T', Seat::Driver, true).buttons, LEFT_STICK);
+        // An LS key that does not lean still honks.
         let numpad = parse("LS = Num2\n").unwrap();
         assert_eq!(press(&numpad, 0x62).buttons, LEFT_STICK);
+
+        // On foot Ctrl stays LS (crouch); there and in aircraft the Horn key does nothing.
+        assert_eq!(press_in(&b, 0xA2, Seat::None, false).buttons, LEFT_STICK);
+        assert_eq!(press_in(&b, b'T', Seat::None, false).buttons, 0);
+        assert_eq!(press_in(&b, b'T', Seat::AircraftPilot, false).buttons, 0);
+
+        // A Horn key shared with a button only honks while driving.
+        let shared = parse("Horn = E\nDpadRight = E, Right\n").expect("shared horn parses");
+        assert_eq!(press(&shared, b'E').buttons, LEFT_STICK);
+        assert_eq!(press_in(&shared, b'E', Seat::None, false).buttons, RIGHT);
+
+        let unbound = parse("Horn = none\nLS = Ctrl\n").expect("unbound horn parses");
+        assert_eq!(unbound.horn, 0);
+        assert_eq!(press(&unbound, b'T').buttons, 0);
     }
 
     #[test]
