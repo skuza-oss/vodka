@@ -170,12 +170,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
-        Target::Field { .. } => text
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|r| (1..=1000).contains(r))
-            .map(f64::from),
+        Target::Field { .. } => env_field(s, &text),
         // One of the option's own values, by its text, or its number; off
         // also leaves the title's upscaler unhooked
         // (`larp_gpu::dlss::wanted`).
@@ -243,6 +238,20 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             None
         }
     }
+}
+
+/// A `Target::Field`'s value from `text`: a whole number 1..=1000, except the
+/// frame-rate cap, which also takes the title's own "no limit" (0), named
+/// `uncap` or `unlimited`.
+fn env_field(s: &Setting, text: &str) -> Option<f64> {
+    let t = text.trim();
+    if s.key == "frame_rate" {
+        if t.eq_ignore_ascii_case("uncap") || t.eq_ignore_ascii_case("unlimited") {
+            return Some(0.0);
+        }
+        return t.parse::<u32>().ok().filter(|r| *r <= 1000).map(f64::from);
+    }
+    t.parse::<u32>().ok().filter(|r| (1..=1000).contains(r)).map(f64::from)
 }
 
 /// Gives the layer the value of one of its own options that takes effect
@@ -405,6 +414,12 @@ pub fn load(path: PathBuf) {
     for o in &mut opts {
         o.running = o.wanted;
         ours(o.def.target, o.written());
+    }
+    // The frame clock paces this run: the cap resolved here (the settings file
+    // or `LARP_FRAME_RATE`), known before the title asks for its first
+    // interval (`larp_gpu::frame`).
+    if let Some(o) = opts.iter().find(|o| o.def.key == "frame_rate") {
+        larp_gpu::frame::set_cap(o.written().map(|v| v as u32));
     }
     let set: Vec<String> = opts
         .iter()
@@ -784,7 +799,9 @@ pub unsafe fn applying(block: *mut u8) {
                 }
                 if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
                     println!(
-                        "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
+                        "frame rate     the title's settings held a cap of {} frames a second: made {} (LARP_FRAME_RATE)",
+                        o.number(was),
+                        o.number(v)
                     );
                 }
             }
@@ -1223,5 +1240,25 @@ mod tests {
         *state() = None;
         larp_gpu::rr::ask(None);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn the_frame_rate_variable_takes_zero_and_its_names_but_no_other_field_does() {
+        let cap = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        for text in ["0", "uncap", "Unlimited"] {
+            assert_eq!(env_field(cap, text), Some(0.0), "{text:?}");
+        }
+        assert_eq!(env_field(cap, " 60 "), Some(60.0));
+        assert_eq!(env_field(cap, "240"), Some(240.0));
+        for bad in ["-1", "fast", "1001"] {
+            assert_eq!(env_field(cap, bad), None, "{bad:?} was accepted");
+        }
+        // Every other whole-number field keeps 1..=1000.
+        let other = SETTINGS
+            .iter()
+            .find(|s| matches!(s.target, Target::Field { .. }) && s.key != "frame_rate")
+            .unwrap();
+        assert_eq!(env_field(other, "0"), None);
+        assert_eq!(env_field(other, "60"), Some(60.0));
     }
 }
