@@ -37,6 +37,7 @@ pub const ACTION_KEYS: &[&str] = &[
     "Dive",
     "VehicleAim",
     "Handbrake",
+    "Horn",
     "AircraftYawLeft",
     "AircraftYawRight",
     "Focus",
@@ -56,6 +57,7 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "Dive",
     "VehicleAim",
     "Handbrake",
+    "Horn",
     "AircraftYawLeft",
     "AircraftYawRight",
     "Focus",
@@ -122,6 +124,8 @@ impl Default for Bindings {
             ("Dive", &["Ctrl"][..]),
             ("VehicleAim", &["Mouse2"][..]),
             ("Handbrake", &["Space"][..]),
+            // Unbound: a dedicated horn for players whose LS key leans (Shift/Ctrl).
+            ("Horn", &[][..]),
             ("AircraftYawLeft", &["Q"][..]),
             ("AircraftYawRight", &["E"][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
@@ -556,6 +560,7 @@ pub fn format_ini(b: &Bindings) -> String {
         "Dive",
         "VehicleAim",
         "Handbrake",
+        "Horn",
         "AircraftYawLeft",
         "AircraftYawRight",
         "Focus",
@@ -678,6 +683,7 @@ mod tests {
         assert!(text.contains("NativeActions = 1"));
         assert!(text.contains("WheelWeaponSwitch = 1"));
         assert!(text.contains("Sprint = none"));
+        assert!(text.contains("Handbrake = Space\nHorn = none\n"));
         assert!(text.contains("A = Shift, Enter"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
@@ -739,6 +745,11 @@ mod tests {
         assert!(parsed.native_actions);
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
+        assert!(parsed.keys["Horn"].is_empty());
+        // Horn is a single-key action: the last assignment wins.
+        let horn = parse("Horn = B\nhorn = N\n").expect("horn parses");
+        assert_eq!(horn.keys["Horn"], vec!["N"]);
+        assert!(format_ini(&horn).contains("Horn = N\n"));
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
     }
 
