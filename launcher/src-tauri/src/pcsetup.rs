@@ -91,9 +91,13 @@ fn parse_reg_value(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let line = line.trim();
         let rest = line.strip_prefix(name)?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
         let rest = rest.trim_start();
-        let (_kind, data) = rest.split_once(char::is_whitespace)?;
-        Some(data.trim().to_owned())
+        // An empty value has nothing after its type.
+        let (kind, data) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        kind.starts_with("REG_").then(|| data.trim().to_owned())
     })
 }
 
@@ -1152,5 +1156,18 @@ mod tests {
 
         let after = check_shader_replace(&cfg, temp.path());
         assert_eq!(after.status, Status::Ok);
+    }
+
+    #[test]
+    fn a_turned_off_pagefile_is_read_as_off() {
+        // With "No paging file" on every drive PagingFiles is an empty
+        // REG_MULTI_SZ, and `reg query` prints no data after the type.
+        let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\...\r\n    PagingFiles    REG_MULTI_SZ    \r\n\r\n";
+        let data = parse_reg_value(text, "PagingFiles");
+        assert_eq!(data.as_deref(), Some(""));
+        assert_eq!(parse_pagefile(&data.unwrap()), Pagefile::None);
+        // Another value that only starts with the name is not it.
+        assert_eq!(parse_reg_value("    PagingFilesOld    REG_SZ    x\r\n", "PagingFiles"), None);
+        assert_eq!(parse_reg_value("ERROR: The system was unable to find the specified registry key or value.\r\n", "PagingFiles"), None);
     }
 }
