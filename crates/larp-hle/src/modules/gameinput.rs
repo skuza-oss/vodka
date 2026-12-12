@@ -480,31 +480,181 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     }
 }
 
-/// Auto gives any connected host pad priority, including a remapper's
-/// virtual Xbox pad. Never read a PlayStation device already open in SDL
-/// a second time through HID, even when both sources are requested.
-fn use_native_hid(mode: playstation::Mode, pads: &[Option<PadState>; PADS], ps_slots: &[bool; PADS]) -> bool {
-    !ps_slots.iter().any(|&ps| ps)
+/// Whether this poll joins the PlayStation pads read over HID to the host's
+/// pads; `hid` reads them (the first one's state) and is called only when
+/// they may join. A PlayStation pad open in SDL is never read a second time
+/// over HID, whatever the mode. Off reads none; Both reads them beside any
+/// host pad.
+///
+/// Auto gives way to a remapper (DS4Windows, Steam Input), whose virtual
+/// Xbox pad repeats the DualSense's presses (#309): a host pad with a button
+/// down in the same poll as the HID pad is taken for one (`mirrors`, per
+/// host slot), and HID stands aside until that pad leaves its slot. A host
+/// pad that sits idle (a virtual pad nothing feeds, a wheel) or is used on
+/// its own takes nothing from the DualSense (#862: v0.6.2 gave way to any
+/// pad the host listed). Only buttons count, not sticks or triggers: a
+/// wheel's pedal axes or a drifting stick can rest far off centre.
+fn use_native_hid(
+    mode: playstation::Mode,
+    pads: &[Option<PadState>; PADS],
+    ps_slots: &[bool; PADS],
+    mirrors: &mut [bool; PADS],
+    hid: impl FnOnce() -> Option<PadState>,
+) -> bool {
+    for (slot, (mirror, pad)) in mirrors.iter_mut().zip(pads).enumerate() {
+        if *mirror && pad.is_none() {
+            *mirror = false;
+            tracing::info!(slot, "input: host slot {slot} left, HID reads the PlayStation pad");
+        }
+    }
+    let wanted = !ps_slots.iter().any(|&ps| ps)
         && match mode {
             playstation::Mode::Off => false,
-            playstation::Mode::Auto => pads.iter().all(Option::is_none),
+            playstation::Mode::Auto => !mirrors.contains(&true),
             playstation::Mode::Both => true,
+        };
+    if !wanted {
+        return false;
+    }
+    let hid = hid();
+    if mode != playstation::Mode::Auto || !hid.is_some_and(|hid| hid.buttons != 0) {
+        return true;
+    }
+    let mut joined = true;
+    for (slot, (mirror, pad)) in mirrors.iter_mut().zip(pads).enumerate() {
+        if pad.is_some_and(|pad| pad.buttons != 0) {
+            *mirror = true;
+            joined = false;
+            tracing::info!(
+                slot,
+                "input: host slot {slot} moved with the PlayStation pad read over HID: taken for \
+                 a remapper's pad (DS4Windows, Steam Input), it has the input while connected"
+            );
         }
+    }
+    joined
 }
 
-#[test]
-fn native_hid_respects_remappers_and_sdl_playstation_devices() {
-    use playstation::Mode;
-    let mut pads = [None; PADS];
-    let mut ps_slots = [false; PADS];
-    assert!(use_native_hid(Mode::Auto, &pads, &ps_slots));
-    assert!(!use_native_hid(Mode::Off, &pads, &ps_slots));
-    // Even an idle virtual controller in a nonzero slot owns input in Auto.
-    pads[PADS - 1] = Some(PadState::default());
-    assert!(!use_native_hid(Mode::Auto, &pads, &ps_slots));
-    assert!(use_native_hid(Mode::Both, &pads, &ps_slots));
-    ps_slots[PADS - 1] = true;
-    assert!(!use_native_hid(Mode::Both, &pads, &ps_slots));
+#[cfg(test)]
+mod native_hid_tests {
+    use super::playstation::Mode;
+    use super::{A, B, PADS, PadState, use_native_hid};
+
+    const PRESSED: PadState = PadState {
+        buttons: A,
+        left_trigger: 0.0,
+        right_trigger: 0.0,
+        left_x: 0.0,
+        left_y: 0.0,
+        right_x: 0.0,
+        right_y: 0.0,
+    };
+    const REMAPPED: PadState = PadState { buttons: B, ..PRESSED };
+    const IDLE: PadState = PadState { buttons: 0, ..PRESSED };
+    const NO_PS: [bool; PADS] = [false; PADS];
+
+    /// One poll: whether HID joins, and whether it was read.
+    fn poll(
+        mode: Mode,
+        pads: &[Option<PadState>; PADS],
+        ps_slots: &[bool; PADS],
+        mirrors: &mut [bool; PADS],
+        hid: Option<PadState>,
+    ) -> (bool, bool) {
+        let mut read = false;
+        let joined = use_native_hid(mode, pads, ps_slots, mirrors, || {
+            read = true;
+            hid
+        });
+        (joined, read)
+    }
+
+    #[test]
+    fn native_hid_respects_remappers_and_sdl_playstation_devices() {
+        let mut pads = [None; PADS];
+        let mut ps_slots = [false; PADS];
+        let mut mirrors = [false; PADS];
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (true, true));
+        assert_eq!(poll(Mode::Off, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (false, false));
+        // An idle pad (a virtual pad nothing feeds, a wheel) leaves the
+        // DualSense its input (#862).
+        pads[PADS - 1] = Some(IDLE);
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(IDLE)), (true, true));
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (true, true));
+        assert_eq!(mirrors, [false; PADS]);
+        // A remapper's pad repeats the DualSense's press: it has the input,
+        // and keeps it while connected, HID unread (#309).
+        pads[PADS - 1] = Some(REMAPPED);
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (false, true));
+        assert!(mirrors[PADS - 1]);
+        pads[PADS - 1] = Some(IDLE);
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(IDLE)), (false, false));
+        assert_eq!(poll(Mode::Auto, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (false, false));
+        // Both reads HID beside it all the same.
+        assert_eq!(poll(Mode::Both, &pads, &ps_slots, &mut mirrors, Some(PRESSED)), (true, true));
+        // A PlayStation pad open in SDL always wins, idle or not, in every
+        // mode.
+        let mut mirrors = [false; PADS];
+        ps_slots[PADS - 1] = true;
+        for pad in [IDLE, PRESSED] {
+            pads[PADS - 1] = Some(pad);
+            for mode in [Mode::Auto, Mode::Both, Mode::Off] {
+                let hid = Some(PRESSED);
+                assert_eq!(poll(mode, &pads, &ps_slots, &mut mirrors, hid), (false, false));
+            }
+        }
+    }
+
+    #[test]
+    fn native_hid_returns_when_the_remappers_pad_leaves() {
+        let mut pads = [None; PADS];
+        let mut mirrors = [false; PADS];
+        pads[1] = Some(REMAPPED);
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (false, true));
+        pads[1] = None;
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (true, true));
+        assert_eq!(mirrors, [false; PADS]);
+        // The next pad in that slot starts unmarked.
+        pads[1] = Some(IDLE);
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (true, true));
+    }
+
+    #[test]
+    fn native_hid_marks_a_remapper_that_lags_a_poll_behind() {
+        let mut pads = [Some(IDLE), None, None, None];
+        let mut mirrors = [false; PADS];
+        // The DualSense's press reaches HID first,
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (true, true));
+        // and the remapper's pad repeats it at the next poll.
+        pads[0] = Some(REMAPPED);
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (false, true));
+        assert_eq!(mirrors, [true, false, false, false]);
+    }
+
+    #[test]
+    fn native_hid_stays_beside_a_pad_used_on_its_own() {
+        // An 8BitDo pad, or a virtual pad a keyboard mapper feeds, pressed
+        // while the DualSense rests, takes nothing from it.
+        let mut pads = [None, Some(PRESSED), None, None];
+        let mut mirrors = [false; PADS];
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(IDLE)), (true, true));
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, None), (true, true));
+        pads[1] = Some(IDLE);
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (true, true));
+        assert_eq!(mirrors, [false; PADS]);
+    }
+
+    #[test]
+    fn native_hid_stays_beside_a_wheel_or_drifting_stick() {
+        // A wheel's pedal axes rest at full travel and a worn stick drifts:
+        // only buttons mark a remapper's pad, so they take nothing from the
+        // DualSense while its buttons are pressed.
+        let wheel = PadState { left_trigger: -1.0, right_trigger: -1.0, left_x: 0.4, ..IDLE };
+        let pads = [Some(wheel), None, None, None];
+        let mut mirrors = [false; PADS];
+        assert_eq!(poll(Mode::Auto, &pads, &NO_PS, &mut mirrors, Some(PRESSED)), (true, true));
+        assert_eq!(mirrors, [false; PADS]);
+    }
 }
 
 #[repr(C)]
@@ -717,6 +867,9 @@ pub struct Hub {
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
+    /// Per host slot: its pad moved with the PlayStation pad read over HID,
+    /// a remapper's (`use_native_hid`).
+    mirrors: Mutex<[bool; PADS]>,
 }
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -754,6 +907,7 @@ impl Hub {
                 running: Vec::new(),
             }),
             returned: Condvar::new(),
+            mirrors: Mutex::new([false; PADS]),
         }));
         // SAFETY: just allocated and never freed; nothing else sees it yet.
         unsafe {
@@ -826,11 +980,17 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, ps_slots, keys)
         };
-        let hid_ps_pad = if use_native_hid(playstation::mode(), &pads, &ps_slots) {
-            let mut pads = Vec::new();
-            playstation::pads_into(&mut pads);
-            *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = pads.iter().map(|&(id, _)| id).collect();
-            pads.first().map(|&(_, pad)| pad)
+        let mut hid_pads = Vec::new();
+        let mut mirrors = lock(&self.mirrors);
+        let joined = use_native_hid(playstation::mode(), &pads, &ps_slots, &mut mirrors, || {
+            playstation::pads_into(&mut hid_pads);
+            hid_pads.first().map(|&(_, pad)| pad)
+        });
+        drop(mirrors);
+        let hid_ps_pad = if joined {
+            let ids = hid_pads.iter().map(|&(id, _)| id).collect();
+            *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+            hid_pads.first().map(|&(_, pad)| pad)
         } else {
             // A remapper may appear during rumble. The HID reader keeps
             // sending the last speeds until told to stop.

@@ -4,8 +4,9 @@
 //! Input, DS4Windows) XInput never lists them. Reports can be USB or
 //! Bluetooth. A scan thread looks for new pads every [`SCAN`]; each pad has a
 //! reader thread that keeps its latest state until the pad goes away, and
-//! sends the pad the motor speeds the title last asked for. By default XInput
-//! has priority over HID, since a remapper can present the same pad twice.
+//! sends the pad the motor speeds the title last asked for. By default a
+//! host pad that repeats the HID pad's input has priority over HID, since a
+//! remapper can present the same pad twice.
 //!
 //! Unset, `LARP_DS_TRIGGERS` defaults to on when a PlayStation controller is
 //! detected (forwarding the title's PS5 adaptive-trigger effects, light bar, R2
@@ -1080,8 +1081,9 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
 }
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// both: 0 reads no PlayStation pad, 1 reads them beside the host's pads,
+/// and anything else unless a host pad repeats their input, a remapper's
+/// (`super::use_native_hid`).
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
