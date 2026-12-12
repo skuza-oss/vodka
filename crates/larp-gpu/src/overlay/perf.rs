@@ -575,9 +575,11 @@ mod sampler {
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
+        let text = text.into();
+        let text = crate::overlay::zh::tr(&text).map(str::to_owned).unwrap_or(text);
         Span {
             column,
-            text: text.into(),
+            text,
             tone,
         }
     }
@@ -829,7 +831,15 @@ mod sampler {
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
             rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
             if waiting > 0 {
-                rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+                {
+            let queued = waiting.saturating_sub(making);
+            let text = if crate::overlay::zh::active() {
+                format!("{making} 个编译中，{queued} 个排队")
+            } else {
+                format!("{making} now, {queued} queued")
+            };
+            rows.push(line("compiling", text, Tone::Fixed));
+        }
             }
             Panel { columns: COLUMNS, rows }
         }
