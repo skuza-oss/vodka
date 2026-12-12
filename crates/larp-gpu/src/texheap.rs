@@ -108,7 +108,7 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
         return mb << 20;
     }
     match figures {
-        Some(f) if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => {
+        Some(f) if f.budget >= 10 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 => {
             BLOCK_STREAMING
         }
         Some(_) => BLOCK_COMPACT,
@@ -495,7 +495,8 @@ mod tests {
     fn streaming_blocks_require_budget_and_headroom() {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 8 << 30 });
         let small = card(5 << 30, 0);
-        let roomy = card(7 << 30, 1 << 30);
+        let roomy = card(12 << 30, 1 << 30);
+        assert_eq!(select_block_size(None, card(7 << 30, 1 << 30)), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, None), BLOCK);
         assert_eq!(select_block_size(None, small), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, roomy), BLOCK_STREAMING);
