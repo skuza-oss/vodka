@@ -14158,6 +14158,43 @@ impl Plots {
     }
 }
 
+/// A copy counter pair (microseconds and bytes). The once-a-second line
+/// drains these counters *after* a present. Work between that sample and
+/// the drain belongs to the next interval.
+#[derive(Default)]
+struct HitchCopies {
+    last: [u64; 2],
+    carry: [u64; 2],
+}
+
+impl HitchCopies {
+    fn sample(&mut self, now: [u64; 2]) -> [u64; 2] {
+        let last = std::mem::replace(&mut self.last, now);
+        let carry = std::mem::take(&mut self.carry);
+        // Parallel refreshes can adjust their summed time down to wall time.
+        std::array::from_fn(|i| carry[i] + now[i].saturating_sub(last[i]))
+    }
+
+    fn drained(&mut self, total: [u64; 2]) {
+        self.carry = self.sample(total);
+        self.last = [0; 2];
+    }
+}
+
+#[test]
+fn hitch_copy_samples_straddle_the_second_counter_reset() {
+    let mut copies = HitchCopies::default();
+    assert_eq!(copies.sample([400, 100]), [400, 100]);
+    assert_eq!(copies.sample([550, 1000]), [150, 900]);
+    copies.drained([600, 1020]);
+    assert_eq!(copies.sample([250, 880]), [300, 900]);
+    assert_eq!(copies.sample([250, 880]), [0, 0]);
+    // A correction to elapsed time must not wrap or hide a byte delta.
+    assert_eq!(copies.sample([200, 920]), [0, 40]);
+    copies.drained([200, 920]);
+    assert_eq!(copies.sample([5, 6]), [5, 6]);
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -14172,6 +14209,8 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    prep_copies: HitchCopies,
+    back_copies: HitchCopies,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -14189,6 +14228,8 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            prep_copies: HitchCopies::default(),
+            back_copies: HitchCopies::default(),
             caption: None,
             plots: Plots::new(),
         }
@@ -14233,10 +14274,18 @@ impl Meter {
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         let drawn_now = crate::draw::drawn();
         let frame_draws = drawn_now.saturating_sub(HITCH_DRAWN_PREV.swap(drawn_now, Ordering::Relaxed));
+        let thresh = hitch_threshold_us();
+        let [copies, back] = if thresh != 0 {
+            [
+                self.prep_copies.sample(PREPARING.each_ref().map(|v| v.load(Ordering::Relaxed))),
+                self.back_copies.sample(COPY_BACK.each_ref().map(|v| v.load(Ordering::Relaxed))),
+            ]
+        } else {
+            [[0; 2]; 2]
+        };
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
-            let thresh = hitch_threshold_us();
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::holding_input() {
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
@@ -14252,6 +14301,10 @@ impl Meter {
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
+                    copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
+                    copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
+                    copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),
+                    copyback_mb = format_args!("{:.2}", back[1] as f64 / 1e6),
                     draws = frame_draws,
                     making = crate::pipeline::making(),
                     "hitch: frame interval exceeded threshold"
@@ -14285,13 +14338,14 @@ impl Meter {
         let [cpu, gpu] = [0, 1].map(|i| {
             SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
         });
-        let [copy_ms, copy_mb] = [0, 1].map(|i| {
-            let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
-            PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
-        });
-        let [back_ms, back_mb] = [0, 1].map(|i| {
-            COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
-        });
+        let prep = PREPARING.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
+        let back = COPY_BACK.each_ref().map(|v| v.swap(0, Ordering::Relaxed));
+        if thresh != 0 {
+            self.prep_copies.drained(prep);
+            self.back_copies.drained(back);
+        }
+        let [copy_ms, copy_mb] = [0, 1].map(|i| prep[i] as f64 / [1e3, 1e6][i] / frames);
+        let [back_ms, back_mb] = [0, 1].map(|i| back[i] as f64 / [1e3, 1e6][i] / frames);
         let dropped = crate::draw::take_dropped() as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
