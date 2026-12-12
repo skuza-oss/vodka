@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Asignación eliminada",
   "Keybind saved": "Asignación guardada",
   "Keybinds": "Asignación de teclas",
+  "Only one key allowed. Remove extra keys to save.": "Solo se permite una tecla. Quita las demás para guardar.",
   "Keybinds reset": "Asignaciones restablecidas",
   "Keyboard Right Stick down fallback (K by default).": "Alternativa con teclado para mover el stick derecho hacia abajo (K por defecto).",
   "Keyboard Right Stick left fallback (J by default).": "Alternativa con teclado para mover el stick derecho a la izquierda (J por defecto).",

@@ -481,6 +481,7 @@ export default {
   "Keybind removed": "Назначение удалено",
   "Keybind saved": "Назначение сохранено",
   "Keybinds": "Управление",
+  "Only one key allowed. Remove extra keys to save.": "Допускается только одна клавиша. Удалите лишние клавиши перед сохранением.",
   "Keybinds reset": "Назначения сброшены",
   "Keyboard Right Stick down fallback (K by default).": "Правый стик вниз с клавиатуры (по умолчанию K).",
   "Keyboard Right Stick left fallback (J by default).": "Правый стик влево с клавиатуры (по умолчанию J).",

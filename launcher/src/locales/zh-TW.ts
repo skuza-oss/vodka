@@ -475,6 +475,7 @@ export default {
   "Keybind removed": "已移除按鍵繫結",
   "Keybind saved": "按鍵繫結已儲存",
   "Keybinds": "按鍵設定",
+  "Only one key allowed. Remove extra keys to save.": "只能綁定一個按鍵。請移除多餘的按鍵後再儲存。",
   "Keybinds reset": "已重設按鍵繫結",
   "Keyboard Right Stick down fallback (K by default).": "鍵盤模擬右搖桿向下（預設 K）。",
   "Keyboard Right Stick left fallback (J by default).": "鍵盤模擬右搖桿向左（預設 J）。",

@@ -102,6 +102,10 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     }
     await setLanguage(code, null)
     assert.equal(t('Play'), catalog.Play)
+    assert.equal(
+      backendText('Handbrake accepts only one key. Remove extra bindings before saving.'),
+      'Handbrake · ' + catalog['Only one key allowed. Remove extra keys to save.'],
+    )
     assert.ok(backendText('Custom, up to 42 GB.').includes('42'))
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')

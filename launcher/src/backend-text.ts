@@ -43,6 +43,8 @@ export function backendText(source: string): string {
   if (/^Could not read a valid header from .*\. Check the game folder and verify the executable\.$/.test(source)) {
     return t('Check the game folder and verify the executable.')
   }
+  const singleKey = source.match(/^(\w+) accepts only one key\. Remove extra bindings before saving\.$/)
+  if (singleKey) return singleKey[1] + ' · ' + t('Only one key allowed. Remove extra keys to save.')
   let text = t(source)
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {

@@ -454,6 +454,7 @@ export default {
   "Keybind removed": "已移除按键绑定",
   "Keybind saved": "按键绑定已保存",
   "Keybinds": "按键绑定",
+  "Only one key allowed. Remove extra keys to save.": "只能绑定一个按键。请移除多余的按键后再保存。",
   "Keybinds reset": "已重置按键绑定",
   "Keyboard Right Stick down fallback (K by default).": "键盘模拟右摇杆向下（默认 K）。",
   "Keyboard Right Stick left fallback (J by default).": "键盘模拟右摇杆向左（默认 J）。",

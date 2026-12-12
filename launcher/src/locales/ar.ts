@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "أُزيل تعيين المفتاح",
   "Keybind saved": "حُفظ تعيين المفتاح",
   "Keybinds": "تعيينات المفاتيح",
+  "Only one key allowed. Remove extra keys to save.": "يُسمح بمفتاح واحد فقط. أزل المفاتيح الإضافية للحفظ.",
   "Keybinds reset": "أُعيد ضبط تعيينات المفاتيح",
   "Keyboard Right Stick down fallback (K by default).": "مفتاح بديل لتحريك العصا اليمنى لأسفل (K افتراضيًا).",
   "Keyboard Right Stick left fallback (J by default).": "مفتاح بديل لتحريك العصا اليمنى لليسار (J افتراضيًا).",

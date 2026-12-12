@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Tastenbelegung entfernt",
   "Keybind saved": "Tastenbelegung gespeichert",
   "Keybinds": "Tastenbelegung",
+  "Only one key allowed. Remove extra keys to save.": "Nur eine Taste ist zulässig. Entferne zusätzliche Tasten vor dem Speichern.",
   "Keybinds reset": "Tastenbelegung zurückgesetzt",
   "Keyboard Right Stick down fallback (K by default).": "Rechter Stick nach unten per Tastatur (Standard: K).",
   "Keyboard Right Stick left fallback (J by default).": "Rechter Stick nach links per Tastatur (Standard: J).",

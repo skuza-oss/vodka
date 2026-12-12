@@ -47,6 +47,19 @@ pub const ACTION_KEYS: &[&str] = &[
     "LookRight",
 ];
 
+/// The runtime parses these with key(input) instead of splitting a list.
+pub const SINGLE_KEY_ACTIONS: &[&str] = &[
+    "Headlights",
+    "QuickThrow",
+    "SwitchShoulder",
+    "Dive",
+    "VehicleAim",
+    "Handbrake",
+    "AircraftYawLeft",
+    "AircraftYawRight",
+    "RightStickMouse",
+];
+
 /// Newer native/vehicle/minigame action keys whose defaults are filled in when
 /// loading an older `bindings.ini` that didn't mention them at all.
 const BACKFILL_ACTIONS: &[&str] = &[
@@ -513,6 +526,11 @@ pub fn validate_and_normalize(mut b: Bindings) -> Result<Bindings> {
                 out.push(norm);
             }
         }
+        // Keep old files editable on load, but never write a list the runtime rejects.
+        ensure!(
+            out.len() <= 1 || !SINGLE_KEY_ACTIONS.contains(&canon),
+            "{canon} accepts only one key. Remove extra bindings before saving."
+        );
         normalized_keys.insert(canon.to_owned(), out);
     }
     b.keys = normalized_keys;
@@ -523,6 +541,10 @@ pub fn format_ini(b: &Bindings) -> String {
     let mut out = String::new();
     out.push_str("# Edit while the game is closed, or live via F10 -> Controls.\n");
     out.push_str("# Multiple keys for one button are separated by commas. Mouse1 = left, Mouse2 = right.\n");
+    out.push_str(&format!(
+        "# These actions accept only one key each: {}\n",
+        SINGLE_KEY_ACTIONS.join(", ")
+    ));
     out.push_str("# A-Z, 0-9, named keys (CapsLock, Shift, Ctrl, Alt, Mouse1..5, WheelUp/WheelDown, F1..F12,\n");
     out.push_str("# Num0..Num9, Arrows), or Windows virtual key codes such as 0xA2.\n");
     out.push_str("# Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F7 = first-person, F8 = auto-center, [/] = AimSensitivity\n");
@@ -740,6 +762,31 @@ mod tests {
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
+    }
+
+    #[test]
+    fn single_key_actions_remain_editable_but_cannot_save_multiple_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bindings.ini");
+        assert!(SINGLE_KEY_ACTIONS.contains(&"RightStickMouse"));
+        for &action in SINGLE_KEY_ACTIONS {
+            let original = format!("{action} = Alt, Z\nFocus = CapsLock, Mouse4\n");
+            fs::write(&path, &original).unwrap();
+            let mut b = load(&path).unwrap().bindings;
+            assert_eq!(b.keys[action], ["Alt", "Z"]);
+            let error = save(&path, b.clone()).unwrap_err();
+            assert!(error.to_string().contains(action));
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+            b.keys
+                .insert(action.to_owned(), vec!["z".into(), "Z".into()]);
+            let mut fixed = save(&path, b).unwrap().bindings;
+            assert_eq!(fixed.keys[action], ["Z"]);
+            assert_eq!(fixed.keys["Focus"], ["CapsLock", "Mouse4"]);
+            fixed.keys.get_mut(action).unwrap().clear();
+            save(&path, fixed).unwrap();
+            assert!(load(&path).unwrap().bindings.keys[action].is_empty());
+        }
     }
 
     #[test]

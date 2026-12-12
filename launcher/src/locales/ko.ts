@@ -463,6 +463,7 @@ export default {
   "Keybind removed": "키 할당 제거됨",
   "Keybind saved": "키 설정 저장됨",
   "Keybinds": "키 설정",
+  "Only one key allowed. Remove extra keys to save.": "키는 하나만 지정할 수 있습니다. 추가 키를 제거한 후 저장하세요.",
   "Keybinds reset": "키 설정 초기화됨",
   "Keyboard Right Stick down fallback (K by default).": "키보드 우스틱 아래 예비 키 (기본값 K).",
   "Keyboard Right Stick left fallback (J by default).": "키보드 우스틱 왼쪽 예비 키 (기본값 J).",

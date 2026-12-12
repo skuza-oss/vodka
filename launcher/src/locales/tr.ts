@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Tuş ataması kaldırıldı",
   "Keybind saved": "Tuş ataması kaydedildi",
   "Keybinds": "Tuş atamaları",
+  "Only one key allowed. Remove extra keys to save.": "Yalnızca bir tuşa izin verilir. Kaydetmek için fazla tuşları kaldırın.",
   "Keybinds reset": "Tuş atamaları sıfırlandı",
   "Keyboard Right Stick down fallback (K by default).": "Sağ çubuğu aşağı yönlendiren alternatif klavye tuşu (varsayılan: K).",
   "Keyboard Right Stick left fallback (J by default).": "Sağ çubuğu sola yönlendiren alternatif klavye tuşu (varsayılan: J).",

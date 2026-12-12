@@ -1927,6 +1927,7 @@ function renderKeybindsTab(): string {
       const rowsHtml = group.actions
         .map(action => {
           const bound = b.keys[action.key] ?? []
+          const single = boot.singleKeyActions.includes(action.key)
           const isCapturingHere = capturingBind?.action === action.key
           const pillsHtml = bound
             .map((token, idx) => {
@@ -1963,7 +1964,8 @@ function renderKeybindsTab(): string {
                 <p class="setting-desc">${tx(action.description)}</p>
               </div>
               <div class="setting-control-cell">
-                <div class="kb-pills">${pillsHtml}${addCaptureHtml}</div>
+                <div class="kb-pills">${pillsHtml}${single && bound.length ? '' : addCaptureHtml}</div>
+                ${single && bound.length > 1 ? `<strong role="alert">${tx('Only one key allowed. Remove extra keys to save.')}</strong>` : ''}
               </div>
             </div>`
         })

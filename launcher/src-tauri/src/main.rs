@@ -44,6 +44,7 @@ struct Bootstrap {
     config: Config,
     config_path: PathBuf,
     default_launch: LaunchOptions,
+    single_key_actions: &'static [&'static str],
     definitions: Vec<settings::Definition>,
     notice: Option<String>,
 }
@@ -60,6 +61,7 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
         config,
         config_path: state.base.join("launcher-config.json"),
         default_launch: LaunchOptions::default(),
+        single_key_actions: bindings::SINGLE_KEY_ACTIONS,
         definitions: settings::definitions(),
         notice,
     }

@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Atalho removido",
   "Keybind saved": "Atalho salvo",
   "Keybinds": "Atalhos",
+  "Only one key allowed. Remove extra keys to save.": "Apenas uma tecla é permitida. Remova as demais para salvar.",
   "Keybinds reset": "Atalhos redefinidos",
   "Keyboard Right Stick down fallback (K by default).": "Alternativa no teclado para mover o analógico direito para baixo (K por padrão).",
   "Keyboard Right Stick left fallback (J by default).": "Alternativa no teclado para mover o analógico direito para a esquerda (J por padrão).",

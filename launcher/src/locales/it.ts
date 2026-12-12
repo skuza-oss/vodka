@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Assegnazione rimossa",
   "Keybind saved": "Assegnazione salvata",
   "Keybinds": "Assegnazione tasti",
+  "Only one key allowed. Remove extra keys to save.": "È consentito un solo tasto. Rimuovi i tasti in più per salvare.",
   "Keybinds reset": "Assegnazioni ripristinate",
   "Keyboard Right Stick down fallback (K by default).": "Tasto alternativo per la levetta destra verso il basso (K di default).",
   "Keyboard Right Stick left fallback (J by default).": "Tasto alternativo per la levetta destra verso sinistra (J di default).",

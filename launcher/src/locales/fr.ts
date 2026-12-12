@@ -481,6 +481,7 @@ export default {
   "Keybind removed": "Attribution de touche supprimée",
   "Keybind saved": "Attribution de touche enregistrée",
   "Keybinds": "Commandes",
+  "Only one key allowed. Remove extra keys to save.": "Une seule touche est autorisée. Retirez les touches en trop pour enregistrer.",
   "Keybinds reset": "Commandes réinitialisées",
   "Keyboard Right Stick down fallback (K by default).": "Commande de secours au clavier pour orienter le joystick droit vers le bas (K par défaut).",
   "Keyboard Right Stick left fallback (J by default).": "Commande de secours au clavier pour orienter le joystick droit vers la gauche (J par défaut).",

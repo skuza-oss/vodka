@@ -367,6 +367,7 @@ export default {
   "Keybind removed": "Usunięto przypisanie",
   "Keybind saved": "Zapisano przypisanie",
   "Keybinds": "Przypisania klawiszy",
+  "Only one key allowed. Remove extra keys to save.": "Dozwolony jest tylko jeden klawisz. Usuń dodatkowe klawisze, aby zapisać.",
   "Keybinds reset": "Zresetowano przypisania klawiszy",
   "Keyboard Right Stick down fallback (K by default).": "Zastępuje wychylenie prawego drążka w dół (domyślnie K).",
   "Keyboard Right Stick left fallback (J by default).": "Zastępuje wychylenie prawego drążka w lewo (domyślnie J).",
