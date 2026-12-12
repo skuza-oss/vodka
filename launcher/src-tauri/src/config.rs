@@ -240,7 +240,9 @@ impl Config {
         let path = base.join("launcher-config.json");
         match fs::read(&path) {
             Ok(bytes) => {
-                let mut config: Self = serde_json::from_slice(&bytes)
+                // serde_json rejects a UTF-8 byte order mark, which Windows editors add.
+                let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                let mut config: Self = serde_json::from_slice(json)
                     .with_context(|| format!("Reading {}", path.display()))?;
                 let beside = env::current_exe()
                     .ok()
@@ -540,6 +542,20 @@ mod tests {
             assert_eq!(config.launch.game_language, "auto");
             config.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn loads_a_config_saved_with_a_utf8_bom() {
+        // Windows PowerShell and older Notepad write UTF-8 with a byte order mark.
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("launcher-config.json"),
+            "\u{feff}{\"language\":\"de\",\"launch\":{\"console\":\"series-x\"}}",
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        assert_eq!(loaded.language, "de");
+        assert_eq!(loaded.launch.console, "series-x");
     }
 
     #[test]
