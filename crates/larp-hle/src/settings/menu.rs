@@ -1,4 +1,4 @@
-//! The settings menu over the game: toggled with F10, driven by a pad's
+//! The settings menu over the game: toggled with F10 or a controller chord, driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
@@ -178,6 +178,17 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+
+    // A controller toggle has no raw virtual key. Let it close the menu
+    // during capture and while waiting for a new binding to be released.
+    if s.menu.open
+        && (s.menu.rebind.is_some() || s.menu.rebind_swallow)
+        && held & !s.menu.held & TOGGLE != 0
+    {
+        close(s);
+        s.menu.held = held;
+        return true;
+    }
 
     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
     if s.menu.open

@@ -1218,7 +1218,9 @@ mod tests {
             assert!(input(action, true));
             input(0, false);
         };
-        press(TOGGLE);
+        assert!(input(TOGGLE, true));
+        assert!(input(TOGGLE, true));
+        assert!(input(0, false));
         press(CONFIRM);
         press(RIGHT);
         press(CONFIRM);
@@ -1233,7 +1235,13 @@ mod tests {
         assert_eq!(state().as_ref().unwrap().opts[0].running, off);
         assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));
 
-        press(TOGGLE);
+        // The shoulder shortcut also holds both page buttons when it closes the menu.
+        let chord = TOGGLE | PREV_PAGE | NEXT_PAGE;
+        assert!(input(chord, true));
+        assert!(input(chord, true));
+        assert!(input(PREV_PAGE, true));
+        assert!(input(0, true));
+        assert!(!input(0, false));
         *state() = None;
         larp_gpu::rr::ask(None);
         std::fs::remove_file(path).unwrap();
