@@ -183,6 +183,17 @@ impl<'a> Lower<'a> {
                 self.i32_of(v)?
             }
         };
+        // Validate, trace and sample the same clamped interval in both traversal paths.
+        // An ordered comparison preserves NaN for rejection and turns -0 into +0.
+        let tmin_bits = if matches!(site.tmin, Tmin::Const(f) if !f.is_sign_negative()) {
+            tmin_bits
+        } else {
+            let t = self.as_float(tmin_bits);
+            let zero = self.s.m.f32(0);
+            let non_positive = self.s.m.cmp(self.cur, pred::OLE, t, zero);
+            let zero_bits = self.s.m.i32(0);
+            self.s.m.select(self.cur, non_positive, zero_bits, tmin_bits)
+        };
         bits.push(tmin_bits);
         let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
         Ok(Ray {
