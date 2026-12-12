@@ -535,7 +535,11 @@ fn stage_file(dest: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
         .with_context(|| format!("Creating temp file in {}", parent.display()))?;
     temp.write_all(bytes)
         .with_context(|| format!("Writing {}", dest.display()))?;
-    temp.flush()?;
+    // On disk before it takes the installed file's name: a rename can
+    // outlive a power cut that the bytes behind it do not.
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("Writing {}", dest.display()))?;
     Ok(temp)
 }
 
@@ -663,7 +667,8 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
             .with_context(|| format!("Staging {}", staged.display()))?;
         f.write_all(new_bytes)
             .with_context(|| format!("Writing {}", staged.display()))?;
-        f.flush()?;
+        f.sync_all()
+            .with_context(|| format!("Writing {}", staged.display()))?;
     }
 
     if backup.exists() {
