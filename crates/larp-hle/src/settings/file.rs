@@ -5,6 +5,9 @@
 use larp_game::settings::{Page, SETTINGS, Setting, When};
 
 pub(super) struct File {
+    /// The file starts with a byte order mark (Notepad writes one, and the
+    /// launcher keeps it): no part of the first line, and kept on writing.
+    bom: bool,
     lines: Vec<String>,
 }
 
@@ -37,7 +40,12 @@ pub(super) fn section(page: Page) -> &'static str {
 
 impl File {
     pub(super) fn parse(text: &str) -> File {
+        let (bom, text) = match text.strip_prefix('\u{feff}') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
         File {
+            bom,
             lines: text.lines().map(str::to_owned).collect(),
         }
     }
@@ -99,7 +107,8 @@ impl File {
     }
 
     pub(super) fn text(&self) -> String {
-        let mut text = self.lines.join("\n");
+        let mut text = String::from(if self.bom { "\u{feff}" } else { "" });
+        text.push_str(&self.lines.join("\n"));
         text.push('\n');
         text
     }

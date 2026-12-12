@@ -1197,6 +1197,24 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        use larp_game::settings::Page;
+        // As Notepad saves it, and as the launcher keeps it.
+        let mut f = file::File::parse("\u{feff}hdr = on\n[picture]\nb = 1\n");
+        let first = f.entries().next().map(|e| (e.line, e.key.to_owned(), e.value.to_owned()));
+        assert_eq!(first, Some((1, "hdr".to_owned(), "on".to_owned())));
+        assert_eq!(f.strays().count(), 0);
+        f.set("hdr", "off", Page::Picture);
+        assert_eq!(f.text(), "\u{feff}hdr = off\n[picture]\nb = 1\n");
+
+        let mut f = file::File::parse("\u{feff}[picture]\na = 1\n");
+        f.set("b", "2", Page::Picture);
+        assert_eq!(f.text(), "\u{feff}[picture]\na = 1\nb = 2\n");
+        assert_eq!(file::File::parse("\u{feff}; comment\n").strays().count(), 0);
+        assert_eq!(file::File::parse("a = 1\n").text(), "a = 1\n");
+    }
+
+    #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
         let def = SETTINGS.iter().find(|setting| setting.target == Target::RayReconstruction).unwrap();
         let path = std::env::temp_dir().join(format!("larp-rr-menu-{}.ini", std::process::id()));
