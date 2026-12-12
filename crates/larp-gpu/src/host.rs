@@ -6661,6 +6661,20 @@ fn coalesce_sends() -> bool {
     })
 }
 
+fn early_sends_signal() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("LARP_EARLY_SENDS_SIGNAL").is_some_and(|v| v == "1")
+            && crate::queues::for_kind(D3D12_COMMAND_LIST_TYPE_COMPUTE.0 as u32)
+                == crate::queues::COMPUTE
+    })
+}
+
+fn split_sends(enabled: bool, uploads: usize, lists: usize, ends: &[usize]) -> bool {
+    // A leading empty group already signals immediately after the prepended uploads.
+    enabled && uploads != 0 && ends.first().copied().unwrap_or(lists) != 0
+}
+
 /// Closed helper command lists built during a `GRAPHICS` submission that will
 /// be prepended into its `ExecuteCommandLists` call to avoid separate
 /// `ExecuteCommandLists` (`vkQueueSubmit`) round-trips.
@@ -9805,6 +9819,14 @@ impl Host {
         self.ordered[queue].fetch_max(other, Ordering::AcqRel).max(other)
     }
 
+    // Both dependencies use the same fence. The earlier wait adds no ordering.
+    fn list_wait(shared: u64, untold: Option<(u64, [u32; 2])>) -> (u64, usize) {
+        match untold {
+            Some((latest, _)) if latest > shared => (latest, crate::queues::WHY_UNTOLD),
+            _ => (shared, crate::queues::WHY_SHARED),
+        }
+    }
+
     /// Before a graphics queue submission's lists (what they touch `g`) go
     /// to the card: behind each compute flight in the air they share
     /// something with ([`meet`]), behind every compute flight if the
@@ -9820,9 +9842,9 @@ impl Host {
         else {
             return;
         };
-        self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
-        if let Some((latest, found)) = untold {
-            let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+        let (value, why) = Self::list_wait(shared, untold);
+        let waited = self.order(GRAPHICS, value, why) && why == crate::queues::WHY_UNTOLD;
+        if let Some((_, found)) = untold {
             crate::queues::untold_textures(GRAPHICS, found, waited);
         }
     }
@@ -9861,9 +9883,9 @@ impl Host {
         raise(self.sends_at.load(Ordering::Acquire), crate::queues::WHY_SEND);
         let mut found = [0; 2];
         if let Some((shared, untold)) = self.flights(GRAPHICS, floor, |flights, waited| across(COMPUTE, c, flights, waited, floor)) {
-            raise(shared, crate::queues::WHY_SHARED);
-            if let Some((latest, textures)) = untold {
-                raise(latest, crate::queues::WHY_UNTOLD);
+            let (value, why) = Self::list_wait(shared, untold);
+            raise(value, why);
+            if let Some((_, textures)) = untold {
                 found = textures;
             }
         }
@@ -10609,7 +10631,19 @@ impl Host {
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
         }
-        // The first graphics group signals after the prepended helper lists.
+        // Keep the batch's copy wait ahead of the uploads when signalling them separately.
+        if let Some(prelude) = &mut prelude_sends
+            && split_sends(
+                early_sends_signal(),
+                prelude.lists.len(),
+                lists.len(),
+                &ends,
+            )
+        {
+            self.behind_copies(queue);
+            self.flush_prelude_sends(prelude);
+        }
+        // The first graphics group signals after any remaining prepended helper lists.
         let defer_sends_signal = if prelude_sends.as_ref().is_some_and(|prelude| !prelude.is_empty()) {
             self.sends_made.swap(false, Ordering::Relaxed)
         } else {
@@ -16867,6 +16901,24 @@ mod lazy_touch_and_submit_tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn list_wait_covers_both_dependencies_and_prefers_shared_on_ties() {
+        use crate::queues::{WHY_SHARED, WHY_UNTOLD};
+        for shared in [0, 1, 7, u64::MAX] {
+            for latest in [0, 1, 7, u64::MAX] {
+                let untold = (latest != 0).then_some((latest, [1, 0]));
+                let (value, why) = Host::list_wait(shared, untold);
+                assert_eq!(value, shared.max(latest));
+                let expected = if value == shared {
+                    WHY_SHARED
+                } else {
+                    WHY_UNTOLD
+                };
+                assert_eq!(why, expected);
+            }
+        }
+    }
+
+    #[test]
     fn meet_orders_cross_queue_rt_writes_without_serializing_non_rt_work() {
         let none = Touch::default();
         let read = Touch { rt_read: true, ..Touch::default() };
@@ -17057,7 +17109,21 @@ mod in_air_seqlock_tests {
 
 #[cfg(test)]
 mod prelude_sends_tests {
-    use super::prepend_batch;
+    use super::{prepend_batch, split_sends};
+
+    #[test]
+    fn early_signal_separates_uploads_from_the_first_graphics_group() {
+        assert!(split_sends(true, 2, 3, &[]));
+        assert!(split_sends(true, 2, 3, &[1, 3]));
+        assert!(!split_sends(false, 2, 3, &[1, 3]));
+    }
+
+    #[test]
+    fn early_signal_skips_empty_batches_and_existing_upload_boundaries() {
+        assert!(!split_sends(true, 0, 3, &[]));
+        assert!(!split_sends(true, 2, 0, &[]));
+        assert!(!split_sends(true, 2, 3, &[0, 0, 2]));
+    }
 
     #[test]
     fn prepend_batch_preserves_order_and_shifts_group_ends() {

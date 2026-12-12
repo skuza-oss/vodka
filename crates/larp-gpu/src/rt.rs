@@ -2966,9 +2966,48 @@ fn compactable_after_build(flags: u32, updating: bool, prev_compactable: bool) -
     flags & ALLOW_COMPACTION != 0 || (updating && prev_compactable)
 }
 
+fn compaction_buffer<T>(
+    buffer: &std::cell::OnceCell<Option<T>>,
+    flags: u32,
+    allocate: impl FnOnce() -> Option<T>,
+) -> Option<&T> {
+    if flags & ALLOW_COMPACTION == 0 {
+        return None;
+    }
+    buffer.get_or_init(allocate).as_ref()
+}
+
 #[cfg(test)]
 mod compaction_tests {
-    use super::{ALLOW_COMPACTION, compactable_after_build};
+    use super::{ALLOW_COMPACTION, compactable_after_build, compaction_buffer, update_compatible};
+
+    #[test]
+    fn only_full_builds_request_the_shared_compaction_buffer() {
+        let buffer = std::cell::OnceCell::new();
+        let requested = 0x21 | ALLOW_COMPACTION;
+        let existing = (false, true, 0x01, 42);
+        assert!(update_compatible(existing, false, requested, 42));
+        let refit = requested & !ALLOW_COMPACTION;
+        assert_eq!(compaction_buffer(&buffer, refit, || panic!()), None);
+        assert!(!update_compatible(existing, false, requested, 43));
+        let rebuild = requested & !0x20;
+        assert_eq!(compaction_buffer(&buffer, rebuild, || Some(7)), Some(&7));
+        assert_eq!(compaction_buffer(&buffer, refit, || panic!()), None);
+        assert_eq!(compaction_buffer(&buffer, rebuild, || panic!()), Some(&7));
+    }
+
+    #[test]
+    fn compaction_allocation_failure_applies_to_the_whole_batch() {
+        let buffer = std::cell::OnceCell::new();
+        assert_eq!(
+            compaction_buffer(&buffer, ALLOW_COMPACTION, || None::<u64>),
+            None
+        );
+        assert_eq!(
+            compaction_buffer(&buffer, ALLOW_COMPACTION, || panic!()),
+            None
+        );
+    }
 
     #[test]
     fn in_place_update_preserves_prior_compactability() {
@@ -3551,12 +3590,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
-    // A qword of the call's post-build buffer for each structure built with ALLOW_COMPACTION
-    // (one taken by a structure skipped below stays unused).
-    let post = {
-        let compactable = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
-        (compactable > 0).then(|| post_build(compactable)).flatten()
-    };
+    // An incompatible update can still become a full build and need a qword.
+    let max_slots = jobs
+        .iter()
+        .filter(|j| j.flags & ALLOW_COMPACTION != 0)
+        .count() as u64;
+    let post = std::cell::OnceCell::new();
     let mut slots = 0u32;
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
@@ -3612,7 +3651,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let instance_descs = instances.map_or(0, |t| t.0);
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             let info = job.info;
-            let compactable = flags & ALLOW_COMPACTION != 0;
+            let post_for_job = compaction_buffer(&post, flags, || post_build(max_slots));
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
@@ -3724,7 +3763,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 range
             };
             // Its compacted size's qword.
-            let slot = post.as_ref().filter(|_| compactable).map(|p| {
+            let slot = post_for_job.map(|p| {
                 slots += 1;
                 (p.clone(), slots - 1)
             });
@@ -3822,6 +3861,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
         }
     }
+    let post = post.into_inner().flatten().filter(|_| slots != 0);
     if descs.is_empty() {
         // A prepared instance array can still be visible to later title work.
         if !instances_prepared.arrays.is_empty() {
