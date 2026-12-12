@@ -35,6 +35,8 @@ If the mouse pointer stays visible while you use a controller, try setting `LARP
 
 Keep `vodka-launcher.exe` beside `vodka.exe`. Open the launcher, choose your game folder and install any missing files under **Runtimes**. Set graphics options on **Play** and remap keys in **Settings → Controls**. Changes save automatically. The launcher requires Microsoft Edge WebView2.
 
+To start the game from the desktop, go to **Settings → Game & Paths → Quick Play** and select **Create shortcut**. The shortcut runs `vodka-launcher.exe --play` with your saved settings and minimizes the launcher for that session. If the game paths are invalid, the launcher stays open so you can correct them.
+
 ### Command line
 
 Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.

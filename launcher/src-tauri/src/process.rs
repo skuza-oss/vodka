@@ -614,6 +614,27 @@ impl Output {
     }
 }
 
+// Two shortcut invocations have separate runners. Keep the file in place so
+// a later launch always locks the same file, including after an abrupt exit.
+fn quick_play_session(config: &mut Config) -> Result<File> {
+    let data = config::data_dir(&config.paths.data_dir)?;
+    fs::create_dir_all(&data)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join(".vodka-quick-play.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            anyhow::bail!("Quick Play is already running for this data folder.")
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    config.launch.auto_minimize = true;
+    Ok(lock)
+}
+
 impl Runner {
     pub fn busy(&self) -> bool {
         self.active.lock().unwrap().kind.is_some()
@@ -636,14 +657,18 @@ impl Runner {
         &self,
         app: AppHandle,
         base: &Path,
-        config: Config,
+        mut config: Config,
         kind: Kind,
         changes: Values,
+        quick_play: bool,
     ) -> Result<()> {
         let mut active = self.active.lock().unwrap();
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
+        let session = (quick_play && kind == Kind::Play)
+            .then(|| quick_play_session(&mut config))
+            .transpose()?;
         let first = prepare_command(&config, &root, kind)?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
@@ -681,6 +706,7 @@ impl Runner {
                 config.paths.larp_exe.display()
             ));
             let result = runner.run(first, &config, &root, &mut output);
+            drop(session);
             if kind == Kind::Play && config.launch.auto_minimize {
                 if let Some(window) = output.app.get_webview_window("main") {
                     let _ = window.unminimize();
@@ -1115,6 +1141,27 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_play_excludes_competing_launches_for_the_same_data_folder() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut config = Config::default();
+        config.paths.data_dir = dir.path().join("data");
+        config.launch.auto_minimize = false;
+        let mut other = config.clone();
+        let session = quick_play_session(&mut config)?;
+        assert!(config.launch.auto_minimize);
+        assert_eq!(
+            quick_play_session(&mut other).unwrap_err().to_string(),
+            "Quick Play is already running for this data folder."
+        );
+        assert!(!other.launch.auto_minimize);
+        other.paths.data_dir = dir.path().join("other");
+        drop(quick_play_session(&mut other)?);
+        drop(session);
+        drop(quick_play_session(&mut config)?);
+        Ok(())
+    }
 
     #[test]
     fn breakpoint_hints_require_the_actual_game_fault_site() {

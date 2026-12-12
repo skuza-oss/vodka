@@ -2233,6 +2233,15 @@ function drawSettingsTabContent(): void {
           ${gameTabPathKeys.map(renderPathSettingRow).join('')}
           <div class="setting-row">
             <div class="setting-info">
+              <div class="setting-label-row"><span class="setting-label">${tx('Quick Play')}</span></div>
+              <p class="setting-desc">${tx('Start the game from your desktop with saved settings. The launcher minimizes while you play.')}</p>
+            </div>
+            <div class="setting-control-cell">
+              <button type="button" class="btn sm" data-action="create-quick-play">${icons.play}<span>${tx('Create shortcut')}</span></button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
               <div class="setting-label-row">
                 <span class="setting-label">${tx('NVIDIA Driver Shader Profile')}</span>
               </div>
@@ -2890,7 +2899,7 @@ function wireConsoleScroll(): void {
  * Backend Data Sync & IPC Actions
  * ============================================================================ */
 
-async function refreshReady(): Promise<void> {
+async function refreshReady(): Promise<boolean> {
   const allKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings', 'shaderReplace']
   const requiredKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir']
   const snapshot = allKeys.map(k => config.paths[k])
@@ -2899,7 +2908,7 @@ async function refreshReady(): Promise<void> {
     allKeys.map((key, i) => invoke<void>('check_path', { key, path: snapshot[i] })),
   )
 
-  if (allKeys.some((k, i) => config.paths[k] !== snapshot[i])) return
+  if (allKeys.some((k, i) => config.paths[k] !== snapshot[i])) return false
 
   const wasReady = ready
   allKeys.forEach((key, i) => {
@@ -2933,6 +2942,7 @@ async function refreshReady(): Promise<void> {
   } else {
     updateChrome()
   }
+  return ready
 }
 
 async function refreshSettings(report = false): Promise<void> {
@@ -3008,7 +3018,7 @@ async function pickPath(key: keyof Paths | 'mfgUnlocker'): Promise<void> {
   if (typeof chosen === 'string') await changePath(key, chosen)
 }
 
-async function launchProcess(kind: ProcessKind): Promise<void> {
+async function launchProcess(kind: ProcessKind, quickPlay = false): Promise<void> {
   if (isBusyProcess() || runtimeBusy) return
   if (kind === 'play' && !ready) return
   starting = true
@@ -3019,7 +3029,7 @@ async function launchProcess(kind: ProcessKind): Promise<void> {
   try {
     await flushSettingWrites()
     await Promise.all([configQueue, settingsQueue])
-    await invoke<void>('start_process', { config, kind, changes: {} })
+    await invoke<void>('start_process', { config, kind, changes: {}, quickPlay })
   } catch (error) {
     telemetry.startedAt = null
     setNotice(error, true)
@@ -3559,6 +3569,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       settingsTab = 'graphics'
       selectTab('Settings')
       break
+    case 'create-quick-play': {
+      if (triggerBtn) triggerBtn.disabled = true
+      try {
+        const path = await invoke<string>('create_quick_play')
+        setNotice(t('Shortcut created at {0}', path))
+      } catch (error) {
+        setNotice(t('Could not create the shortcut. Existing files were kept. {0}', String(error)), true)
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false
+      }
+      break
+    }
     case 'hero-play':
     case 'topbar-launch':
       if (process?.active) await stopProcess()
@@ -4525,7 +4547,12 @@ async function main(): Promise<void> {
     setNotice(boot.notice + '\n' + boot.configPath, true)
   }
 
-  void refreshReady()
+  if (boot.quickPlay && !boot.notice) {
+    if (await refreshReady()) await launchProcess('play', true)
+    else setNotice(t('Check your game paths in Settings before using Quick Play.'), true)
+  } else {
+    void refreshReady()
+  }
   void refreshSettings()
   void refreshBindings()
   if (config.paths.larpExe) {
