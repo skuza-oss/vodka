@@ -30,8 +30,9 @@ function Assert-PackageFailure([string]$Pattern) {
 try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
+    $linuxFiles = @('linux/common.sh', 'linux/setup.sh', 'linux/run.sh', 'linux/config.example.env')
     foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
-        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt')) {
+        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt') + $linuxFiles) {
         Set-FixtureFile $file 'fixture'
     }
     $package = 'name = "larp-launcher"' + "`n" + 'version = "1.2.3"'
@@ -75,6 +76,10 @@ try {
     if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
+        $linuxEntries = @($archive.Entries.FullName -like 'linux/*')
+        if (Compare-Object -ReferenceObject $linuxFiles -DifferenceObject $linuxEntries) {
+            throw "Unexpected packaged Linux files: $linuxEntries"
+        }
         $shaders = @($archive.Entries.FullName -like 'shader-replace/*')
         if ($shaders.Count -ne 1 -or $shaders[0] -ne 'shader-replace/bbbbbbbbbbbbbbbb.compute.dxil') {
             throw "Unexpected packaged shaders: $shaders"

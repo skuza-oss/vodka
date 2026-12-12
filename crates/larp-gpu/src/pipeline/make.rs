@@ -2239,44 +2239,49 @@ fn workers() -> bool {
     *RUNNING.get_or_init(|| {
         let mut running = false;
         let (steady, while_held) = worker_count();
+        // vkd3d's DXIL-to-SPIR-V compiler can recurse beyond Rust's default stack.
+        let stack_mb = std::env::var("LARP_WORKER_STACK_MB")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| if crate::host::on_wine() { 64 } else { 0 });
         for i in 0..while_held {
-            let spawned = std::thread::Builder::new()
-                .name(format!("larp-pipelines-{i}"))
-                .spawn(move || {
-                    crate::host::disable_thread_power_throttling();
-                    // Its blobs wait for room in the writers' queue; a
-                    // title thread's do not (`super::blobs::queue`).
-                    super::blobs::waits_for_room();
-                    let mut current_bulk = None;
-                    sync_worker_priority(bulk_building(), &mut current_bulk);
-                    loop {
-                        if leaves(i, steady, startup_active()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
-                        let bulk = bulk_building();
-                        sync_worker_priority(bulk, &mut current_bulk);
-                        if !bulk {
-                            sync_driver_compiler_priority(false);
-                        } else {
-                            wait_for_commit_headroom(i);
-                        }
-                        let asked = Instant::now();
-                        let Some(p) = next(i, steady) else {
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        };
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
+            let builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
+            let builder = if stack_mb == 0 { builder } else { builder.stack_size(stack_mb.min(1024) << 20) };
+            let spawned = builder.spawn(move || {
+                crate::host::disable_thread_power_throttling();
+                // Its blobs wait for room in the writers' queue; a
+                // title thread's do not (`super::blobs::queue`).
+                super::blobs::waits_for_room();
+                let mut current_bulk = None;
+                sync_worker_priority(bulk_building(), &mut current_bulk);
+                loop {
+                    if leaves(i, steady, startup_active()) {
+                        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
+                        WORKERS.fetch_sub(1, Ordering::Relaxed);
+                        return;
                     }
-                });
+                    let bulk = bulk_building();
+                    sync_worker_priority(bulk, &mut current_bulk);
+                    if !bulk {
+                        sync_driver_compiler_priority(false);
+                    } else {
+                        wait_for_commit_headroom(i);
+                    }
+                    let asked = Instant::now();
+                    let Some(p) = next(i, steady) else {
+                        WORKERS.fetch_sub(1, Ordering::Relaxed);
+                        return;
+                    };
+                    let began = Instant::now();
+                    BUSY.fetch_add(1, Ordering::Relaxed);
+                    p.make();
+                    BUSY.fetch_sub(1, Ordering::Relaxed);
+                    let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+                    WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+                    WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+                    finished();
+                }
+            });
             if let Err(e) = spawned {
                 tracing::warn!(error = %e, "host pipeline workers: one not started");
             } else {

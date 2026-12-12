@@ -103,11 +103,11 @@ fn main() {
     // SSE4.1: MSVC compiles the intrinsics with no flag (they run only where the processor has them, by the run-time
     // check); other compilers need `-msse4.1`, on those files only.
     if !sse41.is_empty() {
-        if msvc {
+        let mut b = cc::Build::new();
+        setup(&mut b);
+        if msvc && !b.get_compiler().is_like_clang_cl() {
             common.extend(sse41);
         } else {
-            let mut b = cc::Build::new();
-            setup(&mut b);
             b.flag("-msse4.1").files(&sse41).compile("larp_opus_sse41");
         }
     }
