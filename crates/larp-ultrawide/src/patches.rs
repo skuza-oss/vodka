@@ -456,10 +456,16 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
         p.push((MENU_CAVE, vec![0; cave.len()], cave));
         entry = Some(MENU_CAVE);
     }
-    if let (Some(k), Some(at)) = (hud_k(o), hud_at) {
-        let (code, mut sites) = hud_stubs(rx, ry, k, at);
-        p.push((at, vec![0; code.len()], code));
-        p.append(&mut sites);
+    if let Some(at) = hud_at {
+        if let Some(k) = hud_k(o) {
+            let (code, mut sites) = hud_stubs(rx, ry, k, at);
+            p.push((at, vec![0; code.len()], code));
+            p.append(&mut sites);
+        } else {
+            // No HUD scaling (k = 1): the UI is still a centered 16:9 stage, so the pause map's cursor ring is
+            // drawn at stage + ox while the game reads raw window px. The map's remap has to run on its own.
+            pause_map_only(rx, ry, at, &mut p);
+        }
     }
     if let Some(e) = entry {
         let mut j = vec![0xe9];
@@ -500,6 +506,11 @@ fn hud_k(o: &Options) -> Option<f64> {
     // can't be wider or taller than 16384 (the largest 2D texture), so very wide screens get a slightly larger UI.
     let k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
     ((k - 1.0).abs() > 1e-3).then_some(k)
+}
+
+/// X offset of the centered 16:9 UI stage inside the output (0 on 16:9 or narrower screens).
+fn stage_ox(rx: u32, ry: u32) -> f64 {
+    ((rx as f64 - ry as f64 * 16.0 / 9.0) / 2.0).max(0.0)
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.
@@ -749,6 +760,17 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
     a.l("map_s");
     for v in [s, s, 1.0, 1.0] { a.c.extend(f32b(v)); }
     a.l("map_is").c.extend(f32b(1.0 / s));
+}
+
+/// The pause map's cursor/reader remap without the HUD scale stubs: with k = 1 (a 4K-proportioned UI, e.g. 5120x2160
+/// at the default `hud_scale`) the HUD page holds nothing but this code, so both sizes are the native one.
+fn pause_map_only(rx: u32, ry: u32, at: usize, p: &mut Vec<Patch>) {
+    let mut a = Asm { at, c: vec![], labels: vec![], fix: vec![] };
+    pause_map(&mut a, p, (rx, ry), (rx, ry));
+    a.resolve();
+    assert!(a.c.len() <= HUD_MEM);
+    eprintln!("uw: pause map cursor remap without HUD scaling (ox = {:.0})", stage_ox(rx, ry));
+    p.push((at, vec![0; a.c.len()], a.c.clone()));
 }
 
 /// Fresh executable memory within rel32 reach above the game image.
@@ -1094,7 +1116,7 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
-                if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
+                if !hud_tried && (hud_k(&o).is_some() || o.res.is_some_and(|(rx, ry)| stage_ox(rx, ry) > 0.5)) && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
                     if hud_mem.is_none() { eprintln!("uw: no memory near the game for the HUD scale"); }
