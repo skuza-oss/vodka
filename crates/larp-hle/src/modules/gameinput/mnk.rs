@@ -299,11 +299,47 @@ impl Default for VehicleSettings {
     }
 }
 
+/// What the mouse wheel does for the zoom controls (`WheelZoom`, `crate::native_actions`):
+/// binoculars, cameras and scopes that zoom with the console's stick or buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WheelZoom {
+    /// The wheel never presses a zoom control.
+    Off,
+    /// The wheel presses the zoom controls only where it does not cycle weapons (the on-foot
+    /// weapon switch off or disabled by the game). Through binoculars and scopes the game
+    /// keeps the switch on, so this rarely zooms there.
+    Auto,
+    /// The wheel presses them everywhere, beside the weapon switch: the default. Through
+    /// binoculars and scopes the game reads the zoom and not the switch; on foot, the other way.
+    #[default]
+    Always,
+}
+
+impl WheelZoom {
+    fn parse(input: &str) -> Option<Self> {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "auto" | "1" | "on" | "true" | "yes" => Some(Self::Auto),
+            "always" | "2" => Some(Self::Always),
+            "off" | "0" | "false" | "no" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Always => "always",
+        }
+    }
+}
+
 /// Surgical native RAGE action bridge settings (`crate::native_actions`), from `bindings.ini`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NativeActionSettings {
     pub enabled: bool,
     pub wheel_weapon_switch: bool,
+    pub wheel_zoom: WheelZoom,
     pub headlights: u8,
     pub quick_throw: u8,
     pub switch_shoulder: u8,
@@ -316,6 +352,7 @@ impl Default for NativeActionSettings {
         Self {
             enabled: true,
             wheel_weapon_switch: true,
+            wheel_zoom: WheelZoom::Always,
             headlights: b'H',
             quick_throw: b'G',
             switch_shoulder: b'X',
@@ -390,6 +427,7 @@ KeyboardDriving = 1
 VehicleAutoCenter = auto
 NativeActions = 1
 WheelWeaponSwitch = 1
+WheelZoom = always
 Headlights = H
 QuickThrow = G
 SwitchShoulder = X
@@ -734,6 +772,10 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("WheelWeaponSwitch") || out.eq_ignore_ascii_case("wheel_weapon_switch") {
             b.native_actions.wheel_weapon_switch = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("WheelZoom") || out.eq_ignore_ascii_case("wheel_zoom") {
+            b.native_actions.wheel_zoom = WheelZoom::parse(input).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("Headlights") || out.eq_ignore_ascii_case("headlights") {
@@ -2624,6 +2666,7 @@ mod tests {
         let b = parse(DEFAULT_BINDINGS_INI).expect("default bindings parse");
         assert!(b.native_actions.enabled);
         assert!(b.native_actions.wheel_weapon_switch);
+        assert_eq!(b.native_actions.wheel_zoom, WheelZoom::Always);
         assert_eq!(b.native_actions.headlights, b'H');
         assert_eq!(b.native_actions.quick_throw, b'G');
         assert_eq!(b.native_actions.switch_shoulder, b'X');
@@ -2681,6 +2724,21 @@ mod tests {
             .expect("native actions off parses");
         assert!(!off.native_actions.enabled);
         assert!(!off.native_actions.wheel_weapon_switch);
+        // No `WheelZoom` line: the default.
+        assert_eq!(off.native_actions.wheel_zoom, WheelZoom::Always);
+        for (text, want) in [
+            ("WheelZoom = auto", WheelZoom::Auto),
+            ("WheelZoom = 1", WheelZoom::Auto),
+            ("WheelZoom = Always", WheelZoom::Always),
+            ("wheel_zoom = 2", WheelZoom::Always),
+            ("WheelZoom = off", WheelZoom::Off),
+            ("WheelZoom = 0", WheelZoom::Off),
+        ] {
+            let parsed = parse(text).expect("WheelZoom parses");
+            assert_eq!(parsed.native_actions.wheel_zoom, want, "{text}");
+            assert_eq!(WheelZoom::parse(want.as_str()), Some(want));
+        }
+        assert!(parse("WheelZoom = sideways").is_err());
         let off_aim_x = eval_pad(
             &off,
             |vk| vk == 2 || vk == b'X',
