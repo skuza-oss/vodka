@@ -281,7 +281,7 @@ pub(super) use sampler::{drawn, off_present};
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Uses
 /// `select_nth_unstable_by` for the mean duration of the slowest fraction.
-pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
+pub(crate) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
     let count = times.len();
     if count < 100 {
         return None;

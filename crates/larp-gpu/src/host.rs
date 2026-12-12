@@ -24,8 +24,9 @@ use crate::askwhy::{Ask, Who};
 use crate::hostmem::Pool;
 
 mod cardwait;
-mod sweepfree;
+mod framebench;
 pub(crate) mod sendprep;
+mod sweepfree;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -14158,13 +14159,17 @@ impl Plots {
     }
 }
 
+static BENCH_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BENCH_INVALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
     since: std::time::Instant,
     frames: u32,
-    #[cfg(feature = "diagnostics")]
-    copy_stats_frames: u64,
+    report_frames: u64,
+    benchmark: bool,
+    bench: Option<framebench::Window>,
     drawn: u64,
     logged: std::time::Instant,
     /// When the frame before was presented, and the times between
@@ -14183,8 +14188,9 @@ impl Meter {
         Meter {
             since: now,
             frames: 0,
-            #[cfg(feature = "diagnostics")]
-            copy_stats_frames: 0,
+            report_frames: 0,
+            benchmark: std::env::var_os("LARP_FRAME_BENCH").is_some_and(|v| v == "1"),
+            bench: None,
             drawn: crate::draw::drawn(),
             logged: now,
             presented: None,
@@ -14236,6 +14242,26 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
+            if self.benchmark {
+                if BENCH_INVALID.swap(false, Ordering::Relaxed) {
+                    if self.bench.take().is_some() {
+                        tracing::warn!(
+                            "frame budget: present failed or occluded, press F11 to restart"
+                        );
+                    }
+                } else if BENCH_START.swap(false, Ordering::Relaxed) {
+                    let size = SWAPCHAIN_SIZE.load(Ordering::Acquire);
+                    tracing::info!(
+                        width = size >> 32,
+                        height = size as u32,
+                        dlss_ratio = ?crate::dlss::render_ratio(),
+                        "frame budget: warming up for 15 seconds"
+                    );
+                    self.bench = Some(framebench::Window::start(crate::frame::current()));
+                } else if let Some(window) = &mut self.bench {
+                    window.frame(crate::frame::current(), dt_us);
+                }
+            }
             let thresh = hitch_threshold_us();
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::holding_input() {
                 // Samples overlap across workers and nested waits. They
@@ -14263,10 +14289,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
-        #[cfg(feature = "diagnostics")]
-        {
-            self.copy_stats_frames += 1;
-        }
+        self.report_frames += 1;
         self.plots.frame();
         crate::list::thin_frame(now);
         crate::overlay::perf::frame();
@@ -14442,7 +14465,8 @@ impl Meter {
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
             self.intervals_line();
-            crate::submitahead::line(frames);
+            let report_frames = std::mem::take(&mut self.report_frames) as f64;
+            crate::submitahead::line(report_frames);
             crate::reflex::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
@@ -14455,9 +14479,13 @@ impl Meter {
             );
             {
                 use crate::shadow::SMALL;
-                let taken: [f64; 2] = std::array::from_fn(|i| SMALL[1 + i].swap(0, Ordering::Relaxed) as f64 / frames);
-                let merge: [f64; 4] =
-                    std::array::from_fn(|i| crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let taken: [f64; 2] = std::array::from_fn(|i| {
+                    SMALL[1 + i].swap(0, Ordering::Relaxed) as f64 / report_frames
+                });
+                let merge: [f64; 4] = std::array::from_fn(|i| {
+                    crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64
+                        / report_frames
+                });
                 tracing::debug!(
                     "small title buffers' copies (under the least size of a copy in the card's memory) alive: {} in the \
                      PC's memory; per frame: {:.0} asked for in the card's memory, {:.0} in the PC's memory only; \
@@ -14491,11 +14519,16 @@ impl Meter {
                     per_frame(6) / 1e3
                 );
             }
-            crate::made::log(frames);
-            crate::allocators::log(frames);
+            crate::made::log(report_frames);
+            crate::allocators::log(report_frames);
             {
-                let why = [0, 1, 2, 3, 4].map(|i| crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / frames);
-                let freed = [0, 1].map(|i| crate::descriptor::host::FREED_SLOTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let why = [0, 1, 2, 3, 4].map(|i| {
+                    crate::draw::HEAP_PASS_WHY[i].swap(0, Ordering::Relaxed) as f64 / report_frames
+                });
+                let freed = [0, 1].map(|i| {
+                    crate::descriptor::host::FREED_SLOTS[i].swap(0, Ordering::Relaxed) as f64
+                        / report_frames
+                });
                 // The sweep is a diagnostics build's (`crate::draw`'s pass).
                 #[cfg(feature = "diagnostics")]
                 let sweep = {
@@ -14555,7 +14588,7 @@ impl Meter {
             }
             #[cfg(feature = "diagnostics")]
             {
-                crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
+                crate::copystat::log(report_frames);
                 let reports = ON_REPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 for report in reports {
                     report();
@@ -14749,7 +14782,17 @@ impl Host {
             // its own, one whose last flight has finished or a new one.
             let mut air = 0;
             let slot = if late() && !read_now {
-                let finished = FINISHED.load(Ordering::Acquire);
+                static AUTO: OnceLock<bool> = OnceLock::new();
+                let mut finished = FINISHED.load(Ordering::Acquire);
+                if *AUTO.get_or_init(|| {
+                    std::env::var("LARP_PRESENT_LIMIT")
+                        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto"))
+                }) {
+                    while let Some(target) = present_wait_target(&p.ahead, started(), finished) {
+                        relay_wait(WHY_MOST, |_| FINISHED.load(Ordering::Acquire) >= target);
+                        finished = FINISHED.load(Ordering::Acquire);
+                    }
+                }
                 air = p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
@@ -15050,6 +15093,33 @@ impl Host {
     }
 }
 
+fn present_wait_target<T>(ahead: &[(T, u64)], started: u64, finished: u64) -> Option<u64> {
+    // Allow two presents while the backlog fits in two submissions, one otherwise.
+    let limit = if started.saturating_sub(finished) > 2 {
+        1
+    } else {
+        2
+    };
+    let pending = ahead
+        .iter()
+        .map(|&(_, flown)| flown)
+        .filter(|&n| n > finished);
+    if pending.clone().count() >= limit {
+        pending.min()
+    } else {
+        None
+    }
+}
+
+#[test]
+fn auto_present_waits_only_for_the_oldest_pending_present() {
+    let slots = [((), 12), ((), 11)];
+    assert_eq!(present_wait_target(&slots, 12, 10), Some(11));
+    assert_eq!(present_wait_target(&slots, 13, 11), None);
+    assert_eq!(present_wait_target(&slots, 20, 11), Some(12));
+    assert_eq!(present_wait_target(&slots, 20, 12), None);
+}
+
 /// A visible top-level window of this process: the one the title made, if
 /// it made one.
 fn title_window() -> Option<HWND> {
@@ -15124,6 +15194,7 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
     if result.0 == 0 {
         return;
     }
+    BENCH_INVALID.store(true, Ordering::Relaxed);
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if !said.contains(&result.0) {
@@ -15886,6 +15957,16 @@ pub fn display_mode_status() -> String {
 /// generation (made for the picture's size) is told anything.
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
     let shown = SHOWN_IN.load(Ordering::Acquire);
+    const VK_F11: usize = 0x7A;
+    if message == WM_KEYDOWN
+        && wparam == VK_F11
+        && lparam & (1 << 30) == 0
+        && hwnd as usize == shown
+        && std::env::var_os("LARP_FRAME_BENCH").is_some_and(|v| v == "1")
+    {
+        BENCH_START.store(true, Ordering::Relaxed);
+        return true;
+    }
     if message == WM_APP_BORDERLESS && hwnd as usize == shown {
         if wparam == REFIT {
             refit_borderless(HWND(hwnd));

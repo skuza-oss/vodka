@@ -38,6 +38,8 @@
 //!
 //! A tick that builds no frame (a change of the game's state) marks a
 //! simulation whose number no present takes.
+//! With `LARP_REFLEX_PACING=1` and no frame generation, only the first tick
+//! after a present sleeps. Every tick still gets its own number and markers.
 //!
 //! The calls are NVAPI's (`nvapi64.dll`): the driver's own on Windows, and
 //! under Proton dxvk-nvapi's, which hands them to vkd3d-proton's low latency
@@ -243,7 +245,15 @@ fn give(wanted: u8) {
     if GIVEN.load(Relaxed) == wanted {
         return;
     }
+    PACER.reset();
     let on = wanted != Mode::Off as u8;
+    if pacing_enabled()
+        && !crate::streamline::active()
+        && (!on || GIVEN.load(Relaxed) == Mode::Off as u8)
+    {
+        *submitting() = Submitting::default();
+        BUILT.store(0, Relaxed);
+    }
     if crate::streamline::active() {
         // Through Streamline, whose markers DLSS-G needs whatever the mode:
         // they are given with the mode off too.
@@ -251,7 +261,8 @@ fn give(wanted: u8) {
         if given {
             tracing::info!(
                 mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
-                "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
+                pacing_requested = pacing_enabled(),
+                "Reflex: through Streamline"
             );
         } else {
             tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
@@ -291,7 +302,8 @@ fn give(wanted: u8) {
             } else if on {
                 tracing::info!(
                     boost,
-                    "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says"
+                    pacing_requested = pacing_enabled(),
+                    "Reflex: low latency mode on"
                 );
                 true
             } else {
@@ -375,6 +387,38 @@ fn number() -> u64 {
     LAST.fetch_add(1, Relaxed) + 1
 }
 
+fn pacing_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_REFLEX_PACING").is_some_and(|v| v == "1"))
+}
+
+fn pacing() -> bool {
+    pacing_enabled()
+        && GIVEN.load(Relaxed) != Mode::Off as u8
+        && !crate::xefg::on()
+        && crate::dlssfg::generated_each() == 0
+        && !crate::dlssfg::dlss_wanted()
+}
+
+#[derive(Default)]
+struct Pacer {
+    slept: AtomicBool,
+}
+
+impl Pacer {
+    fn should_sleep(&self, paced: bool) -> bool {
+        !paced || !self.slept.swap(true, Relaxed)
+    }
+
+    fn reset(&self) {
+        self.slept.store(false, Relaxed);
+    }
+}
+
+static PACER: Pacer = Pacer {
+    slept: AtomicBool::new(false),
+};
+
 /// The frame of the tick being run (only the update thread ticks), and the
 /// last one whose heaps flipped.
 static TICK: AtomicU64 = AtomicU64::new(0);
@@ -410,6 +454,7 @@ fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
 /// frames the render thread did not begin and posted ones the submit thread
 /// did not; calls NVAPI refused.
 static SLEEPS: AtomicU64 = AtomicU64::new(0);
+static SUPPRESSED: AtomicU64 = AtomicU64::new(0);
 static SLEPT_US: AtomicU64 = AtomicU64::new(0);
 static LONGEST_US: AtomicU64 = AtomicU64::new(0);
 static OF_A_TICK: AtomicU64 = AtomicU64::new(0);
@@ -438,7 +483,9 @@ pub fn tick_begin() {
     let Some(api) = api() else { return };
     // Numbered first: Streamline's sleep is for the frame about to begin.
     let frame = number();
-    {
+    if !PACER.should_sleep(pacing()) {
+        SUPPRESSED.fetch_add(1, Relaxed);
+    } else {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let slept_ok = match api {
@@ -507,12 +554,19 @@ pub fn frame_posted(token: u64) {
 /// posted one, or with none posted one of its own.
 pub(crate) fn submit_begin() {
     let Some(api) = api() else { return };
-    let frame = {
+    let (frame, previous) = {
         let mut submitting = submitting();
-        let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
-        submitting.current = Some(frame);
-        frame.0
+        let frame = submitting
+            .posted
+            .pop_front()
+            .unwrap_or_else(|| (number(), false));
+        (frame.0, submitting.current.replace(frame))
     };
+    if let Some((previous, _)) = previous
+        && pacing()
+    {
+        mark(api, previous, Kind::SubmitEnd);
+    }
     mark(api, frame, Kind::SubmitStart);
 }
 
@@ -520,12 +574,27 @@ pub(crate) fn submit_begin() {
 /// begins with, for [`present_end`]; 0 without the mode.
 pub(crate) fn present_begin() -> u64 {
     let Some(api) = api() else { return 0 };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let current = submitting().current.take();
+    let (frame, ticked) = current.unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    mark(api, frame, Kind::SubmitEnd);
+    if current.is_some() || !pacing() {
+        mark(api, frame, Kind::SubmitEnd);
+    }
     mark(api, frame, Kind::PresentStart);
     PRESENTING.store(frame, Relaxed);
     frame
+}
+
+pub(crate) fn present_skipped() {
+    if pacing()
+        && let Some(api) = api()
+    {
+        let current = submitting().current.take();
+        if let Some((frame, _)) = current {
+            mark(api, frame, Kind::SubmitEnd);
+        }
+        PACER.reset();
+    }
 }
 
 /// The present [`present_begin`] opened has been made.
@@ -535,6 +604,9 @@ pub(crate) fn present_end(frame: u64) {
         && let Some(api) = api()
     {
         mark(api, frame, Kind::PresentEnd);
+        if pacing_enabled() {
+            PACER.reset();
+        }
     }
 }
 
@@ -546,6 +618,7 @@ pub(crate) fn line() {
     let sleeps = SLEEPS.swap(0, Relaxed);
     let slept = SLEPT_US.swap(0, Relaxed);
     tracing::debug!(
+        suppressed_sleeps = SUPPRESSED.swap(0, Relaxed),
         "Reflex since the last line: {} sleeps before a game tick, {:.1} ms on average, the longest {:.1} ms; presents with a tick's frame number {} and with one of their own {}; built frames the render thread did not begin {} and posted ones the submit thread did not {}; calls refused {}",
         sleeps,
         slept as f64 / 1e3 / sleeps.max(1) as f64,
@@ -556,4 +629,29 @@ pub(crate) fn line() {
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticks_share_one_sleep_until_a_present_or_mode_change() {
+        let pacer = Pacer::default();
+        assert!(pacer.should_sleep(true));
+        assert!(!pacer.should_sleep(true));
+        assert!(!pacer.should_sleep(true));
+        pacer.reset();
+        pacer.reset();
+        assert!(pacer.should_sleep(true));
+        assert!(!pacer.should_sleep(true));
+    }
+
+    #[test]
+    fn unpaced_ticks_always_sleep_even_with_a_paced_frame_in_flight() {
+        let pacer = Pacer::default();
+        assert!(pacer.should_sleep(true));
+        assert!(pacer.should_sleep(false));
+        assert!(pacer.should_sleep(false));
+    }
 }

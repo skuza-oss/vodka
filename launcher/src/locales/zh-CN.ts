@@ -587,7 +587,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Swaps left/right aiming shoulder without jumping (X by default).": "切换左肩或右肩瞄准，不触发跳跃（默认 X）。",
   "Take cover on foot or fire from vehicles.": "步行时进入掩体，或在载具中开火。",
   "Tap A": "轻按 A",
-  "Target frame-rate cap. Leave Auto or pick 60 for smooth pacing.": "设置目标帧率上限。建议使用「自动」或选择 60，以保持流畅。",
+  "Caps above 60 FPS are experimental and affect game timing.": "超过 60 FPS 的帧率上限仍处于实验阶段，会影响游戏计时。",
   "Text": "文字",
   "Texture Mip Bias": "纹理 Mip 偏移",
   "Throws equipped throwable while aiming and detonates explosives (G by default).": "瞄准时投出当前投掷物，或引爆炸药（默认 G）。",

@@ -52,7 +52,19 @@ const RECORD: usize = 32;
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
-const RUNTIME_ONLY: [&str; 44] = [
+const RUNTIME_ONLY: [&str; 56] = [
+    "LARP_FRAME_BENCH",
+    "LARP_HLE_PROFILE",
+    "LARP_REFLEX_PACING",
+    "LARP_PRESENT_LIMIT",
+    "LARP_DSTORAGE_PREFETCH",
+    "LARP_DEFER_LISTS",
+    "LARP_SEND_AS_PREPARED",
+    "LARP_THIN_THREADS",
+    "LARP_SUBMIT_AHEAD_SEND_AS_PREPARED",
+    "LARP_EARLY_SENDS_SIGNAL",
+    "LARP_KEPT_MIPS_AUTO_GB",
+    "LARP_SMOOTH_FRAME_PACING",
     "LARP_THIN_PRIORITY",
     "LARP_THIN_CORES",
     "LARP_BG_ECORES",
