@@ -173,6 +173,7 @@ export default {
   "D-Right": "方向键右",
   "D-Up": "方向键上",
   "DLAA is unavailable with these settings. Using Quality.": "当前设置不支持 DLAA，已改用「质量」模式。",
+  "Native action": "原生操作",
   "Series S DLAA requires DLSS and a resolution up to 2560×1440.": "Series S 使用 DLAA 需要启用 DLSS，且分辨率不超过 2560×1440。",
   "DLSS Frame Gen + Reflex": "DLSS 帧生成 + Reflex",
   "DLSS INT8 Acceleration (RTX 20/30)": "DLSS INT8 加速（RTX 20/30）",

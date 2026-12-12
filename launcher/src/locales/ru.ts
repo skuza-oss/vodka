@@ -7,6 +7,7 @@ export default {
   "1 level down": "На 1 уровень ниже",
   "1:1 Aim Sensitivity": "Чувствительность прицеливания 1:1",
   "2 levels down": "На 2 уровня ниже",
+  "360° RS": "Правый стик 360°",
   "A frame rate the title keeps beside the cap; no reader of it was found.": "Частота кадров, которую игра хранит отдельно от ограничения. Использование параметра не обнаружено.",
   "A second sharpening strength, of the advanced part; no reader of it was found.": "Дополнительная интенсивность повышения резкости. Использование параметра не обнаружено.",
   "AMD FSR inserts 1 generated frame (2×) on any GPU.": "AMD FSR добавляет один промежуточный кадр (2×) на любой видеокарте.",

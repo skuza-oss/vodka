@@ -174,6 +174,7 @@ export default {
   "D-Right": "십자키 오른쪽",
   "D-Up": "십자키 위",
   "DLAA is unavailable with these settings. Using Quality.": "현재 설정에서는 DLAA를 사용할 수 없어 품질 모드를 사용합니다.",
+  "Native action": "네이티브 동작",
   "Series S DLAA requires DLSS and a resolution up to 2560×1440.": "Series S에서 DLAA를 사용하려면 DLSS를 켜고 해상도를 2560×1440 이하로 설정하세요.",
   "DLSS Frame Gen + Reflex": "DLSS 프레임 생성 + Reflex",
   "DLSS INT8 Acceleration (RTX 20/30)": "DLSS INT8 가속 (RTX 20/30)",

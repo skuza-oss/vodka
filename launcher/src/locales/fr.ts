@@ -181,6 +181,7 @@ export default {
   "D-Right": "Croix directionnelle droite",
   "D-Up": "Croix directionnelle haut",
   "DLAA is unavailable with these settings. Using Quality.": "DLAA est indisponible avec ces réglages. Le mode « Qualité » est activé.",
+  "Native action": "Action native",
   "Series S DLAA requires DLSS and a resolution up to 2560×1440.": "Sur Series S, le DLAA nécessite le DLSS et une résolution de 2560×1440 maximum.",
   "DLSS Frame Gen + Reflex": "DLSS Frame Gen + Reflex",
   "DLSS INT8 Acceleration (RTX 20/30)": "Accélération DLSS INT8 (RTX 20/30)",
