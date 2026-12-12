@@ -1,6 +1,9 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "Discord 연동에는 애플리케이션 ID 설정이 필요합니다.",
+  "Show the game and elapsed time on Discord starting with your next session.": "다음 세션부터 Discord에 게임과 플레이 시간을 표시합니다.",
   " (will be created on edit)": " (편집 시 자동 생성됨)",
   " Your previous VODKA saves were kept in {0}.": " 기존 VODKA 세이브는 {0}에 보관되었습니다.",
   "+ Add": "+ 추가",

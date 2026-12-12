@@ -1,4 +1,7 @@
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "Discord richiede un ID applicazione configurato.",
+  "Show the game and elapsed time on Discord starting with your next session.": "Mostra il gioco e il tempo trascorso su Discord dalla prossima sessione.",
   " (will be created on edit)": " (verrà creato alla prima modifica)",
   " Your previous VODKA saves were kept in {0}.": " I salvataggi precedenti di VODKA sono stati conservati in {0}.",
   "+ Add": "+ Aggiungi",

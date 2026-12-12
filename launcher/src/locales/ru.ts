@@ -1,5 +1,8 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Discord Rich Presence": "Discord Rich Presence",
+  "Discord integration requires a configured application ID.": "Для интеграции с Discord укажите ID приложения.",
+  "Show the game and elapsed time on Discord starting with your next session.": "Показывать игру и время в игре в Discord со следующего сеанса.",
   " (will be created on edit)": " (будет создан при изменении)",
   " Your previous VODKA saves were kept in {0}.": " Предыдущие сохранения VODKA находятся в {0}.",
   "+ Add": "+ Добавить",
