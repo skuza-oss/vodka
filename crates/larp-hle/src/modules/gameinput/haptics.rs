@@ -23,13 +23,16 @@
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
 //! audio to the controller) and +20 dB on the PS5 (`Haptics_PS5_Gain`); the
-//! Xbox build applies neither. The default is +8 dB: in play the group peaks
-//! around -5 dBFS, so +14 clips the loudest events, and +8 felt right on a
-//! wired pad. `LARP_HAPTICS_GAIN_DB` overrides it. `LARP_HAPTICS_LOG=1`
-//! logs the group's state once and the levels and frame counts every few
-//! seconds.
+//! Xbox build applies neither. The default is +20 dB, the title's PS5 value:
+//! +14 dB on the PC path was clearly weaker than the same effects on PS5, and
+//! +20 dB matched them in play. Clipping is fine here: this drives vibration,
+//! not audio, and a clipped vibration that is strong enough beats an
+//! unclipped one too weak for the player to feel. `LARP_HAPTICS_GAIN_DB`
+//! overrides it.
+//! `LARP_HAPTICS_LOG=1` logs the group's state once and the levels and frame
+//! counts every few seconds.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(windows)]
 use std::sync::Condvar;
 use std::sync::Mutex;
@@ -65,19 +68,27 @@ const RATE: u32 = 48_000;
 const RING: usize = 4096;
 /// Most frames kept waiting for the player (~43 ms).
 const BACKLOG: usize = 2048;
-const DEFAULT_GAIN_DB: f32 = 8.0;
+const DEFAULT_GAIN_DB: f32 = 20.0;
+/// Peak below this is silence for the PadHaptics group.
+const ACTIVE_PEAK: f32 = 1e-4;
+/// How long audio mode survives after the last non-silent PadHaptics frame.
+const ACTIVE_HOLD_MS: u64 = 250;
 
 static IMAGE: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static PLAYER_STARTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The player currently has a 4-channel DualSense audio endpoint open.
+static AUDIO_READY: AtomicBool = AtomicBool::new(false);
 static LIVE_DISABLED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static LOG: AtomicBool = AtomicBool::new(false);
 static DESCRIBED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
+/// Last time the title fed a non-silent PadHaptics frame, in ms since start.
+static LAST_HAPTICS_MS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HapticsSetting {
@@ -108,6 +119,40 @@ fn parse_haptics_setting(raw: Option<&str>) -> HapticsSetting {
         return HapticsSetting::ForceOn;
     }
     HapticsSetting::Auto
+}
+
+/// Whether the PlayStation output reports should put the pad in audio-haptics
+/// mode. `0` keeps classic rumble, `1` forces audio haptics, and `auto` (the
+/// default) uses audio haptics only while the title is actually feeding the
+/// PadHaptics group; otherwise the pad stays in classic rumble mode.
+pub(super) fn audio_mode() -> bool {
+    audio_mode_for(
+        parse_haptics_setting(std::env::var("LARP_DS_HAPTICS").ok().as_deref()),
+        active(),
+        AUDIO_READY.load(Ordering::Relaxed),
+    )
+}
+
+fn audio_mode_for(setting: HapticsSetting, haptics_active: bool, audio_ready: bool) -> bool {
+    match setting {
+        HapticsSetting::Off => false,
+        HapticsSetting::ForceOn => audio_ready,
+        HapticsSetting::Auto => haptics_active && audio_ready,
+    }
+}
+
+/// Whether the title has fed the PadHaptics group recently enough that the
+/// output should stay in audio mode. A short hold keeps the mode steady
+/// between effects.
+fn active() -> bool {
+    let last = LAST_HAPTICS_MS.load(Ordering::Relaxed);
+    last != 0 && now_ms().saturating_sub(last) < ACTIVE_HOLD_MS
+}
+
+fn now_ms() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_millis() as u64
 }
 
 /// Stereo frames from the mixer to the player.
@@ -191,6 +236,8 @@ fn interleave(frames: &[[f32; 2]], gain: f32, channels: usize, out: &mut [f32]) 
         return;
     }
     for (frame, o) in frames.iter().zip(out.chunks_exact_mut(channels)) {
+        // Haptics, not audio: clipping at full scale is preferable to a quiet
+        // signal the player cannot feel.
         o[2] = (frame[0] * gain).clamp(-1.0, 1.0);
         o[3] = (frame[1] * gain).clamp(-1.0, 1.0);
     }
@@ -288,6 +335,13 @@ unsafe fn take(group: usize) {
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
+        let mut peak = 0.0f32;
+        for i in 0..FRAME {
+            peak = peak.max(left[i].abs()).max(right[i].abs());
+        }
+        if peak > ACTIVE_PEAK {
+            LAST_HAPTICS_MS.store(now_ms(), Ordering::Relaxed);
+        }
         if let Some(ring) = lock().as_mut() {
             ring.push(left, right);
         }
@@ -304,6 +358,7 @@ fn start_player() {
     }
     *lock() = Some(Ring::new(RING));
     ACTIVE.store(true, Ordering::Release);
+    AUDIO_READY.store(false, Ordering::Release);
     if let Err(e) = std::thread::Builder::new()
         .name("larp-haptics".into())
         .spawn(player::run)
@@ -434,6 +489,7 @@ pub(super) fn set_live_mode(mode: &str) -> bool {
 pub(super) fn stop() {
     STOPPING.store(true, Ordering::Release);
     ACTIVE.store(false, Ordering::Release);
+    AUDIO_READY.store(false, Ordering::Release);
     if let Some(ring) = lock().as_mut() {
         ring.clear();
     }
@@ -612,6 +668,7 @@ mod player {
                 Ok(None) => {}
                 Err(e) => tracing::warn!(error = %e, "haptics: could not list audio endpoints"),
             }
+            super::AUDIO_READY.store(false, Ordering::Release);
             if let Some(ring) = lock().as_mut() {
                 ring.clear();
             }
@@ -739,6 +796,7 @@ mod player {
             let size = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
+            super::AUDIO_READY.store(true, Ordering::Release);
             tracing::info!(
                 name,
                 channels,
@@ -945,6 +1003,17 @@ mod tests {
     }
 
     #[test]
+    fn audio_mode_follows_setting_and_activity() {
+        use super::audio_mode_for;
+        assert!(!audio_mode_for(HapticsSetting::Off, true, true));
+        assert!(!audio_mode_for(HapticsSetting::ForceOn, false, false));
+        assert!(audio_mode_for(HapticsSetting::ForceOn, false, true));
+        assert!(audio_mode_for(HapticsSetting::Auto, true, true));
+        assert!(!audio_mode_for(HapticsSetting::Auto, false, true));
+        assert!(!audio_mode_for(HapticsSetting::Auto, true, false));
+    }
+
+    #[test]
     fn live_gain_updates_linear_scale_and_clamps() {
         set_gain_db(0.0);
         assert!((f32::from_bits(GAIN.load(Ordering::Relaxed)) - 1.0).abs() < 1e-5);
@@ -974,3 +1043,5 @@ mod tests {
         }
     }
 }
+
+
