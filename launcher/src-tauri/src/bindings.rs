@@ -298,7 +298,7 @@ pub fn parse(text: &str) -> Result<Bindings> {
             .collect(),
     };
     let mut seen_actions = std::collections::HashSet::<&'static str>::new();
-    for (idx, raw_line) in text.lines().enumerate() {
+    for (idx, raw_line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
@@ -576,6 +576,17 @@ mod tests {
         assert!(text.contains("A = Shift, Enter"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
+    }
+
+    #[test]
+    fn utf8_bom_preserves_the_first_binding_and_line_numbers() {
+        for first in ["A = Z", "Sensitivity = 0.25", "# comment"] {
+            let text = format!("{first}\r\nMoveUp = W\r\n");
+            let with_bom = format!("\u{feff}{text}");
+            assert_eq!(parse(&with_bom).unwrap(), parse(&text).unwrap());
+        }
+        let error = parse("\u{feff}A = Z\r\nBadLine").unwrap_err();
+        assert!(error.to_string().contains("line 2"));
     }
 
     #[test]
