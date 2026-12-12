@@ -1860,7 +1860,7 @@ mod host {
                         if out.click_as_menu {
                             apply_split_click(&mut state, create_held);
                         }
-                        super::super::menumouse::touch_map(out.map_pan, out.map_zoom);
+                        super::super::menumouse::touch_map(out.map_pan, out.map_zoom, now);
                         if out.clear_pulse {
                             pulse_update = Some(None);
                         }

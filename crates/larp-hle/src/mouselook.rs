@@ -1155,7 +1155,7 @@ fn forget_map() {
     LIVE_MAP_CAM.store(0, Ordering::Release);
     LAST_MAP_UPDATE_US.store(0, Ordering::Release);
     mm::set_map_cursor_active(false);
-    let _ = mm::take_touch_map();
+    mm::clear_touch_map();
 }
 
 unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
@@ -1351,7 +1351,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     // would land as one jump.
     // SAFETY: a live camera.
     if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
-        let _ = mm::take_touch_map();
+        mm::clear_touch_map();
         return;
     }
     let (touch_drag, touch_zoom) = mm::take_touch_map();
