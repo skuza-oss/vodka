@@ -85,9 +85,11 @@ fn resolve(path: &Path) -> Result<PathBuf, PolicyError> {
                 }
                 return Ok(normalize(&out));
             }
-            Err(source) => match (existing.parent(), existing.file_name()) {
-                (Some(parent), Some(name)) => {
-                    rest.push(name.to_os_string());
+            // The last component may be `..` (after a directory that does
+            // not exist), which `file_name` does not return.
+            Err(source) => match (existing.parent(), existing.components().next_back()) {
+                (Some(parent), Some(last)) => {
+                    rest.push(last.as_os_str().to_os_string());
                     existing = parent;
                 }
                 _ => {
@@ -114,4 +116,94 @@ fn normalize(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PolicyError, ROOT_MARKER, ensure_outside_repo};
+    use std::path::{Path, PathBuf};
+
+    /// A fresh directory outside the source tree, removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("larp-policy-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir.canonicalize().unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn inside(path: &Path) -> bool {
+        matches!(
+            ensure_outside_repo(path),
+            Err(PolicyError::InsideRepo { .. })
+        )
+    }
+
+    #[test]
+    fn the_tree_this_was_built_from_is_refused() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(inside(here));
+        assert!(inside(&here.join("src").join("policy.rs")));
+        assert!(inside(&here.join("not").join("there").join("yet")));
+        assert!(inside(
+            &here.join("..").join("..").join("target").join("cache")
+        ));
+    }
+
+    #[test]
+    fn a_path_outside_any_tree_is_allowed_whether_or_not_it_exists() {
+        let scratch = Scratch::new("outside");
+        ensure_outside_repo(&scratch.0).unwrap();
+        ensure_outside_repo(&scratch.0.join("not").join("there").join("yet")).unwrap();
+    }
+
+    #[test]
+    fn another_copy_of_the_tree_is_refused_by_its_marker() {
+        let scratch = Scratch::new("copy");
+        let copy = scratch.0.join("copy");
+        std::fs::create_dir_all(copy.join("crates")).unwrap();
+        std::fs::write(copy.join(ROOT_MARKER), b"").unwrap();
+        assert!(inside(&copy));
+        assert!(inside(&copy.join("crates")));
+        assert!(inside(&copy.join("target").join("cache").join("ab")));
+        ensure_outside_repo(&scratch.0.join("beside")).unwrap();
+        // A directory named like the marker is not the marker.
+        let other = scratch.0.join("other");
+        std::fs::create_dir_all(other.join(ROOT_MARKER)).unwrap();
+        ensure_outside_repo(&other.join("cache")).unwrap();
+    }
+
+    #[test]
+    fn parent_steps_after_a_missing_directory_are_followed() {
+        let scratch = Scratch::new("dots");
+        let copy = scratch.0.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(copy.join(ROOT_MARKER), b"").unwrap();
+
+        // Out of the copy and back to the scratch directory.
+        ensure_outside_repo(&scratch.0.join("missing").join("..").join("cache")).unwrap();
+        ensure_outside_repo(&copy.join("missing").join("..").join("..").join("cache")).unwrap();
+        // From outside into the copy.
+        let into = scratch
+            .0
+            .join("missing")
+            .join("..")
+            .join("copy")
+            .join("cache");
+        assert!(inside(&into));
+        assert!(inside(
+            &copy.join("missing").join("deeper").join("..").join("..")
+        ));
+        assert!(inside(&copy.join("missing").join(".").join("cache")));
+    }
 }
