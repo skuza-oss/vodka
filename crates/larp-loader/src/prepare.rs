@@ -98,9 +98,11 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
         // the loader maps the copy away from its preferred base (Wine always
         // does for DYNAMIC_BASE images), and the loader then reads callbacks
         // from there. Make that entry a no-op.
-        let field_rva = tls.directory_rva + layout::TLS64_ADDRESS_OF_CALLBACKS as u32;
+        let field_rva = tls
+            .directory_rva
+            .checked_add(layout::TLS64_ADDRESS_OF_CALLBACKS as u32);
         for (entry, target) in dir64_relocations(&bytes, &info) {
-            if target == field_rva {
+            if Some(target) == field_rva {
                 write_u16(&mut bytes, entry, 0)?; // IMAGE_REL_BASED_ABSOLUTE
             }
         }
@@ -147,8 +149,11 @@ fn dir64_relocations(bytes: &[u8], info: &ImageInfo) -> Vec<(usize, u32)> {
                 break;
             };
             let e = u16::from_le_bytes([e[0], e[1]]);
-            if e >> 12 == DIR64 {
-                out.push((entry, page + u32::from(e & 0xFFF)));
+            // A sum past 4 GiB names nothing in an image.
+            if e >> 12 == DIR64
+                && let Some(target) = page.checked_add(u32::from(e & 0xFFF))
+            {
+                out.push((entry, target));
             }
         }
         at += block;
@@ -342,6 +347,17 @@ mod tests {
             dir64_relocations(&original, &info),
             [(DATA + 0x208, 0x2110), (DATA + 0x20C, 0x2118), (DATA + 0x210, 0x2FF8)]
         );
+    }
+
+    /// A block whose page is not one (no linker writes this): its entries
+    /// name nothing in the image and must not overflow the sum.
+    #[test]
+    fn relocation_past_the_address_space_is_no_target() {
+        let original = image(0xFFFF_FFFF, &RELOCATIONS);
+        let info = ImageInfo::parse(&original).unwrap();
+        assert_eq!(dir64_relocations(&original, &info), []);
+        let prepared = prepare(&original).unwrap();
+        assert_eq!(layout::read_u64(&prepared.bytes, DATA + 0x118), Some(0));
     }
 
     #[test]
