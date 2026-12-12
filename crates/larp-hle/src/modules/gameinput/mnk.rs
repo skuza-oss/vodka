@@ -897,6 +897,9 @@ fn store() -> Option<&'static LiveStore> {
     static STORE: OnceLock<Option<LiveStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            if *super::PAD_ONLY {
+                return None;
+            }
             if std::env::var("LARP_MNK")
                 .ok()
                 .and_then(|v| flag(&v))
@@ -2160,6 +2163,7 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "modules::gameinput::mnk::tests::watch_external_saves"])
                 .env("VODKA_TEST_BINDINGS_CHILD", &path)
+                .env_remove("LARP_CONTROLS")
                 .env("LARP_MNK", "1")
                 .env("LARP_MNK_BINDINGS", &path)
                 .status()

@@ -322,6 +322,55 @@ trait Source: Send {
 
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
+pub(crate) static PAD_ONLY: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("LARP_CONTROLS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("pad"))
+});
+
+/// The overlay has already seen these keys. Keep both the keyboard device
+/// and the fallback keyboard-to-pad mapping quiet in controller-only mode.
+fn gameplay_keyboard(keys: Vec<KeyState>, holding: bool) -> (PadState, Vec<KeyState>) {
+    if *PAD_ONLY {
+        return (PadState::default(), Vec::new());
+    }
+    let typed = match mnk::sample(&keys) {
+        _ if holding => PadState::default(),
+        Some(pad) => pad,
+        None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
+        None => fallback(&keys),
+    };
+    (typed, keys)
+}
+
+#[test]
+fn pad_only_skips_keyboard_and_fallback_before_first_pad_press() {
+    // Isolate the process-wide controls mode and bindings store.
+    if std::env::var_os("VODKA_TEST_PAD_ONLY_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "modules::gameinput::pad_only_skips_keyboard_and_fallback_before_first_pad_press",
+            ])
+            .env("VODKA_TEST_PAD_ONLY_CHILD", "1")
+            .env("LARP_CONTROLS", " Pad ")
+            .env("LARP_MNK", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert!(*PAD_ONLY);
+    assert!(!mnk::enabled());
+    assert!(mnk::native_action_settings().is_none());
+    let keys = vec![KeyState {
+        virtual_key: b'W',
+        ..Default::default()
+    }];
+    assert!(fallback(&keys).pressed());
+    let (typed, keys) = gameplay_keyboard(keys, false);
+    assert!(!typed.pressed());
+    assert!(keys.is_empty());
+}
+
 fn fallback(keys: &[KeyState]) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
@@ -459,12 +508,17 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
             held |= action;
         }
     }
-    let anything = !keys.is_empty() || pad.pressed();
+    if *PAD_ONLY {
+        held &= !menu::FIRST_PERSON;
+    }
+    // A key held across menu close must not keep swallowing controller input.
+    let keyboard_active = !*PAD_ONLY && !keys.is_empty();
+    let anything = pad.pressed() || keyboard_active;
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let taken = menu::input_with_keys(held, anything, &raw_vks);
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
-    mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
+    mnk::update_pad_cursor(pad.pressed(), keyboard_active);
     let holding = larp_gpu::pipeline::holding_input();
     larp_gpu::framewarp::set_menu_locked(taken || holding);
     if taken {
@@ -857,7 +911,7 @@ impl Hub {
         }
         stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]
-        let keys = record_keys(keys);
+        let keys = if *PAD_ONLY { keys } else { record_keys(keys) };
         let mut host_pad = merged(&pads);
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
@@ -918,12 +972,7 @@ impl State {
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
-        let typed = match mnk::sample(&keys) {
-            _ if holding => PadState::default(),
-            Some(pad) => pad,
-            None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
-            None => fallback(&keys),
-        };
+        let (typed, keys) = gameplay_keyboard(keys, holding);
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }

@@ -456,6 +456,15 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
+    let act = if *crate::modules::gameinput::PAD_ONLY {
+        let navigation = act & (LEFT | RIGHT | PREV_PAGE | NEXT_PAGE | BACK);
+        if navigation == 0 {
+            return;
+        }
+        navigation
+    } else {
+        act
+    };
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let Some(&row) = list.get(at) else { return };
@@ -754,6 +763,22 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 }
 
 fn show_controls(s: &State) {
+    if *crate::modules::gameinput::PAD_ONLY {
+        let line = |text: &str, tone| row(Band::Plain, vec![span(1, text, tone)]);
+        let rows = vec![
+            title_bar(CONTROLS_PAGE),
+            rule(),
+            line("Mouse and keyboard gameplay is disabled.", Tone::Text),
+            line("Remove LARP_CONTROLS=pad and restart.", Tone::Later),
+            rule(),
+            line("Left/Right tab   B/Esc close   F10 hide", Tone::Dim),
+        ];
+        overlay::show(Panel {
+            columns: COLUMNS,
+            rows,
+        });
+        return;
+    }
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
