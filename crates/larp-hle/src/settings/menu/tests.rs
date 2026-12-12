@@ -988,7 +988,8 @@ fn f10_never_shows_unloaded_dlss_frame_generation_as_active() {
     assert!(act(&mut s, Action::Release, now));
     select(&mut s, Tab::Graphics, rate);
     assert_eq!(shown(&s).1, None);
-    assert!(act(&mut s, Action::Fraction(1.0), now));
+    // 4x: above FSR's 2x (the list goes on to 6x for RTX 50).
+    assert!(act(&mut s, Action::Fraction(0.6), now));
     assert!(act(&mut s, Action::Release, now));
     s.menu.frame_gen.running = Some((larp_gpu::dlssfg::Backend::Fsr, 2));
     select(&mut s, Tab::Graphics, rate);
