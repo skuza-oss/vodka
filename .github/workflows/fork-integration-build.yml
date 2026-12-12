@@ -1,0 +1,36 @@
+name: Fork integration Windows build
+on:
+  push:
+    branches:
+      - integration/v0.6.1-fork
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pnpm
+        run: npm install --global pnpm@11.21.0
+      - name: Runtime and launcher tests
+        shell: powershell
+        run: .\scripts\check.ps1
+      - name: Build portable package
+        shell: powershell
+        run: .\scripts\build-release.ps1 -SkipInstaller
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-fork-windows-preview
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
