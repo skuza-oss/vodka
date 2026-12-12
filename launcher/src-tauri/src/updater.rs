@@ -535,24 +535,56 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     temp.write_all(bytes)
         .with_context(|| format!("Writing {}", dest.display()))?;
     temp.flush()?;
-    match temp.persist(dest) {
-        Ok(_) => Ok(()),
-        Err(err) => {
-            // On Windows `persist` fails if destination is read-only or locked; try explicit replace.
-            let file = err.file;
-            if dest.exists() {
-                fs::remove_file(dest).with_context(|| {
-                    format!(
-                        "Could not replace {} — close VODKA / the game before updating",
-                        dest.display()
-                    )
-                })?;
-            }
-            file.persist(dest)
-                .map(|_| ())
-                .map_err(|e| anyhow!("Replacing {}: {}", dest.display(), e.error))
-        }
+    let mut temp = Some(temp);
+    persist_over(dest, || match temp.take() {
+        Some(file) => file.persist(dest).map(drop).map_err(|e| {
+            temp = Some(e.file);
+            e.error
+        }),
+        None => Err(std::io::ErrorKind::NotFound.into()),
+    })
+}
+
+/// Puts a new file at `dest` through `persist`, a rename over it. On Windows
+/// that fails while `dest` is read-only or open, so `dest` is then deleted
+/// and `persist` tried once more. A copy of `dest` is made beside it first
+/// and put back if the second try fails too (whatever blocked the first may
+/// be on the new file, not on `dest`): the installed file is never the price
+/// of a failed update.
+fn persist_over(dest: &Path, mut persist: impl FnMut() -> std::io::Result<()>) -> Result<()> {
+    let Err(first) = persist() else {
+        return Ok(());
+    };
+    let parent = dest.parent().filter(|_| dest.is_file());
+    let Some(parent) = parent else {
+        return Err(anyhow!("Replacing {}: {first}", dest.display()));
+    };
+    let mut backup = NamedTempFile::new_in(parent)
+        .with_context(|| format!("Creating temp file in {}", parent.display()))?;
+    File::open(dest)
+        .and_then(|mut old| std::io::copy(&mut old, backup.as_file_mut()))
+        .and_then(|_| backup.as_file().sync_all())
+        .with_context(|| format!("Keeping a copy of {} before replacing it", dest.display()))?;
+    fs::remove_file(dest).with_context(|| {
+        format!(
+            "Could not replace {} — close VODKA / the game before updating",
+            dest.display()
+        )
+    })?;
+    let Err(second) = persist() else {
+        return Ok(());
+    };
+    if let Err(restore) = backup.persist(dest) {
+        // Never delete the only copy: say where it is.
+        let kept = restore.file.keep().map_or_else(|e| e.file.path().to_owned(), |(_, path)| path);
+        bail!(
+            "Replacing {} failed ({second}) and it could not be put back ({}). Its previous contents are in {}",
+            dest.display(),
+            restore.error,
+            kept.display()
+        );
     }
+    Err(anyhow!("Replacing {}: {second}", dest.display()))
 }
 
 fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
@@ -963,6 +995,40 @@ mod tests {
         ] {
             assert!(allowed_release_entry(bad).is_none(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_replacement_that_keeps_failing_leaves_the_installed_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("vodka.exe");
+        fs::write(&dest, b"installed").unwrap();
+        // What a scanner holding the new file open does to both renames.
+        let denied = || Err(std::io::ErrorKind::PermissionDenied.into());
+        assert!(persist_over(&dest, denied).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"installed");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // The second try, with the old file out of the way, still installs.
+        let mut tries = 0;
+        persist_over(&dest, || {
+            tries += 1;
+            if tries == 1 {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            assert!(!dest.exists());
+            fs::write(&dest, b"new")
+        })
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // A destination that cannot be replaced at all is an error, untouched.
+        let folder = dir.path().join("scripts");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("kept.lua"), b"kept").unwrap();
+        assert!(write_atomic_file(&folder, b"new").is_err());
+        assert_eq!(fs::read(folder.join("kept.lua")).unwrap(), b"kept");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
