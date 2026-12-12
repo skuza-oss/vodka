@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import ts from 'typescript'
@@ -76,7 +76,8 @@ function requiredMessages() {
         const p = node.parent
         const call = ts.isCallExpression(p) && ['t', 'tx', 'backendText'].includes(p.expression.getText()) && p.arguments[0] === node
         const field = ts.isPropertyAssignment(p) && p.initializer === node &&
-          (/^(label|shortLabel|help|description|placeholder|title|offHint|tagline)$/.test(p.name.getText()) ||
+          (/^(label|shortLabel|help|description|placeholder|title|offHint|tagline|pad)$/.test(p.name.getText()) ||
+            (file === 'palette' && p.name.getText() === 'name') ||
             ['TITLE_CASE', 'friendlyDescriptions'].includes(p.parent.parent.name?.getText()))
         if (call || field || (file === 'backend-text' && ts.isArrayLiteralExpression(p))) required.add(node.text)
       }
@@ -86,7 +87,7 @@ function requiredMessages() {
   }
   for (const match of read('../../crates/larp-game/src/settings.rs').matchAll(/(?:label: |untested\("[^"]+", )"([^"]+)"/g)) required.add(match[1])
   for (const match of read('../src-tauri/src/runtimes.rs').matchAll(/detail: "([^"]+)"/g)) required.add(match[1])
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS|RS|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS|RS|LS\+RS|[LR][TB]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 
@@ -106,4 +107,56 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
   }
+})
+
+// Every English string the launcher can hand to t(): the literals of the frontend,
+// and those of the Rust side, whose status and error texts arrive over IPC.
+function sourceStrings() {
+  const frontend = new Set()
+  for (const file of ['main', 'controls', 'palette', 'backend-text']) {
+    const root = ts.createSourceFile(file + '.ts', read('../src/' + file + '.ts'), ts.ScriptTarget.Latest, true)
+    function scan(node) {
+      if (ts.isStringLiteralLike(node)) frontend.add(node.text)
+      ts.forEachChild(node, scan)
+    }
+    scan(root)
+  }
+  const backend = new Set()
+  const formats = []
+  const tauri = new URL('../src-tauri/src/', import.meta.url)
+  const rust = [...readdirSync(tauri).map(file => read(new URL(file, tauri))), read('../../crates/larp-game/src/settings.rs')].join('\n')
+  const constants = Object.fromEntries([...rust.matchAll(/\bconst (\w+): &str = "([^"\\]*)";/g)].map(match => [match[1], match[2]]))
+  const unescape = text => text.replace(/\\(?:\r?\n\s*|u\{([\da-f]+)\}|([^]))/gi, (_all, code, char) =>
+    code ? String.fromCodePoint(parseInt(code, 16)) : char == null ? '' : ({ n: '\n', r: '\r', t: '\t' }[char] ?? char))
+  // Comments and character literals are matched first so that a quote inside them does not open a string.
+  for (const match of rust.matchAll(/\/\/[^\n]*|\/\*[^]*?\*\/|'(?:\\.|[^'\\])'|b?r(#*)"([^]*?)"\1|"((?:[^"\\]|\\[^])*)"/g)) {
+    if (match[2] == null && match[3] == null) continue
+    const text = (match[2] ?? unescape(match[3])).replace(/\{([A-Z][A-Z\d_]*)\}/g, (all, name) => constants[name] ?? all)
+    const fixed = text.split(/\{[^{}]*\}/)
+    // format!("{} finished", ...): the text reaches t() with its arguments filled in.
+    if (fixed.length > 1 && fixed.join('').trim().length >= 8) {
+      formats.push(new RegExp('^' + fixed.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+') + '$', 's'))
+    }
+    backend.add(text)
+  }
+  // formatChoiceLabel() capitalizes a setting's choice before looking it up.
+  for (const match of read('../../crates/larp-game/src/settings.rs').matchAll(/\bc\("([^"]+)",/g)) backend.add(match[1].charAt(0).toUpperCase() + match[1].slice(1))
+  return { frontend, backend, formats }
+}
+
+test('catalog keys are English source strings and frontend text is translated everywhere', async () => {
+  const { frontend, backend, formats } = sourceStrings()
+  const catalogs = {}
+  for (const code of languages) catalogs[code] = (await import('../src/locales/' + code + '.ts')).default
+  for (const code of languages) {
+    // A key that matches no source string is a translation of text the launcher no longer shows.
+    assert.deepEqual(Object.keys(catalogs[code]).filter(key => !frontend.has(key) && !backend.has(key) && !formats.some(format => format.test(key))), [], code + ' has dead keys')
+  }
+  const translated = [...new Set(Object.values(catalogs).flatMap(Object.keys))]
+  const missing = key => languages.filter(code => !Object.hasOwn(catalogs[code], key))
+  // A frontend string that one language translates is user-visible text: every language needs it.
+  assert.deepEqual(translated.filter(key => frontend.has(key) && missing(key).length).map(key => key + ' → ' + missing(key)), [])
+  // Backend status and error texts are still translated in only some languages. Lower this as they are filled in.
+  const backlog = translated.filter(key => !frontend.has(key) && missing(key).length)
+  assert.ok(backlog.length <= 181, backlog.length + ' backend texts are translated in only some languages')
 })
