@@ -402,9 +402,16 @@ const CPP_MAGIC: usize = 0x1993_0520;
 /// where that names the cause (an integer, e.g. an HRESULT; a standard
 /// exception's message).
 ///
+/// A rethrow (`throw;`) carries neither: it is raised with a null object and
+/// a null `ThrowInfo`, which the handler that catches it takes from the
+/// exception under way, so an uncaught one arrives here as it was raised.
+///
 /// # Safety
 /// `p` are the parameters of a live MSVC throw (`p[0]` the magic).
 unsafe fn thrown(p: &[usize]) -> String {
+    if p[2] == 0 || p[3] == 0 {
+        return "rethrow".into();
+    }
     // SAFETY: the throw's ThrowInfo, its RVAs relative to `p[3]`: catchable
     // type array at +12 (count, then type RVAs), each type's descriptor at
     // +4, whose decorated name starts at +16; the object is at `p[1]`.
@@ -657,5 +664,71 @@ fn memory_at(address: usize) -> String {
     match module_of(address) {
         Some(module) if info.Type == MEM_IMAGE => format!("{protect}, in {module}"),
         _ => protect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module image as an MSVC throw describes it: `ThrowInfo` at +0x100,
+    /// its catchable type array at +0x200, the types from +0x300 and their
+    /// descriptors from +0x400 (64 bytes each). Each type: its decorated
+    /// name and the displacement of that base in the thrown object.
+    fn throw_image(types: &[(&str, i32)]) -> Vec<u8> {
+        let mut image = vec![0u8; 0x1000];
+        let mut put = |at: usize, v: u32| image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(0x100 + 12, 0x200);
+        put(0x200, types.len() as u32);
+        for (i, &(_, mdisp)) in types.iter().enumerate() {
+            let (kind, descriptor) = (0x300 + 0x20 * i, 0x400 + 0x40 * i);
+            put(0x200 + 4 + 4 * i, kind as u32);
+            put(kind + 4, descriptor as u32);
+            put(kind + 8, mdisp as u32);
+            put(kind + 12, u32::MAX); // pdisp -1: no virtual base
+        }
+        for (i, &(name, _)) in types.iter().enumerate() {
+            let at = 0x400 + 0x40 * i + 16;
+            image[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
+        image
+    }
+
+    fn parameters(image: &[u8], object: usize) -> [usize; 15] {
+        let mut p = [0usize; 15];
+        p[0] = CPP_MAGIC;
+        p[1] = object;
+        p[2] = image.as_ptr() as usize + 0x100;
+        p[3] = image.as_ptr() as usize;
+        p
+    }
+
+    #[test]
+    fn thrown_integer_is_named_with_its_value() {
+        let image = throw_image(&[(".J", 0)]);
+        let value = 0x8007_000e_u32;
+        let p = parameters(&image, &raw const value as usize);
+        // SAFETY: the parameters describe the image and object above.
+        assert_eq!(unsafe { thrown(&p) }, ".J = 0x8007000e");
+    }
+
+    #[test]
+    fn thrown_standard_exception_is_named_with_its_message() {
+        let image = throw_image(&[(".?AVruntime_error@std@@", 0), (".?AVexception@std@@", 0)]);
+        let object: [usize; 3] = [0, c"out of cheese".as_ptr() as usize, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVruntime_error@std@@: out of cheese");
+    }
+
+    /// `throw;` raises with a null object and a null `ThrowInfo` (the
+    /// handler that catches it takes both from the exception under way).
+    /// Uncaught, that record reaches the unhandled-exception filter.
+    #[test]
+    fn rethrow_has_no_type_to_read() {
+        let mut p = [0usize; 15];
+        p[0] = CPP_MAGIC;
+        // SAFETY: nothing may be read through null parameters.
+        assert_eq!(unsafe { thrown(&p) }, "rethrow");
     }
 }
