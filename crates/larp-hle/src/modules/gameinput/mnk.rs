@@ -1470,6 +1470,18 @@ fn eval_pad(
     }
 }
 
+fn positional_mode(wheel: bool, manual: bool, locked: bool, radio: bool) -> u8 {
+    if wheel && !radio {
+        1
+    } else if manual {
+        2
+    } else if locked && !radio {
+        3
+    } else {
+        0
+    }
+}
+
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
 /// the poll has them; `None` while off.
 pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
@@ -1548,22 +1560,21 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let rs_mouse = native_eligible && rs_mouse_held;
     crate::mouselook::set_right_stick_override(rs_mouse);
     let true_cinematic = crate::vehicle::is_true_cinematic_camera_active();
+    let stick_override = crate::native_actions::minigame_right_stick_override();
     let native_minigame =
-        ui == UiMode::None && !unlocked && !radial_wheel && crate::native_actions::minigame_right_stick_active();
+        ui == UiMode::None && !unlocked && !radial_wheel && stick_override == Some(true);
     let camera_locked = native_minigame
-        || (native_eligible
+        || (stick_override.is_none()
+            && native_eligible
             && !radial_wheel
             && !true_cinematic
             && crate::mouselook::camera_locked_for_minigame());
-    let pos_mode: u8 = if radial_wheel && (native_eligible || (!crate::mouselook::installed() && !unlocked && ui == UiMode::None)) {
-        1
-    } else if rs_mouse || (!crate::mouselook::installed() && !unlocked && rs_mouse_held) {
-        2
-    } else if camera_locked {
-        3
-    } else {
-        0
-    };
+    let pos_mode = positional_mode(
+        radial_wheel && (native_eligible || (!crate::mouselook::installed() && !unlocked && ui == UiMode::None)),
+        rs_mouse || (!crate::mouselook::installed() && !unlocked && rs_mouse_held),
+        camera_locked,
+        stick_override == Some(false),
+    );
     let positional_stick = pos_mode != 0;
     crate::mouselook::set_stick_routed(native_eligible && positional_stick);
     let native = native_eligible && !positional_stick;
@@ -1884,6 +1895,16 @@ mod tests {
              Focus = CapsLock, Mouse4\n",
         )
         .expect("stock bindings parse")
+    }
+
+    #[test]
+    fn radio_skips_automatic_stick_routes_but_keeps_manual_control() {
+        for wheel in [false, true] {
+            assert_eq!(positional_mode(wheel, false, true, true), 0);
+            assert_eq!(positional_mode(wheel, true, false, true), 2);
+        }
+        assert_eq!(positional_mode(true, false, false, false), 1);
+        assert_eq!(positional_mode(false, false, true, false), 3);
     }
 
     #[test]

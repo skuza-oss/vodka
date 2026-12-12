@@ -28,7 +28,7 @@
 //! `ReadProcessMemory` syscalls.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -415,7 +415,11 @@ pub(crate) fn clear_wheel() {
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static KBM_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
-static MINIGAME_RIGHT_STICK_ACTIVE: AtomicBool = AtomicBool::new(false);
+const RADIO_STICK_HASH: u32 = 0x69cf_4b1f;
+const STICK_IDLE: u8 = 0;
+const STICK_MINIGAME: u8 = 1;
+const STICK_RADIO: u8 = 2;
+static STICK_CONTEXT: AtomicU8 = AtomicU8::new(STICK_IDLE);
 static FRAME_COUNT: AtomicU64 = AtomicU64::new(0);
 static FORCE_RESCAN: AtomicBool = AtomicBool::new(false);
 static SLOT_USES_BUTTON: [AtomicBool; SLOT_COUNT] = [const { AtomicBool::new(false) }; SLOT_COUNT];
@@ -461,10 +465,17 @@ fn engine_state() -> std::sync::MutexGuard<'static, EngineState> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// True while GTA VI has any tracked lockpick / hotwire / fishing / rotate
-/// right-stick minigame mapping actively running (`+0x41 == 1`).
-pub(crate) fn minigame_right_stick_active() -> bool {
-    MINIGAME_RIGHT_STICK_ACTIVE.load(Ordering::Acquire)
+/// A known context overrides the camera idle heuristic in either direction.
+pub(crate) fn minigame_right_stick_override() -> Option<bool> {
+    stick_override(STICK_CONTEXT.load(Ordering::Acquire), crate::vehicle::seat)
+}
+
+fn stick_override(context: u8, seat: impl FnOnce() -> crate::vehicle::Seat) -> Option<bool> {
+    match context {
+        STICK_MINIGAME => Some(true),
+        STICK_RADIO => Some(seat() == crate::vehicle::Seat::None),
+        _ => None,
+    }
 }
 
 /// Installs the surgical native-action and active-context hook when `mnk` is active
@@ -552,8 +563,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             if due_scan {
                 log_new_right_stick_controls(base as u64, &mut st.seen_right_stick_hashes);
             }
-            let was_mg = MINIGAME_RIGHT_STICK_ACTIVE.swap(mg, Ordering::Release);
-            if mg != was_mg {
+            let context = if mg { STICK_MINIGAME } else if matched_ctl.is_some() { STICK_RADIO } else { STICK_IDLE };
+            if context != STICK_CONTEXT.swap(context, Ordering::Release) {
                 let matched_hash = matched_ctl.and_then(|ctl| {
                     controls_header(base as u64).and_then(|(count, cptr)| {
                         (usize::from(ctl) < count).then(|| control_hash(cptr, usize::from(ctl)))
@@ -767,8 +778,11 @@ unsafe fn scan_minigame_active_in_map(
             }
         }
     }
-    if !camera_look_ctls.is_empty() && !any_camera_look && first_active_non_camera.is_some() {
-        return (true, first_active_non_camera);
+    if !camera_look_ctls.is_empty() && !any_camera_look && let Some(ctl) = first_active_non_camera {
+        // The vehicle radio also locks camera look. A held stick keeps cycling stations.
+        let radio = controls_ptr != 0 && usize::from(ctl) < controls_count
+            && unsafe { control_hash(controls_ptr, usize::from(ctl)) } == RADIO_STICK_HASH;
+        return (!radio, Some(ctl));
     }
     (false, None)
 }
@@ -1589,5 +1603,17 @@ mod tests {
             },
             (true, Some(script_rs_ctl))
         );
+
+        controls[usize::from(script_rs_ctl)].bytes[0x128..0x12c]
+            .copy_from_slice(&0x69cf_4b1fu32.to_le_bytes());
+        let scan = |known: &[u16]| unsafe {
+            scan_minigame_active_in_map(1, gptr, controls.len(), cptr, known, &[cam_ctl])
+        };
+        assert_eq!(scan(&minigame_ctls), (false, Some(script_rs_ctl)));
+        assert_eq!(scan(&[script_rs_ctl]), (true, Some(script_rs_ctl)));
+        use crate::vehicle::Seat;
+        assert_eq!(stick_override(STICK_RADIO, || Seat::None), Some(true));
+        assert_eq!(stick_override(STICK_RADIO, || Seat::Driver), Some(false));
+        assert_eq!(stick_override(STICK_MINIGAME, || Seat::Driver), Some(true));
     }
 }
