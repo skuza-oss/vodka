@@ -84,14 +84,20 @@ pub struct UpdateProgress {
 #[derive(Deserialize)]
 struct GitHubRelease {
     tag_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     body: String,
     #[serde(default)]
     html_url: String,
     #[serde(default)]
     assets: Vec<GitHubAsset>,
+}
+
+/// GitHub sends `"name": null` and `"body": null` for a release without a
+/// title or notes; read those as empty instead of failing the whole check.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -831,6 +837,19 @@ mod tests {
         let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
         assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
+    }
+
+    #[test]
+    fn release_metadata_accepts_null_name_and_notes() {
+        // GitHub sends `null`, not a missing key, for an untitled release or one without notes.
+        let release: GitHubRelease = serde_json::from_str(
+            r#"{"tag_name":"v0.7.0","name":null,"body":null,"assets":[
+                {"name":"vodka-win64.zip","browser_download_url":"https://github.com/x"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(release.tag_name, "v0.7.0");
+        assert!(release.name.is_empty() && release.body.is_empty());
+        assert_eq!(release.assets.len(), 1);
     }
 
     #[test]
