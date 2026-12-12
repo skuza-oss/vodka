@@ -214,3 +214,138 @@ pub fn after_stub(after: After) -> Result<usize> {
     made.push((after as usize, stub));
     Ok(stub)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
+
+    fn title_code(code: &[u8]) -> usize {
+        // SAFETY: a fresh allocation of ours, filled with `code`.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            page
+        }
+    }
+
+    /// `sub rsp, 0x28; call +5; add rsp, 0x28; ret; nop`, then the callee
+    /// at +15: `lea eax, [rcx + rdx]; ret`.
+    const CALLER: [u8; 19] = [
+        0x48, 0x83, 0xEC, 0x28, 0xE8, 0x06, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0x90, 0x8D, 0x04, 0x11, 0xC3,
+    ];
+
+    type F = extern "system" fn(u64, u64) -> u64;
+    fn f(at: usize) -> F {
+        // SAFETY: the tests' functions take two integers and return one.
+        unsafe { std::mem::transmute(at) }
+    }
+
+    #[test]
+    fn calls_are_told_by_their_target() {
+        assert!(is_call_to(&[0xE8, 0x06, 0, 0, 0], 0x1000, 0x100B));
+        assert!(is_call_to(&[0xE8, 0xFB, 0xFF, 0xFF, 0xFF, 0x90], 0x1000, 0x1000));
+        assert!(!is_call_to(&[0xE8, 0x06, 0, 0, 0], 0x1000, 0x100C));
+        assert!(!is_call_to(&[0xE9, 0x06, 0, 0, 0], 0x1000, 0x100B));
+        assert!(!is_call_to(&[0xE8, 0x06, 0, 0], 0x1000, 0x100B));
+    }
+
+    #[test]
+    fn displacements_are_refused_out_of_reach() {
+        assert_eq!(rel32(0x1005, 0x2000).unwrap(), 0xFFBi32.to_le_bytes());
+        assert_eq!(rel32(0x2000, 0x1000).unwrap(), (-0x1000i32).to_le_bytes());
+        assert_eq!(rel32(0x1_0000_0000, 0x8000_0000).unwrap(), i32::MIN.to_le_bytes());
+        assert!(rel32(0, 0x8000_0000).is_err());
+        assert!(rel32(0x1_0000_0001, 0x8000_0000).is_err());
+    }
+
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn add_ten(regs: *mut Regs) {
+        // SAFETY: the thunk's saved registers.
+        unsafe {
+            SEEN.store((*regs).rcx << 32 | (*regs).rdx, Ordering::SeqCst);
+            (*regs).rcx += 10;
+        }
+    }
+
+    #[test]
+    fn a_redirected_call_runs_the_routine_first_with_the_registers() {
+        let code = title_code(&CALLER);
+        assert_eq!(f(code)(1, 2), 3);
+        // SAFETY: the call above, which nothing else runs.
+        unsafe {
+            assert!(redirect_call(code + 4, code + 16, add_ten).is_err());
+            assert!(redirect_call(code + 9, code + 15, add_ten).is_err());
+            redirect_call(code + 4, code + 15, add_ten).unwrap();
+        }
+        assert_eq!(f(code)(1, 2), 13);
+        assert_eq!(SEEN.load(Ordering::SeqCst), 1 << 32 | 2);
+    }
+
+    unsafe extern "C" fn double_first(regs: *mut Regs) {
+        // SAFETY: the thunk's saved registers.
+        unsafe { (*regs).rcx *= 2 };
+    }
+
+    #[test]
+    fn a_hooked_entry_runs_the_routine_then_the_function() {
+        // `mov rax, rcx; add rax, rdx; ret`: the first two instructions
+        // (6 bytes) are the prologue.
+        let body = [0x48, 0x89, 0xC8, 0x48, 0x01, 0xD0, 0xC3];
+        let code = title_code(&body);
+        assert_eq!(f(code)(5, 1), 6);
+        // SAFETY: the function above, which nothing else runs.
+        unsafe {
+            assert!(hook_entry(code, &body[..3], double_first).is_err());
+            assert!(hook_entry(code, &[0x90; 6], double_first).is_err());
+            hook_entry(code, &body[..6], double_first).unwrap();
+        }
+        assert_eq!(f(code)(5, 1), 11);
+        // SAFETY: the function's bytes.
+        let entry = unsafe { std::slice::from_raw_parts(code as *const u8, 7) };
+        assert_eq!((entry[0], entry[5], entry[6]), (0xE9, 0x90, 0xC3));
+    }
+
+    static RETURN_TO: AtomicUsize = AtomicUsize::new(0);
+    static RETURNED: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn take_return(regs: *mut Regs) {
+        // SAFETY: the thunk's saved registers.
+        unsafe {
+            RETURN_TO.store((*regs).ret as usize, Ordering::SeqCst);
+            (*regs).ret = after_stub(note_result).unwrap() as u64;
+        }
+    }
+    unsafe extern "C" fn note_result(rax: u64, back: *mut u64) {
+        RETURNED.store(rax, Ordering::SeqCst);
+        // SAFETY: the stub's slot for the return address.
+        unsafe { back.write(RETURN_TO.load(Ordering::SeqCst) as u64) };
+    }
+
+    #[test]
+    fn a_taken_return_passes_through_the_second_routine() {
+        let code = title_code(&CALLER);
+        // SAFETY: the call above, which nothing else runs.
+        unsafe { redirect_call(code + 4, code + 15, take_return) }.unwrap();
+        assert_eq!(f(code)(40, 2), 42);
+        assert_eq!(RETURNED.load(Ordering::SeqCst), 42);
+        assert_eq!(RETURN_TO.load(Ordering::SeqCst), code + 9);
+        assert_eq!(after_stub(note_result).unwrap(), after_stub(note_result).unwrap());
+    }
+
+    #[test]
+    fn bytes_are_patched_only_where_expected() {
+        let code = title_code(&CALLER);
+        // SAFETY: code of ours that nothing runs.
+        unsafe {
+            assert!(patch_bytes(code + 15, &[0x8D, 0x04, 0x12], &[0x90; 3]).is_err());
+            assert_eq!(std::slice::from_raw_parts(code as *const u8, 19), CALLER);
+            // `lea eax, [rcx + rdx]` becomes `lea eax, [rcx + rcx]`.
+            patch_bytes(code + 15, &[0x8D, 0x04, 0x11], &[0x8D, 0x04, 0x09]).unwrap();
+        }
+        assert_eq!(f(code)(4, 100), 8);
+    }
+}

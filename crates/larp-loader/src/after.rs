@@ -133,3 +133,68 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
         call_site(target, old, stub)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE;
+
+    static NOTED: AtomicUsize = AtomicUsize::new(0);
+    static TIMES: AtomicUsize = AtomicUsize::new(0);
+
+    fn note(first: usize, cookie: usize) {
+        NOTED.store(first << 16 | cookie, Ordering::SeqCst);
+        TIMES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The function called keeps its arguments (six of them: two on the
+    /// stack) and its result; ours runs once it returned, with its first
+    /// argument and the cookie.
+    #[test]
+    fn ours_runs_after_the_function_returned() {
+        // A caller that passes its six arguments on, and the callee behind
+        // it, which adds them up.
+        let mut code = vec![
+            0x48, 0x83, 0xEC, 0x38, // sub rsp, 0x38
+            0x48, 0x8B, 0x44, 0x24, 0x60, // mov rax, [rsp+0x60] (the caller's fifth)
+            0x48, 0x89, 0x44, 0x24, 0x20, // mov [rsp+0x20], rax
+            0x48, 0x8B, 0x44, 0x24, 0x68, // mov rax, [rsp+0x68] (its sixth)
+            0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp+0x28], rax
+        ];
+        let call = code.len();
+        code.extend([0xE8, 0x05, 0, 0, 0]); // call callee
+        code.extend([0x48, 0x83, 0xC4, 0x38, 0xC3]); // add rsp, 0x38; ret
+        code.extend([
+            0x48, 0x8D, 0x04, 0x11, // lea rax, [rcx + rdx]
+            0x4C, 0x01, 0xC0, // add rax, r8
+            0x4C, 0x01, 0xC8, // add rax, r9
+            0x48, 0x03, 0x44, 0x24, 0x28, // add rax, [rsp+0x28]
+            0x48, 0x03, 0x44, 0x24, 0x30, // add rax, [rsp+0x30]
+            0xC3,
+        ]);
+        // SAFETY: a fresh allocation of ours, filled with the code above.
+        let page = unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            page
+        };
+        // SAFETY: the code above takes six integers and returns one.
+        let f: extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize = unsafe { std::mem::transmute(page) };
+        assert_eq!(f(1, 20, 300, 4000, 50000, 600000), 654321);
+        assert_eq!(TIMES.load(Ordering::SeqCst), 0);
+
+        let old: [u8; 5] = code[call..call + 5].try_into().unwrap();
+        // SAFETY: the call above; its function returns to it.
+        unsafe {
+            assert!(call_after(page, &old, note, 0).is_err());
+            call_after(page + call, &old, note, 0xBEEF).unwrap();
+        }
+        assert_eq!(f(1, 20, 300, 4000, 50000, 600000), 654321);
+        assert_eq!(NOTED.load(Ordering::SeqCst), 1 << 16 | 0xBEEF);
+        assert_eq!(f(7, 0, 0, 0, 0, 0), 7);
+        assert_eq!(NOTED.load(Ordering::SeqCst), 7 << 16 | 0xBEEF);
+        assert_eq!(TIMES.load(Ordering::SeqCst), 2);
+    }
+}

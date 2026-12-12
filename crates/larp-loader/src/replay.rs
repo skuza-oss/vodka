@@ -412,3 +412,71 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
     }
     failed
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(code: &[u8]) -> Option<(Vec<u8>, Vec<usize>)> {
+        // SAFETY: the slice is the code.
+        unsafe { displaced(code.as_ptr() as usize, code.as_ptr() as usize + code.len()) }
+    }
+
+    #[test]
+    fn whole_instructions_of_five_bytes_or_more_are_displaced() {
+        // mov [rsp+8], rbx; push rdi; ret
+        let code = [0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0xC3];
+        assert_eq!(found(&code), Some((code[..5].to_vec(), vec![])));
+        // push rbx; sub rsp, 0x20; ret: the second instruction is taken whole.
+        let code = [0x53, 0x48, 0x83, 0xEC, 0x20, 0xC3];
+        assert_eq!(found(&code), Some((code[..5].to_vec(), vec![])));
+        // push rbx; push rsi; mov rax, [rcx+0x12345678]; ret
+        let code = [0x53, 0x56, 0x48, 0x8B, 0x81, 0x78, 0x56, 0x34, 0x12, 0xC3];
+        assert_eq!(found(&code), Some((code[..9].to_vec(), vec![])));
+    }
+
+    #[test]
+    fn fields_relative_to_the_instruction_s_end_are_named() {
+        // push rbx; lea rax, [rip+0x100]; ret
+        let code = [0x53, 0x48, 0x8D, 0x05, 0, 1, 0, 0, 0xC3];
+        assert_eq!(found(&code), Some((code[..8].to_vec(), vec![4])));
+        // cmp dword [rip+0x100], 5 (an immediate behind the field); ret
+        let code = [0x83, 0x3D, 0, 1, 0, 0, 0x05, 0xC3];
+        assert_eq!(found(&code), Some((code[..7].to_vec(), vec![2])));
+        // call +0x100; ret
+        let code = [0xE8, 0, 1, 0, 0, 0xC3];
+        assert_eq!(found(&code), Some((code[..5].to_vec(), vec![1])));
+    }
+
+    #[test]
+    fn branches_in_or_into_the_displaced_bytes_refuse_the_function() {
+        // jmp +0x100
+        assert_eq!(found(&[0xE9, 0, 1, 0, 0, 0xC3]), None);
+        // test ecx, ecx; jz +3; ...
+        assert_eq!(found(&[0x85, 0xC9, 0x74, 0x03, 0x90, 0x90, 0x90, 0xC3]), None);
+        // ret first
+        assert_eq!(found(&[0xC3, 0x90, 0x90, 0x90, 0x90, 0x90]), None);
+        // call rax
+        assert_eq!(found(&[0xFF, 0xD0, 0x90, 0x90, 0x90, 0xC3]), None);
+        // push rbx; sub rsp, 0x20 | dec ecx; jnz back into the sub; ret
+        assert_eq!(found(&[0x53, 0x48, 0x83, 0xEC, 0x20, 0xFF, 0xC9, 0x75, 0xF8, 0xC3]), None);
+        // The same loop back to the first instruction after them is fine.
+        let code = [0x53, 0x48, 0x83, 0xEC, 0x20, 0xFF, 0xC9, 0x75, 0xFC, 0xC3];
+        assert_eq!(found(&code), Some((code[..5].to_vec(), vec![])));
+        // A branch back to the function's very start re-enters the detour.
+        let code = [0x53, 0x48, 0x83, 0xEC, 0x20, 0xFF, 0xC9, 0x75, 0xF7, 0xC3];
+        assert_eq!(found(&code), Some((code[..5].to_vec(), vec![])));
+        // Too short, or no instruction.
+        assert_eq!(found(&[0x90, 0x90, 0x90, 0xC3]), None);
+        assert_eq!(found(&[0x06, 0x90, 0x90, 0x90, 0x90, 0x90]), None);
+    }
+
+    #[test]
+    fn added_slots_are_capped() {
+        let many = [3u8; MAX_ADDED + 4];
+        replay_for(&many);
+        assert_eq!(ADDED_COUNT.load(Ordering::Relaxed), MAX_ADDED);
+        replay_for(&[]);
+        assert_eq!(ADDED_COUNT.load(Ordering::Relaxed), 0);
+    }
+}

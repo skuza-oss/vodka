@@ -549,3 +549,287 @@ unsafe fn write_slot(slot: *mut usize, rva: u32, value: usize) -> Result<(), Slo
     unsafe { VirtualProtect(slot as *const c_void, 8, old, &mut ignored) };
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use larp_pe::{ImportEntry, ImportModule, SectionInfo, TlsInfo};
+    use std::sync::Mutex;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_READONLY, VirtualAlloc,
+    };
+
+    const CODE: u32 = 0x6000_0020;
+    const DATA: u32 = 0xC000_0040;
+    const RDATA: u32 = 0x4000_0040;
+
+    fn section(name: &str, rva: u32, virtual_size: u32, characteristics: u32) -> SectionInfo {
+        SectionInfo {
+            name: name.into(),
+            rva,
+            virtual_size,
+            file_offset: rva,
+            file_size: virtual_size,
+            characteristics,
+        }
+    }
+
+    fn info() -> ImageInfo {
+        ImageInfo {
+            machine: 0x8664,
+            characteristics: 0x22,
+            timestamp: 0,
+            subsystem: 14,
+            dll_characteristics: 0,
+            image_base: 0x1_4000_0000,
+            size_of_image: 0x4000,
+            entry_rva: 0,
+            stack_reserve: 0,
+            stack_commit: 0,
+            sections: vec![
+                section(".text", 0x1000, 0x800, CODE),
+                section(".rdata", 0x2000, 0x1000, RDATA),
+                section(".data", 0x3000, 0x1000, DATA),
+            ],
+            imports: Vec::new(),
+            delay_imports: Vec::new(),
+            exports: Vec::new(),
+            tls: None,
+            has_relocations: true,
+            has_exception_table: false,
+            has_load_config: false,
+            codeview: None,
+        }
+    }
+
+    fn image_at(base: usize, info: ImageInfo) -> LoadedImage {
+        LoadedImage {
+            module: base as HMODULE,
+            path: PathBuf::new(),
+            info,
+        }
+    }
+
+    /// Four pages laid out as [`info`] says, `.rdata` read-only.
+    fn mapped() -> usize {
+        // SAFETY: a fresh allocation of ours, one page of it protected.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 0x4000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(base, 0);
+            let mut old = 0;
+            assert_ne!(VirtualProtect((base + 0x2000) as *const c_void, 0x1000, PAGE_READONLY, &mut old), 0);
+            base
+        }
+    }
+
+    fn protection(at: usize) -> u32 {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        // SAFETY: asks about an address into a local.
+        unsafe {
+            let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            assert_ne!(VirtualQuery(at as *const c_void, &mut m, size_of_val(&m)), 0);
+            m.Protect
+        }
+    }
+
+    #[test]
+    fn ranges_are_code_data_or_in_no_section() {
+        let image = image_at(0x10_0000, info());
+        assert_eq!(image.in_code(0x1000, 1), Some(true));
+        assert_eq!(image.in_code(0x17FF, 1), Some(true));
+        assert_eq!(image.in_code(0x17F8, 8), Some(true));
+        assert_eq!(image.in_code(0x17F9, 8), None); // runs past the section's end
+        assert_eq!(image.in_code(0x1800, 1), None); // the section's padding
+        assert_eq!(image.in_code(0x2000, 8), Some(false));
+        assert_eq!(image.in_code(0x3FF8, 8), Some(false));
+        assert_eq!(image.in_code(0x0, 8), None); // the headers
+        assert_eq!(image.in_code(0xFFFF_FFFC, 8), None);
+    }
+
+    #[test]
+    fn a_section_that_wraps_the_address_space_holds_nothing() {
+        let mut info = info();
+        info.sections.push(section(".odd", 0xFFFF_F000, 0x2000, CODE));
+        let image = image_at(0x10_0000, info);
+        assert_eq!(image.in_code(0xFFFF_F000, 1), None);
+    }
+
+    #[test]
+    fn pointer_slots_are_aligned_data_inside_the_image() {
+        let image = image_at(0x10_0000, info());
+        assert_eq!(image.pointer_slot(0x3008).unwrap() as usize, 0x10_3008);
+        assert_eq!(image.pointer_slot(0x3FF8).unwrap() as usize, 0x10_3FF8);
+        assert!(matches!(image.pointer_slot(0x3FFC), Err(SlotError::OutsideImage { rva: 0x3FFC })));
+        assert!(matches!(image.pointer_slot(0x4000), Err(SlotError::OutsideImage { .. })));
+        assert!(matches!(image.pointer_slot(u32::MAX), Err(SlotError::OutsideImage { .. })));
+        assert!(matches!(image.pointer_slot(0x3004), Err(SlotError::Misaligned { rva: 0x3004 })));
+        assert!(matches!(image.pointer_slot(0x1008), Err(SlotError::NotData { rva: 0x1008 })));
+        assert!(matches!(image.pointer_slot(0x0100), Err(SlotError::NotData { .. })));
+    }
+
+    #[test]
+    fn code_addresses_are_in_code_sections() {
+        let image = image_at(0x10_0000, info());
+        assert_eq!(image.code_address(0x1234).unwrap(), 0x10_1234);
+        assert!(matches!(image.code_address(0x2000), Err(SlotError::NotCode { rva: 0x2000 })));
+        assert!(matches!(image.code_address(0x1800), Err(SlotError::NotCode { .. })));
+        assert!(matches!(image.code_address(0x4000), Err(SlotError::OutsideImage { rva: 0x4000 })));
+    }
+
+    #[test]
+    fn pointers_are_written_through_read_only_pages_and_the_protection_put_back() {
+        let base = mapped();
+        let image = image_at(base, info());
+        // SAFETY: the slots are in the pages of `mapped`; nothing else uses them.
+        unsafe {
+            assert_eq!(image.read_pointer(0x2010).unwrap(), 0);
+            image.write_pointer(0x2010, 0x1122_3344_5566_7788).unwrap();
+            assert_eq!(image.read_pointer(0x2010).unwrap(), 0x1122_3344_5566_7788);
+            assert_eq!(protection(base + 0x2010), PAGE_READONLY);
+            image.write_pointer(0x3010, 7).unwrap();
+            assert_eq!(protection(base + 0x3010), PAGE_READWRITE);
+            assert!(image.write_pointer(0x1010, 7).is_err());
+            assert_eq!(((base + 0x1010) as *const usize).read(), 0);
+        }
+    }
+
+    struct Only(&'static str, usize);
+    impl ImportResolver for Only {
+        fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
+            if dll.eq_ignore_ascii_case("kernelx.dll") && symbol.to_string() == self.0 {
+                Resolution::Found { address: self.1, provenance: Provenance::Hle }
+            } else {
+                Resolution::Missing
+            }
+        }
+    }
+
+    fn name(name: &str, iat_slot_rva: u32) -> ImportEntry {
+        ImportEntry {
+            symbol: ImportSymbol::Name { hint: 0, name: name.into() },
+            iat_slot_rva,
+        }
+    }
+
+    /// Every slot is filled: what the resolver has with its address, the
+    /// rest (by name and by ordinal, delay-loaded too) with a stub that can
+    /// be called and says which import it stands for.
+    #[test]
+    fn imports_are_bound_or_stubbed_never_left_empty() {
+        let base = mapped();
+        let mut info = info();
+        info.imports = vec![ImportModule {
+            dll: "KERNELX.dll".into(),
+            entries: vec![name("Known", 0x2100), name("Unknown", 0x2108)],
+        }];
+        info.delay_imports = vec![ImportModule {
+            dll: "late.dll".into(),
+            entries: vec![ImportEntry { symbol: ImportSymbol::Ordinal(7), iat_slot_rva: 0x3200 }],
+        }];
+        let image = image_at(base, info);
+        let report = image.bind_imports(&Only("Known", 0xABCD_0000), UnimplementedPolicy::ReturnZero).unwrap();
+        assert_eq!((report.hle, report.host, report.title), (1, 0, 0));
+        assert_eq!(
+            report.missing,
+            [
+                MissingImport { dll: "KERNELX.dll".into(), symbol: "Unknown".into() },
+                MissingImport { dll: "late.dll".into(), symbol: "#7".into() },
+            ]
+        );
+        // SAFETY: slots of the pages of `mapped`, bound above.
+        let slot = |rva: usize| unsafe { ((base + rva) as *const usize).read() };
+        assert_eq!(slot(0x2100), 0xABCD_0000);
+        assert_eq!(protection(base + 0x2100), PAGE_READONLY);
+        let stubs = [slot(0x2108), slot(0x3200)];
+        assert_eq!(stubs[1] - stubs[0], 32);
+        for stub in stubs {
+            assert_ne!(stub, 0);
+            assert_eq!(protection(stub), windows_sys::Win32::System::Memory::PAGE_EXECUTE_READ);
+            // SAFETY: a stub of the block, which returns 0 under this policy
+            // whatever the import's arguments were.
+            let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(stub) };
+            assert_eq!(f(1, 2), 0);
+            assert_eq!(f(3, 4), 0);
+        }
+
+        assert_eq!(image.bound_import("kernelx", "Known"), Some((0x2100, 0xABCD_0000)));
+        assert_eq!(image.bound_import("KERNELX.DLL", "Unknown"), Some((0x2108, stubs[0])));
+        assert_eq!(image.bound_import("other", "Known"), None);
+        assert_eq!(image.hook_import("kernelx", "Known", 0x1234).unwrap(), Some(0xABCD_0000));
+        assert_eq!(slot(0x2100), 0x1234);
+        assert_eq!(image.hook_import("kernelx", "Absent", 0x1234).unwrap(), None);
+    }
+
+    #[test]
+    fn title_dll_names_match_in_any_case_after_the_inner_resolver() {
+        let inner = Only("Known", 0x1000);
+        let with = WithTitleDlls { inner: &inner, dlls: &[] };
+        let known = ImportSymbol::Name { hint: 0, name: "Known".into() };
+        assert_eq!(
+            with.resolve("KernelX.DLL", &known),
+            Resolution::Found { address: 0x1000, provenance: Provenance::Hle }
+        );
+        assert_eq!(with.resolve("title.dll", &known), Resolution::Missing);
+    }
+
+    static CALLS: Mutex<Vec<(&'static str, usize, u32, usize)>> = Mutex::new(Vec::new());
+
+    unsafe extern "system" fn first(module: *mut c_void, reason: u32, reserved: *mut c_void) {
+        CALLS.lock().unwrap().push(("first", module as usize, reason, reserved as usize));
+    }
+    unsafe extern "system" fn second(module: *mut c_void, reason: u32, reserved: *mut c_void) {
+        CALLS.lock().unwrap().push(("second", module as usize, reason, reserved as usize));
+    }
+    unsafe extern "system" fn dll_main(module: *mut c_void, reason: u32, reserved: *mut c_void) -> i32 {
+        CALLS.lock().unwrap().push(("main", module as usize, reason, reserved as usize));
+        77
+    }
+
+    /// TLS callbacks in the directory's order, then a DLL's entry point,
+    /// each with the module, the reason and the third argument.
+    #[test]
+    fn notices_reach_tls_callbacks_then_dll_main() {
+        let functions = [first as *const () as usize, second as *const () as usize, dll_main as *const () as usize];
+        let base = functions.iter().min().unwrap() - 0x1000;
+        let rva = |f: usize| u32::try_from(f - base).unwrap();
+        let mut info = info();
+        info.tls = Some(TlsInfo {
+            directory_rva: 0x3000,
+            callbacks_va: 1,
+            callback_rvas: vec![rva(functions[0]), rva(functions[1])],
+        });
+        info.entry_rva = rva(functions[2]);
+
+        // An exe: its entry point is not a DllMain.
+        let exe = image_at(base, info.clone());
+        // SAFETY: the callbacks are the functions above.
+        assert_eq!(unsafe { exe.notify(DLL_PROCESS_ATTACH, true, std::ptr::null_mut()) }, None);
+        info.characteristics |= 0x2000;
+        let dll = image_at(base, info.clone());
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(dll.notify(2, false, std::ptr::null_mut()), None);
+            assert_eq!(dll.notify(DLL_PROCESS_DETACH, true, std::ptr::without_provenance_mut(1)), Some(77));
+        }
+        info.entry_rva = 0;
+        let no_entry = image_at(base, info);
+        // SAFETY: as above.
+        assert_eq!(unsafe { no_entry.notify(3, true, std::ptr::null_mut()) }, None);
+
+        let calls = std::mem::take(&mut *CALLS.lock().unwrap());
+        assert_eq!(
+            calls,
+            [
+                ("first", base, 1, 0),
+                ("second", base, 1, 0),
+                ("first", base, 2, 0),
+                ("second", base, 2, 0),
+                ("first", base, 0, 1),
+                ("second", base, 0, 1),
+                ("main", base, 0, 1),
+                ("first", base, 3, 0),
+                ("second", base, 3, 0),
+            ]
+        );
+    }
+}

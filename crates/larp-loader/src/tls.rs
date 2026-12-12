@@ -189,3 +189,155 @@ pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8
     }
     bail!("no free page near the image")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_x86::{Code, Decoder, DecoderOptions, Register};
+
+    /// `mov r64, gs:[0x58]` for the register numbered `reg`.
+    fn load(reg: u8) -> [u8; LOAD_LEN] {
+        [0x65, 0x48 | (reg >> 3) << 2, 0x8B, (reg & 7) << 3 | 4, 0x25, 0x58, 0, 0, 0]
+    }
+
+    fn executable(code: &[u8]) -> *mut u8 {
+        // SAFETY: a fresh allocation of ours.
+        let page = unsafe {
+            VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
+        } as *mut u8;
+        assert!(!page.is_null());
+        // SAFETY: the page holds `code`.
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len()) };
+        page
+    }
+
+    #[test]
+    fn every_load_becomes_a_call_to_its_register_s_thunk() {
+        let (at, thunks) = (0x7FF6_0000_1000usize, 0x7FF6_4000_0000usize);
+        let mut code = Vec::new();
+        for reg in 0..16u8 {
+            code.push(0x90);
+            code.extend(load(reg));
+        }
+        let before = code.clone();
+        assert_eq!(patch(&mut code, at, thunks), 15);
+        for reg in 0..16usize {
+            let i = reg * 10 + 1;
+            assert_eq!(code[i - 1], 0x90);
+            if reg == 4 {
+                // rsp cannot be loaded through a call.
+                assert_eq!(code[i..i + LOAD_LEN], before[i..i + LOAD_LEN]);
+                continue;
+            }
+            let mut decoder = Decoder::with_ip(64, &code[i..i + LOAD_LEN], (at + i) as u64, DecoderOptions::NONE);
+            let call = decoder.decode();
+            assert_eq!(call.code(), Code::Call_rel32_64);
+            assert_eq!(call.near_branch_target(), (thunks + reg * THUNK_SIZE) as u64, "register {reg}");
+            let nop = decoder.decode();
+            assert_eq!((nop.code(), nop.len()), (Code::Nop_rm32, 4));
+        }
+    }
+
+    #[test]
+    fn a_call_backwards_reaches_thunks_below_the_code() {
+        let (at, thunks) = (0x7FF6_4000_0000usize, 0x7FF6_0000_1000usize);
+        let mut code = load(1).to_vec();
+        assert_eq!(patch(&mut code, at, thunks), 1);
+        let call = Decoder::with_ip(64, &code, at as u64, DecoderOptions::NONE).decode();
+        assert_eq!(call.near_branch_target(), (thunks + THUNK_SIZE) as u64);
+    }
+
+    #[test]
+    fn other_loads_are_left_alone() {
+        let others: [&[u8]; 6] = [
+            &[0x65, 0x48, 0x8B, 0x04, 0x25, 0x60, 0, 0, 0], // gs:[0x60], the PEB
+            &[0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 1], // gs:[0x1000058]
+            &[0x64, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0], // fs
+            &[0x65, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0, 0x90], // 32-bit load
+            &[0x65, 0x48, 0x89, 0x04, 0x25, 0x58, 0, 0, 0], // a store
+            &[0x65, 0x4A, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0], // gs:[r12 + 0x58]
+        ];
+        for other in others {
+            let mut code = other.to_vec();
+            assert_eq!(patch(&mut code, 0x1000, 0x2000), 0, "{other:02x?}");
+            assert_eq!(code, other);
+        }
+        // Cut short by the end of the section.
+        let mut code = load(0)[..LOAD_LEN - 1].to_vec();
+        assert_eq!(patch(&mut code, 0x1000, 0x2000), 0);
+        assert_eq!(patch(&mut [], 0x1000, 0x2000), 0);
+    }
+
+    #[test]
+    fn thunks_yield_the_slot_of_the_index_in_each_register() {
+        let block = near(executable(&[]) as usize, 4096).unwrap();
+        let index = 37;
+        let base = thunks(block, index).unwrap();
+        for reg in 0..16usize {
+            // SAFETY: a thunk of the block just filled.
+            let bytes = unsafe { std::slice::from_raw_parts((base + reg * THUNK_SIZE) as *const u8, THUNK_SIZE) };
+            let mut decoder = Decoder::with_ip(64, bytes, 0, DecoderOptions::NONE);
+            let load = decoder.decode();
+            assert_eq!(load.code(), Code::Mov_r64_rm64);
+            assert_eq!(load.op0_register().number(), reg);
+            assert!(load.op0_register().is_gpr64());
+            assert_eq!(load.memory_segment(), Register::GS);
+            assert_eq!((load.memory_base(), load.memory_index()), (Register::None, Register::None));
+            assert_eq!(load.memory_displacement64(), 0x58);
+            let lea = decoder.decode();
+            assert_eq!(lea.code(), Code::Lea_r64_m);
+            assert_eq!(lea.op0_register(), load.op0_register());
+            assert_eq!((lea.memory_base(), lea.memory_index()), (load.op0_register(), Register::None));
+            assert_eq!(lea.memory_displacement64(), u64::from(index) * 8);
+            assert_eq!(decoder.decode().code(), Code::Retnq);
+        }
+    }
+
+    /// The patched load run for real: rax, r12 (whose thunk needs a SIB byte)
+    /// and r13 (whose thunk cannot do without a displacement).
+    #[test]
+    fn patched_loads_run_and_yield_the_indexed_slot() {
+        let array: usize;
+        // SAFETY: the thread's TLS array pointer, a plain load.
+        unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+        let mut code = Vec::new();
+        let mut entries = Vec::new();
+        for reg in [0u8, 12, 13] {
+            entries.push(code.len());
+            if reg != 0 {
+                code.extend([0x41, 0x50 | (reg & 7)]); // push
+            }
+            code.extend(load(reg));
+            if reg != 0 {
+                code.extend([0x4C, 0x89, 0xC0 | (reg & 7) << 3]); // mov rax, reg
+                code.extend([0x41, 0x58 | (reg & 7)]); // pop
+            }
+            code.push(0xC3);
+        }
+        let page = executable(&code);
+        let index = 5;
+        let thunks = thunks(near(page as usize, 4096).unwrap(), index).unwrap();
+        // SAFETY: the page holds `code`, which nothing runs yet.
+        let patched = patch(unsafe { std::slice::from_raw_parts_mut(page, code.len()) }, page as usize, thunks);
+        assert_eq!(patched, 3);
+        for entry in entries {
+            // SAFETY: a function of the page, taking nothing and returning rax.
+            let f: extern "system" fn() -> usize = unsafe { std::mem::transmute(page.add(entry)) };
+            assert_eq!(f(), array + index as usize * 8);
+        }
+    }
+
+    #[test]
+    fn near_blocks_are_zeroed_writable_and_in_reach() {
+        let base = executable(&[]) as usize;
+        for len in [1usize, 4096, 0x2_0000] {
+            let block = near_block(base, 4096, len).unwrap();
+            assert!((block as usize).abs_diff(base) < 1 << 31);
+            // SAFETY: `len` bytes of ours.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(block, len) };
+            assert!(bytes.iter().all(|&b| b == 0));
+            bytes.fill(0xA5);
+        }
+        assert!(near_block(base, 1 << 30, 4096).is_err());
+    }
+}
