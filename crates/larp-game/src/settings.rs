@@ -178,9 +178,9 @@ pub fn title_lists(width: u32, height: u32) -> bool {
 /// for a `width` x `height` output, for the back-buffer budget: 3840x2160
 /// for the sizes it lists; for any other, the size `larp-ultrawide` lays
 /// the UI out at (4K proportions: at least 3840x2160 both ways, so
-/// 3840x2400 at 16:10), which on Series S its patches size the plane's
-/// target to. (`uiResolution` itself stays 3840x2160: `larp_hle`
-/// `ui_layout`.)
+/// 3840x2400 at 16:10 and 5160x2160 at 21:9), which on Series S its
+/// patches size the plane's target to. (`uiResolution` itself stays
+/// 3840x2160: `larp_hle` `ui_layout`.)
 pub fn ui_plane(width: u32, height: u32) -> (u32, u32) {
     if width == 0 || height == 0 || title_lists(width, height) {
         return (3840, 2160);
@@ -363,12 +363,14 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. The 16:10 sizes are not in
-        // that list: `apps/larp` starts `larp-ultrawide`'s any-resolution
-        // patches for them, which put the size in the list and give the
-        // camera, the UI and the render pools its aspect.
+        // buffers again for a changed size. The unlisted sizes (16:10 and
+        // 21:9) are not in that list: `apps/larp` starts
+        // `larp-ultrawide`'s any-resolution patches for them, which put
+        // the size in the list and give the camera, the UI and the render
+        // pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("3440x1440", size(3440, 1440)),
             c("3840x2400", size(3840, 2400)),
             c("3840x2160", size(3840, 2160)),
             c("2560x1600", size(2560, 1600)),
@@ -827,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn resolution_offers_the_titles_sizes_and_16_10_ones() {
+    fn resolution_offers_the_titles_sizes_and_unlisted_ones() {
         let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
         let sizes: Vec<(u32, u32)> = def.choices.iter().map(|c| size_of(c.value)).collect();
         for (w, h) in TITLE_SIZES {
@@ -838,20 +840,22 @@ mod tests {
             let (w, h) = size_of(c.value);
             assert_eq!(c.text, format!("{w}x{h}"));
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
-            // Every size the title does not list is 16:10, inside
-            // larp-ultrawide's range (640-7680 x 360-4320).
+            // Every size the title does not list is 16:10 or the 21:9
+            // 3440x1440, inside larp-ultrawide's range
+            // (640-7680 x 360-4320).
             if !title_lists(w, h) {
-                assert_eq!(w * 10, h * 16, "{w}x{h}");
+                assert!(w * 10 == h * 16 || (w, h) == (3440, 1440), "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
         assert_eq!(ui_plane(2560, 1600), (3840, 2400));
         assert_eq!(ui_plane(1920, 1200), (3840, 2400));
         assert_eq!(ui_plane(3840, 2400), (3840, 2400));
+        assert_eq!(ui_plane(3440, 1440), (5160, 2160));
         assert_eq!(ui_plane(1920, 1080), (3840, 2160));
         assert_eq!(output_choice(" 2560x1600 "), Some((2560, 1600)));
         assert!(!title_lists(2560, 1600));
-        assert_eq!(output_choice("3440x1440"), None);
+        assert_eq!(output_choice("3440x1440"), Some((3440, 1440)));
     }
 
     #[test]
