@@ -48,6 +48,7 @@ export interface LaunchOptions {
   mipBias: number | null
   subrenderWorkers: number
   lazyPipelines: boolean
+  prepareMode: 'fast' | 'balanced' | 'full'
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean

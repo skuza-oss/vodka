@@ -203,6 +203,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'prepareMode',
+    label: 'Shader Preparation',
+    description: 'Fast caches translations only. Balanced also warms compute and previously used graphics shaders. Full checks every translated shader. Shorter preparation can cause more stutter on first use.',
+    control: 'select',
+    choices: [['fast', 'Fast preparation'], ['balanced', 'Balanced preparation'], ['full', 'Full preparation']],
+  },
+  {
     key: 'lazyPipelines',
     label: 'Lazy Pipeline Compilation',
     description: 'Loads faster but new areas may stutter the first time.',
@@ -464,6 +471,7 @@ export const advancedEngineFields: string[] = [
   'dlssInt8',
   'upscaler_sharpener',
   'asyncCompute',
+  'prepareMode',
   'lazyPipelines',
   'subrenderWorkers',
   'mipBias',

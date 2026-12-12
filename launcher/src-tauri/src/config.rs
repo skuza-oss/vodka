@@ -54,6 +54,7 @@ pub struct LaunchOptions {
     pub mip_bias: Option<f32>,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
+    pub prepare_mode: String,
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
     pub auto_minimize: bool,
@@ -89,6 +90,7 @@ impl Default for LaunchOptions {
             mip_bias: None,
             subrender_workers: 8,
             lazy_pipelines: false,
+            prepare_mode: "full".into(),
             perf_overlay: false,
             hide_pipeline_banner: false,
             auto_minimize: true,
@@ -334,6 +336,10 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
+            matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
+            "Choose a supported shader preparation mode"
+        );
+        ensure!(
             (5..=8).contains(&options.subrender_workers),
             "Subrender workers must be between 5 and 8"
         );
@@ -499,6 +505,21 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_configs_keep_full_preparation_and_modes_round_trip() {
+        let mut config: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
+        assert_eq!(config.launch.prepare_mode, "full");
+        for mode in ["fast", "balanced", "full"] {
+            config.launch.prepare_mode = mode.into();
+            config.validate().unwrap();
+            let saved = serde_json::to_value(&config).unwrap();
+            assert_eq!(saved["launch"]["prepareMode"], mode);
+            assert_eq!(serde_json::from_value::<Config>(saved).unwrap().launch.prepare_mode, mode);
+        }
+        config.launch.prepare_mode = "unsupported".into();
+        assert!(config.validate().is_err());
+    }
 
     #[test]
     fn dlss_int8_defaults_to_off_and_validates_modes() {
