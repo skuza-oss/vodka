@@ -96,7 +96,7 @@ Intel XeSS works the same way (`upscaler = xess`, `frame_generator = xess`). Ins
 
 `frame_generation` takes `off`, `2x`, `3x` or `4x`, and `reflex` takes `off`, `on` or `boost`. `ray_reconstruction = on` uses DLSS to denoise ray-traced reflections and shadows and needs `nvngx_dlssd.dll` (`-Components DLSSRR`).
 
-These keys live in `settings.ini`, in the game's folder under the data directory (`<data dir>\7952987A\settings.ini`, beside its `saves` folder). The launcher and the in-game `F10` menu write the same file. A setting's environment variable, where it has one (`LARP_UPSCALER`, `LARP_FRAME_GENERATION`, `LARP_REFLEX`, ...), wins over the file. The output resolution is not stored there: it comes from `LARP_RESOLUTION`, which the launcher sets from its Resolution list.
+These keys live in `settings.ini`, in the game's folder under the data directory (`<data dir>\7952987A\settings.ini`, beside its `saves` folder). The launcher and the in-game `F10` menu write the same file. A setting's environment variable, where it has one (`LARP_UPSCALER`, `LARP_FRAME_GENERATION`, `LARP_REFLEX`, ...), wins over the file. `LARP_UPSCALER_SCALE` takes any render scale from `0.33` to `1.0` as a plain number, not only the listed modes. `LARP_DRAW_SCALE` takes `0.20` to `1.50`, or `20%` to `150%` with the percent sign. `LARP_CROWD_DENSITY` and `LARP_TRAFFIC_DENSITY` take `0` to `1.50`, or `0%` to `150%`. A value outside the range is logged as not used and the file's setting applies. The output resolution is not stored there: it comes from `LARP_RESOLUTION`, which the launcher sets from its Resolution list.
 
 ### PC Setup
 
