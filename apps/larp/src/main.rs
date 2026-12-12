@@ -195,6 +195,8 @@ enum Command {
     /// Put NVIDIA's shader heap setting into this program's driver profile
     /// (`larp-gpu` `nvprofile.rs`). Exit code 0 set, 1 failed, 2 needs
     /// administrator rights, 3 nothing to do here.
+    // `nv-profile`: the name a third-party launcher calls it by (#668).
+    #[command(visible_alias = "nv-profile")]
     Nvprofile,
 }
 
@@ -303,4 +305,18 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = larp_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvprofile_answers_to_nv_profile_too() {
+        for name in ["nvprofile", "nv-profile"] {
+            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
+        }
+        assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+    }
 }
