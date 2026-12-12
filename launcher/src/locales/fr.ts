@@ -979,8 +979,6 @@ export default {
   "off": "désactivé",
   "rcas": "RCAS",
   "runtime folder": "dossier des composants",
-  "save": "sauvegarde",
-  "saves": "sauvegardes",
   "try Frame Generation Off": "essayez la génération d’images désactivée",
   "try Series S profile to cut VRAM usage": "essayez le profil Series S pour réduire l’utilisation de mémoire vidéo",
   "unknown date": "date inconnue",
