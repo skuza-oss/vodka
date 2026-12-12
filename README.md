@@ -27,6 +27,8 @@ For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.
 
 For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
 
+**Antivirus warnings:** if your antivirus flags a download, check it before deciding. Each line of `SHA256SUMS.txt` is a SHA-256 hash followed by the file name. `Get-FileHash` prints the hash in upper case and the list uses lower case, but the characters must be the same. Only trust a file whose hash matches the list from the same release, and download it again from this repository or the mirror if it does not.
+
 To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
 
 New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
