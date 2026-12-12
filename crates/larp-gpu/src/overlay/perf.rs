@@ -590,6 +590,14 @@ mod sampler {
         bytes as f64 / f64::from(1u32 << 30)
     }
 
+    fn vram_rows(used: u64, target: u64, budget: u64) -> [Row; 2] {
+        let tone = if used > budget { Tone::Fixed } else { Tone::Value };
+        [
+            line("VRAM", format!("{:.1} used  {:.1} target", gb(used), gb(target)), tone),
+            line("DXGI budget", format!("{:.1} GB", gb(budget)), Tone::Value),
+        ]
+    }
+
     /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
     /// else MB.
     fn size(bytes: u64) -> String {
@@ -770,12 +778,12 @@ mod sampler {
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
             if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
-                let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
-                rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
+                rows.extend(vram_rows(g[0][1], target, g[0][0]));
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
-                    rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), over(g[1])));
+                    let tone = if g[1][1] > g[1][0] { Tone::Fixed } else { Tone::Value };
+                    rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), tone));
                 }
             }
             // Reflex 2 Frame Warp metrics (only shown in the expanded panel when enabled).
@@ -822,6 +830,18 @@ mod sampler {
     mod tests {
         use super::*;
         use crate::framewarp::OverlayStats;
+
+        #[test]
+        fn vram_rows_show_the_process_budget_separately() {
+            let rows = vram_rows(10 << 30, 8 << 30, 9 << 30);
+            assert_eq!(rows[0].spans[1].text, "10.0 used  8.0 target");
+            assert!(matches!(rows[0].spans[1].tone, Tone::Fixed));
+            assert_eq!(rows[1].spans[0].text, "DXGI budget");
+            assert_eq!(rows[1].spans[1].text, "9.0 GB");
+            for row in vram_rows(96 << 30, 90 << 30, 95 << 30) {
+                assert!(row.spans[0].text.len() < row.spans[1].column as usize);
+            }
+        }
 
         #[test]
         fn framewarp_overlay_rows_fit_columns() {
