@@ -317,10 +317,22 @@ fn ours_status(target: Target) -> String {
     }
 }
 
-/// Writes the file's text, through a new file put in its place.
+/// Writes the file's text, through a new file put in its place: on disk
+/// before it takes the name, so a power cut leaves the old file or the new.
+/// A file there that cannot be read as text (saved as UTF-16 or in a code
+/// page, or held by another program) was not read at the start either, so
+/// `text` has none of its values: it is left as it is.
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let new = path.with_extension("ini.new");
-    std::fs::write(&new, text)?;
+    let mut file = std::fs::File::create(&new)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&new, path)
 }
 
@@ -1194,6 +1206,45 @@ mod tests {
         assert_eq!(listed_within(1680, 1050), (1664, 936));
         assert_eq!(listed_within(1280, 800), (1280, 720));
         assert_eq!(listed_within(800, 600), (1280, 720));
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_line() {
+        use larp_game::settings::Page;
+        // As Notepad saves it, and as the launcher keeps it.
+        let mut f = file::File::parse("\u{feff}hdr = on\n[picture]\nb = 1\n");
+        let first = f.entries().next().map(|e| (e.line, e.key.to_owned(), e.value.to_owned()));
+        assert_eq!(first, Some((1, "hdr".to_owned(), "on".to_owned())));
+        assert_eq!(f.strays().count(), 0);
+        f.set("hdr", "off", Page::Picture);
+        assert_eq!(f.text(), "\u{feff}hdr = off\n[picture]\nb = 1\n");
+
+        let mut f = file::File::parse("\u{feff}[picture]\na = 1\n");
+        f.set("b", "2", Page::Picture);
+        assert_eq!(f.text(), "\u{feff}[picture]\na = 1\nb = 2\n");
+        assert_eq!(file::File::parse("\u{feff}; comment\n").strays().count(), 0);
+        assert_eq!(file::File::parse("a = 1\n").text(), "a = 1\n");
+    }
+
+    #[test]
+    fn a_settings_file_that_could_not_be_read_is_not_written_over() {
+        let path = std::env::temp_dir().join(format!("larp-unread-{}.ini", std::process::id()));
+        // Saved as UTF-16 or in a code page: not read, so every option is at
+        // its default here, and a change in the menu holds one line.
+        let theirs = b"\xff\xfeh\0d\0r\0 \0=\0 \0o\0n\0\r\0\n\0";
+        std::fs::write(&path, theirs).unwrap();
+        assert!(std::fs::read_to_string(&path).is_err());
+        assert!(save(&path, "hdr = off\n").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), theirs);
+
+        std::fs::write(&path, "hdr = on\n").unwrap();
+        save(&path, "hdr = off\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hdr = off\n");
+        std::fs::remove_file(&path).unwrap();
+        save(&path, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.with_extension("ini.new").exists());
     }
 
     #[test]
