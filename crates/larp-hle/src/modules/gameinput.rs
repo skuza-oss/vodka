@@ -328,11 +328,12 @@ pub(crate) static PAD_ONLY: LazyLock<bool> = LazyLock::new(|| {
 
 /// The overlay has already seen these keys. Keep both the keyboard device
 /// and the fallback keyboard-to-pad mapping quiet in controller-only mode.
-fn gameplay_keyboard(keys: Vec<KeyState>, pad_only: bool) -> (PadState, Vec<KeyState>) {
-    if pad_only {
+fn gameplay_keyboard(keys: Vec<KeyState>, holding: bool) -> (PadState, Vec<KeyState>) {
+    if *PAD_ONLY {
         return (PadState::default(), Vec::new());
     }
     let typed = match mnk::sample(&keys) {
+        _ if holding => PadState::default(),
         Some(pad) => pad,
         None if HOST_PAD_USED.load(Ordering::Relaxed) => PadState::default(),
         None => fallback(&keys),
@@ -342,9 +343,30 @@ fn gameplay_keyboard(keys: Vec<KeyState>, pad_only: bool) -> (PadState, Vec<KeyS
 
 #[test]
 fn pad_only_skips_keyboard_and_fallback_before_first_pad_press() {
-    let keys = vec![KeyState { virtual_key: b'W', ..Default::default() }];
+    // Isolate the process-wide controls mode and bindings store.
+    if std::env::var_os("VODKA_TEST_PAD_ONLY_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "modules::gameinput::pad_only_skips_keyboard_and_fallback_before_first_pad_press",
+            ])
+            .env("VODKA_TEST_PAD_ONLY_CHILD", "1")
+            .env("LARP_CONTROLS", " Pad ")
+            .env("LARP_MNK", "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    assert!(*PAD_ONLY);
+    assert!(!mnk::enabled());
+    assert!(mnk::native_action_settings().is_none());
+    let keys = vec![KeyState {
+        virtual_key: b'W',
+        ..Default::default()
+    }];
     assert!(fallback(&keys).pressed());
-    let (typed, keys) = gameplay_keyboard(keys, true);
+    let (typed, keys) = gameplay_keyboard(keys, false);
     assert!(!typed.pressed());
     assert!(keys.is_empty());
 }
@@ -489,11 +511,14 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     if *PAD_ONLY {
         held &= !menu::FIRST_PERSON;
     }
-    let anything = !keys.is_empty() || pad.pressed();
+    // A key held across menu close must not keep swallowing controller input.
+    let keyboard_active = !*PAD_ONLY && !keys.is_empty();
+    let anything = pad.pressed() || keyboard_active;
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let taken = menu::input_with_keys(held, anything, &raw_vks);
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
+    mnk::update_pad_cursor(pad.pressed(), keyboard_active);
     let holding = larp_gpu::pipeline::holding_input();
     larp_gpu::framewarp::set_menu_locked(taken || holding);
     if taken {
@@ -509,12 +534,31 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     }
 }
 
-/// While the layer makes the title's pipelines the title gets a pad at
-/// rest and no keys (`larp_gpu::pipeline::holding_input`): it stands at
-/// its menu, and its world starts with a press made after the last
-/// pipeline. The layer's own menu and keys are served before this.
-fn held_at_menu((pad, keys): (PadState, Vec<KeyState>)) -> (PadState, Vec<KeyState>) {
-    if larp_gpu::pipeline::holding_input() { (PadState::default(), Vec::new()) } else { (pad, keys) }
+/// Auto gives any connected host pad priority, including a remapper's
+/// virtual Xbox pad. Never read a PlayStation device already open in SDL
+/// a second time through HID, even when both sources are requested.
+fn use_native_hid(mode: playstation::Mode, pads: &[Option<PadState>; PADS], ps_slots: &[bool; PADS]) -> bool {
+    !ps_slots.iter().any(|&ps| ps)
+        && match mode {
+            playstation::Mode::Off => false,
+            playstation::Mode::Auto => pads.iter().all(Option::is_none),
+            playstation::Mode::Both => true,
+        }
+}
+
+#[test]
+fn native_hid_respects_remappers_and_sdl_playstation_devices() {
+    use playstation::Mode;
+    let mut pads = [None; PADS];
+    let mut ps_slots = [false; PADS];
+    assert!(use_native_hid(Mode::Auto, &pads, &ps_slots));
+    assert!(!use_native_hid(Mode::Off, &pads, &ps_slots));
+    // Even an idle virtual controller in a nonzero slot owns input in Auto.
+    pads[PADS - 1] = Some(PadState::default());
+    assert!(!use_native_hid(Mode::Auto, &pads, &ps_slots));
+    assert!(use_native_hid(Mode::Both, &pads, &ps_slots));
+    ps_slots[PADS - 1] = true;
+    assert!(!use_native_hid(Mode::Both, &pads, &ps_slots));
 }
 
 #[repr(C)]
@@ -836,17 +880,18 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, ps_slots, keys)
         };
-        // Native Windows HID PlayStation fallback (USB + Bluetooth, zero SDL3 required):
-        // if SDL3 didn't already open a PlayStation pad, merge native HID DualSense/DS4 input.
-        let sdl_has_ps = ps_slots.iter().any(|&p| p);
-        let hid_ps_pad = if sdl_has_ps || playstation::mode() == playstation::Mode::Off {
-            PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            None
-        } else {
+        let hid_ps_pad = if use_native_hid(playstation::mode(), &pads, &ps_slots) {
             let mut pads = Vec::new();
             playstation::pads_into(&mut pads);
             *PS_IDS.lock().unwrap_or_else(|e| e.into_inner()) = pads.iter().map(|&(id, _)| id).collect();
             pads.first().map(|&(_, pad)| pad)
+        } else {
+            // A remapper may appear during rumble. The HID reader keeps
+            // sending the last speeds until told to stop.
+            for id in PS_IDS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+                playstation::rumble(id, 0, 0);
+            }
+            None
         };
         let any_ps_pressed = pads
             .iter()
@@ -866,12 +911,12 @@ impl Hub {
         }
         stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]
-        let keys = record_keys(keys);
+        let keys = if *PAD_ONLY { keys } else { record_keys(keys) };
         let mut host_pad = merged(&pads);
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
-        let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
+        let (pad, keys) = menu_input(host_pad, perf_key(keys));
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
@@ -918,11 +963,16 @@ impl State {
     fn poll(&mut self, devices: &[Device; DEVICES], pad: PadState, keys: Vec<KeyState>) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        // One hold decision covers the whole poll. Keep sampling the mouse to
+        // track releases, but a menu click must not start the world while
+        // the layer compiles pipelines, even on the last poll of the hold.
+        let holding = larp_gpu::pipeline::holding_input();
+        let (pad, keys) = if holding { (PadState::default(), Vec::new()) } else { (pad, keys) };
         // The keyboard's and mouse's presses on the pad: from bindings.ini
         // when it is on (`mnk`), with a host pad or without; else the fixed
         // table's keys until a host pad has pressed something (with a pad
         // in the user's hands the keyboard is a keyboard).
-        let (typed, keys) = gameplay_keyboard(keys, *PAD_ONLY);
+        let (typed, keys) = gameplay_keyboard(keys, holding);
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }

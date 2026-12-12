@@ -144,13 +144,12 @@ fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
-/// Whether the menu leaves out choice `index` (as [`index`] counts) of
-/// `def`: Native / DLAA on a Series S, where the title asserts at a native
-/// render size (`larp_gpu::dlss` answers it as Quality there anyway).
+/// Hide Native when the active profile, output or backend cannot use it.
+/// Recheck on confirmation too, in case the backend changed while editing.
 fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
     matches!(def.target, Target::UpscalerScale)
-        && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
-        && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+        && pick(index).is_some_and(|i| def.choices[i].value == 1.0)
+        && !larp_gpu::dlss::native_available()
 }
 
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
@@ -457,6 +456,15 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
 }
 
 fn act_on_controls(s: &mut State, act: u32) {
+    let act = if *crate::modules::gameinput::PAD_ONLY {
+        let navigation = act & (LEFT | RIGHT | PREV_PAGE | NEXT_PAGE | BACK);
+        if navigation == 0 {
+            return;
+        }
+        navigation
+    } else {
+        act
+    };
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let Some(&row) = list.get(at) else { return };
@@ -486,10 +494,6 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        if *crate::modules::gameinput::PAD_ONLY {
-            s.menu.note = None;
-            return;
-        }
         if !mnk::enabled() {
             s.menu.note = Some("Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).".to_owned());
             return;
@@ -567,7 +571,17 @@ fn act_on(s: &mut State, act: u32) {
                     "Fixed by {var} in the environment: not changed here."
                 ))
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => {
+                let opt = &s.opts[o];
+                let current = index(opt.wanted);
+                // A saved Native may have come from a different profile.
+                // Open on the effective choice without overwriting the file.
+                s.menu.edit = Some(if hidden(opt.def, current) {
+                    index(opt.def.choices.iter().position(|c| c.text == "quality"))
+                } else {
+                    current
+                });
+            }
         }
     } else if act & BACK != 0 {
         close(s);
@@ -749,6 +763,22 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 }
 
 fn show_controls(s: &State) {
+    if *crate::modules::gameinput::PAD_ONLY {
+        let line = |text: &str, tone| row(Band::Plain, vec![span(1, text, tone)]);
+        let rows = vec![
+            title_bar(CONTROLS_PAGE),
+            rule(),
+            line("Mouse and keyboard gameplay is disabled.", Tone::Text),
+            line("Remove LARP_CONTROLS=pad and restart.", Tone::Later),
+            rule(),
+            line("Left/Right tab   B/Esc close   F10 hide", Tone::Dim),
+        ];
+        overlay::show(Panel {
+            columns: COLUMNS,
+            rows,
+        });
+        return;
+    }
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
     let top = s.menu.top[CONTROLS_PAGE];
@@ -798,9 +828,7 @@ fn show_controls(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
-    let effect_text = if *crate::modules::gameinput::PAD_ONLY {
-        "Remove LARP_CONTROLS=pad and restart to edit keyboard and mouse controls.".to_owned()
-    } else if s.menu.rebind.is_some() {
+    let effect_text = if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!("Default: {}. Applies immediately and saves to bindings.ini.", mnk::CONTROLS[i].default_text)
@@ -818,7 +846,6 @@ fn show_controls(s: &State) {
 
     let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
         Some(p) => format!("File: {}", p.display()),
-        None if *crate::modules::gameinput::PAD_ONLY => "Mouse and keyboard gameplay disabled by LARP_CONTROLS=pad.".to_owned(),
         None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
     });
     let max_status = (COLUMNS - 2) as usize;
@@ -922,7 +949,11 @@ fn show(s: &State) {
             (Some((text, _)), Some(var)) => (
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
-                String::new(),
+                if o.def.target == Target::UpscalerScale {
+                    super::ours_status(o.def.target)
+                } else {
+                    String::new()
+                },
             ),
             _ => {
                 let when = o.when(s.live);
