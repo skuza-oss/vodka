@@ -33,6 +33,10 @@ pub struct Started {
     pub patching: bool,
     /// The options file.
     pub ini: PathBuf,
+    /// VODKA: true when the back-buffer block, the render-target heaps and the page pool are left to VODKA
+    /// ([`options::Options::hosted`]): always for its Resolution option, and for `uw-options.ini` when VODKA's
+    /// capacities cover the run ([`patches::host_covers`]).
+    pub hosted: bool,
 }
 
 /// Reads `uw-options.ini` in `dir` (created there on first start) and starts
@@ -60,7 +64,14 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
     patches::restore_exe();
     let o = match hosted {
         Some(res) => options::Options { res: Some(res), hosted: true, ..Default::default() },
-        None => options::options(),
+        // VODKA: hosted too where its capacities cover the run; else this mod's own patches of those sites
+        // would make VODKA's (checked against the stock bytes) skip, leaving the write-combined heap without
+        // its on-demand commit, the alias pool and the back-buffer budgets at the console's sizes.
+        None => {
+            let o = options::options();
+            let hosted = patches::host_covers(&o);
+            options::Options { hosted, ..o }
+        }
     };
     if o.disable_upscaling != options::DisableUpscaling::Off {
         set_env("VICTORY_RENDER_SCALE", "1");
@@ -80,7 +91,7 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
             .spawn(move || window::borderless_watcher(mode, res))
             .ok();
     }
-    Started { res: o.res, patching, ini: dir.join("uw-options.ini") }
+    Started { res: o.res, patching, ini: dir.join("uw-options.ini"), hosted: o.hosted }
 }
 
 /// VODKA: whether the patches [`start_at`] asked for are in the game, for

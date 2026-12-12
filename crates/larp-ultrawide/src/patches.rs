@@ -202,6 +202,15 @@ fn pool_px(o: &Options) -> Option<u64> {
     (render > 3840 * 2160 || ui > 6450 * 2700).then_some(render.max(ui))
 }
 
+/// VODKA: whether its own capacities (`apps/larp` hooks: a 3840 MB write-combined heap committed on demand, a 2 GB
+/// page pool, the back-buffer block sized from the output) cover what this run would grow, so the Ultrawide toggle can
+/// run `hosted` like a 16:10 Resolution. The render-target heap grows with `pool_px` from the stock 2199 MB (fits
+/// 3840 MB up to ~14.4 M pixels); a native render (`disable_upscaling`) sizes the page pool past VODKA's, so it stays
+/// with these patches.
+pub fn host_covers(o: &Options) -> bool {
+    o.disable_upscaling == DisableUpscaling::Off && pool_px(o).is_none_or(|px| px <= 14_400_000)
+}
+
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
 fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, hosted: bool, read: Read) -> Option<Vec<Patch>> {
@@ -1208,6 +1217,17 @@ mod tests {
         assert_eq!(super::hud_k(&o((7680, 1080), Some(0.8), false)), Some(16384.0 / 7680.0), "UI target capped at 16384 wide");
         assert_eq!(super::hud_k(&o((3440, 1440), None, false)), Some(1.5));
         assert_eq!(super::hud_k(&o((1440, 1080), None, false)), Some(3840.0 / 1440.0), "4:3: 3840 wide, not 2160 high");
+    }
+
+    #[test]
+    fn vodka_hosts_the_toggle_where_its_capacities_cover_it() {
+        let o = |res, disable| crate::options::Options { res: Some(res), disable_upscaling: if disable { crate::options::DisableUpscaling::Full } else { crate::options::DisableUpscaling::Off }, ..Default::default() };
+        assert!(super::host_covers(&o((3440, 1440), false)), "21:9 1440p: stock pools");
+        assert!(super::host_covers(&o((5120, 1440), false)), "32:9 1440p");
+        assert!(super::host_covers(&o((5120, 2160), false)), "21:9 2160p: render-target heap ~2.9 GB, under 3840 MB");
+        assert!(!super::host_covers(&o((7680, 2160), false)), "32:9 2160p: past VODKA's heap");
+        assert!(!super::host_covers(&o((3440, 1440), true)), "native render: the page pool stays with the mod");
+        assert!(super::host_covers(&crate::options::Options::default()), "no resolution: nothing to grow");
     }
 
     #[test]

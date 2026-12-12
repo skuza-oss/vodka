@@ -152,13 +152,24 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
         return;
     };
     let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
+    // The toggle run hosted: the title is told a size it lists while the
+    // patches make it render at `res`, so the back-buffer block is sized from
+    // `res` (`hooks` backbuffer_budget), as a 16:10 Resolution's is.
+    if toggled
+        && custom.is_none()
+        && started.hosted
+        && started.patching
+        && let Some(res) = started.res
+    {
+        crate::hooks::ultrawide_output(res);
+    }
     if started.patching && started.res.is_some() {
         // Asked at the title's first settings apply: whether the patches went
         // in, which the output size and the back-buffer budget follow.
         larp_hle::settings::any_size_patches(larp_ultrawide::settle);
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
-    tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide on");
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = started.hosted, "ultrawide on");
     match custom {
         Some(_) if toggled => eprintln!(
             "Resolution {res} is not one the title lists: its any-resolution patches (VI-Ultrawide by outcome) are on at that size; uw-options.ini is not used with a 16:10 Resolution."
