@@ -200,21 +200,21 @@ impl Config {
                 PathBuf::new()
             }
         });
-        let data_dir = from_env("LARP_DATA_DIR").unwrap_or_else(|| {
-            let packaged = game_dir.join("data");
-            if packaged.is_absolute() && packaged.is_dir() {
-                packaged
-            } else {
-                base.join("data")
-            }
-        });
+        let data_dir = from_env("LARP_DATA_DIR")
+            .or_else(|| existing_subdir(&game_dir, "data"))
+            .or_else(|| beside.and_then(|dir| existing_subdir(dir, "data")))
+            .unwrap_or_else(|| base.join("data"));
+        // A portable install keeps its cache beside the launcher (#709).
+        let cache_dir = from_env("LARP_CACHE_DIR")
+            .or_else(|| beside.and_then(|dir| existing_subdir(dir, "cache")))
+            .unwrap_or_else(|| base.join("cache"));
         Self {
             paths: Paths {
                 game_dir,
                 larp_exe,
                 data_dir,
                 bindings,
-                cache_dir: from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache")),
+                cache_dir,
                 shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
             },
             ..Self::default()
@@ -380,6 +380,13 @@ pub fn writable_dir(path: &Path) -> Result<PathBuf> {
         "Choose a folder outside the LARP source tree"
     );
     Ok(path)
+}
+
+/// `<dir>/<name>` when `dir` is absolute and already holds that folder:
+/// the `data` and `cache` folders of a packaged or portable install.
+fn existing_subdir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let sub = dir.join(name);
+    (sub.is_absolute() && sub.is_dir()).then_some(sub)
 }
 
 pub fn data_dir(path: &Path) -> Result<PathBuf> {
@@ -557,6 +564,29 @@ mod tests {
         assert_eq!(
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
+        );
+    }
+
+    #[test]
+    fn existing_subdir_finds_portable_folders_only_when_present() {
+        let install = tempfile::tempdir().unwrap();
+        fs::create_dir(install.path().join("cache")).unwrap();
+        fs::write(install.path().join("data"), b"").unwrap();
+
+        assert_eq!(
+            existing_subdir(install.path(), "cache"),
+            Some(install.path().join("cache"))
+        );
+        assert_eq!(
+            existing_subdir(install.path(), "data"),
+            None,
+            "a file is not a folder"
+        );
+        assert_eq!(existing_subdir(install.path(), "missing"), None);
+        assert_eq!(
+            existing_subdir(Path::new(""), "src"),
+            None,
+            "an unset directory never resolves against the working directory"
         );
     }
 }
