@@ -460,6 +460,10 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
         let (code, mut sites) = hud_stubs(rx, ry, k, at);
         p.push((at, vec![0; code.len()], code));
         p.append(&mut sites);
+    } else if let (true, Some(at)) = (map_only(o), hud_at) {
+        let (code, mut sites) = map_stubs(rx, ry, at);
+        p.push((at, vec![0; code.len()], code));
+        p.append(&mut sites);
     }
     if let Some(e) = entry {
         let mut j = vec![0xe9];
@@ -500,6 +504,26 @@ fn hud_k(o: &Options) -> Option<f64> {
     // can't be wider or taller than 16384 (the largest 2D texture), so very wide screens get a slightly larger UI.
     let k = (ui_scale(rx, ry) / o.hud_scale.unwrap_or(1.0)).min(16384.0 / rx.max(ry) as f64);
     ((k - 1.0).abs() > 1e-3).then_some(k)
+}
+
+/// The pause map's cursor fix without the HUD scale: the UI is left at the output size (`hud_k` None: 5120x2160,
+/// 7680x2160, 3840x2400, or a hud_scale that cancels the 4K factor) but that size is not 16:9, so the cursor ring's
+/// 16:9 stage is still centred in it with an offset (640 px at 5120x2160) that the stored cursor never had: the ring
+/// sat that far off the screen's centre (outcome/VI-Ultrawide#19).
+fn map_only(o: &Options) -> bool {
+    let Some((rx, ry)) = o.res else { return false };
+    hud_k(o).is_none() && (rx as u64 * 9).abs_diff(ry as u64 * 16) > 16
+}
+
+/// [`pause_map`] alone in the stub page at RVA `at`, the UI being the output size (no scaled UI, so its camera and
+/// overlay hooks change nothing and only the cursor's stage offset and scale apply): (its bytes, the jumps into it).
+fn map_stubs(w: u32, h: u32, at: usize) -> (Vec<u8>, Vec<Patch>) {
+    let mut a = Asm { at, c: vec![], labels: vec![], fix: vec![] };
+    let mut p: Vec<Patch> = vec![];
+    pause_map(&mut a, &mut p, (w, h), (w, h));
+    a.resolve();
+    assert!(a.c.len() <= HUD_MEM);
+    (a.c.clone(), p)
 }
 
 /// Tiny assembler: bytes at RVA `at`, rel32 to RVAs or to labels resolved by `done`.
@@ -1094,7 +1118,7 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
-                if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
+                if !hud_tried && (hud_k(&o).is_some() || map_only(&o)) && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
                     if hud_mem.is_none() { eprintln!("uw: no memory near the game for the HUD scale"); }
@@ -1208,6 +1232,23 @@ mod tests {
         assert_eq!(super::hud_k(&o((7680, 1080), Some(0.8), false)), Some(16384.0 / 7680.0), "UI target capped at 16384 wide");
         assert_eq!(super::hud_k(&o((3440, 1440), None, false)), Some(1.5));
         assert_eq!(super::hud_k(&o((1440, 1080), None, false)), Some(3840.0 / 1440.0), "4:3: 3840 wide, not 2160 high");
+    }
+
+    #[test]
+    fn map_cursor_fix_without_the_hud_scale_off_16_9() {
+        let o = |res, hud_scale| crate::options::Options { res: Some(res), hud_scale, ..Default::default() };
+        assert!(super::map_only(&o((5120, 2160), None)), "21:9 at 2160: UI not scaled, stage offset 640 px");
+        assert!(super::map_only(&o((7680, 2160), None)), "32:9 at 2160");
+        assert!(super::map_only(&o((3840, 2400), None)), "16:10 at 4K width: offset in y");
+        assert!(!super::map_only(&o((3840, 2160), None)), "16:9: no offset");
+        assert!(!super::map_only(&o((2560, 1440), None)), "16:9 below 4K: the HUD scale's pause_map covers it");
+        assert!(!super::map_only(&o((3440, 1440), None)), "scaled UI: hud_stubs has the map fix");
+        let (code, sites) = super::map_stubs(5120, 2160, 0x7000_0000);
+        assert!(code.len() <= super::HUD_MEM);
+        for site in [super::CURSOR_X.0, super::CURSOR_Y.0, super::CURSOR_DRAW.0] {
+            assert!(sites.iter().any(|p| p.0 == site), "{site:#x} hooked");
+        }
+        assert!(sites.iter().all(|p| p.0 != super::HUD_UPDATE), "no HUD scale hooks");
     }
 
     #[test]
