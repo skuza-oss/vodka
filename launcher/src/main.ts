@@ -28,6 +28,7 @@ import {
   segmentedTitleControls,
   settingsTabs,
   sprintModeOptions,
+  startupRecoveryActions,
   upscalingTabFields,
   type LaunchFieldMeta,
   type SegmentedOption,
@@ -362,7 +363,9 @@ function setNotice(text?: unknown, error = false, actions?: NoticeAction[]): voi
   renderNotice()
 }
 
-function refineFailureNotice(raw: string): { text: string; actions: NoticeAction[] } {
+function refineFailureNotice({ message: raw, startupError }: ProcessStatus): { text: string; actions: NoticeAction[] } {
+  const recovery = startupRecoveryActions(startupError)
+  if (recovery) return { text: raw, actions: recovery }
   // Refine the backend's diagnosis, never a code embedded in a panic or quoted game output.
   // In particular, 0xC0000409 alone says nothing about VRAM (#216).
   const isPagefileOom = /^Windows ran out of virtual memory \/ pagefile/i.test(raw)
@@ -3555,6 +3558,20 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'notice-open-setup':
       selectTab('Setup')
       break
+    case 'notice-open-runtimes':
+      capturingBind = null
+      selectTab('Runtimes')
+      break
+    case 'notice-open-game': {
+      capturingBind = null
+      settingsTab = 'game'
+      if (tab === 'Settings') {
+        drawSettingsTabContent()
+        const canvas = el('canvas')
+        if (canvas) canvas.scrollTop = 0
+      } else selectTab('Settings')
+      break
+    }
     case 'notice-open-graphics':
       settingsTab = 'graphics'
       selectTab('Settings')
@@ -4470,7 +4487,7 @@ async function main(): Promise<void> {
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {
-          const refined = refineFailureNotice(process.message)
+          const refined = refineFailureNotice(process)
           setNotice(refined.text, true, refined.actions)
         } else {
           setNotice(process.message, process.failed)

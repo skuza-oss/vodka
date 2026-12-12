@@ -1,4 +1,12 @@
-import type { Definition, LaunchOptions, Paths, SettingsTab } from './types'
+import type { Definition, LaunchOptions, Paths, ProcessStatus, SettingsTab } from './types'
+
+export function startupRecoveryActions(error: ProcessStatus['startupError']) {
+  if (!error) return null
+  const recovery = error === 'agility'
+    ? { label: 'Open Runtimes', action: 'notice-open-runtimes' }
+    : { label: 'Open Game & Paths', action: 'notice-open-game' }
+  return [{ ...recovery, primary: true }, { label: 'Open Logs Folder', action: 'open-logs' }]
+}
 
 export interface PathFieldMeta {
   key: keyof Paths

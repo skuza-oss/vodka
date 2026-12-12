@@ -44,6 +44,7 @@ struct Status {
     done: Option<u64>,
     total: Option<u64>,
     failed: bool,
+    startup_error: Option<StartupError>,
 }
 
 #[derive(Serialize, Clone)]
@@ -575,12 +576,91 @@ fn read_lines(stream: impl Read, source: &'static str, output: mpsc::Sender<Line
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum StartupError {
+    Agility,
+    GameBuild,
+}
+
+impl StartupError {
+    fn from_line(source: &str, lower: &str) -> Option<Self> {
+        if source != "stderr" {
+            return None;
+        }
+        // The host logger prints a UTC timestamp before the level. A title
+        // message quoting the same diagnostic is not a host failure.
+        let host = lower.contains("(0x887e0003)")
+            && lower
+                .split_once("error larp_gpu::host: host device: no d3d12 device")
+                .is_some_and(|(prefix, _)| {
+                    let stamp = prefix.trim();
+                    stamp.is_empty()
+                        || (stamp.ends_with('z')
+                            && stamp.contains('t')
+                            && stamp.bytes().all(|b| {
+                                b.is_ascii_digit() || matches!(b, b'-' | b':' | b'.' | b't' | b'z')
+                            }))
+                });
+        if host || lower == "error: the d3d12 sdk version configuration of the host exe is invalid."
+        {
+            Some(Self::Agility)
+        } else if lower
+            .starts_with("error: no table of the pieces' functions for this build (pieces)")
+        {
+            Some(Self::GameBuild)
+        } else {
+            None
+        }
+    }
+
+    fn message(self) -> &'static str {
+        match self {
+            Self::Agility => {
+                "Direct3D 12 could not load the requested SDK (0x887E0003). In Runtimes, install or repair the Direct3D 12 Agility SDK, then try again."
+            }
+            Self::GameBuild => {
+                "VODKA cannot run this game build. Check the folder in Game & Paths and use an unmodified game_scarlett_master.exe from a supported build."
+            }
+        }
+    }
+}
+
+fn capture_fault(
+    line: &Line,
+    lower: &str,
+    startup_error: &mut Option<StartupError>,
+    fault: &mut Vec<String>,
+) {
+    let trimmed = lower.trim_start();
+    if trimmed.starts_with("larp: unhandled exception ")
+        || trimmed.starts_with("larp: host gpu failure:")
+        || trimmed.starts_with("larp: windows commit limit reached")
+        || trimmed.starts_with("llvm error: out of memory")
+    {
+        // Only the first fault on the same stderr stream can corroborate
+        // startup evidence. Keep reporting the latest fault from either stream.
+        if line.source != "stderr" || !fault.is_empty() {
+            *startup_error = None;
+        }
+        fault.clear();
+        fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
+    } else if fault.is_empty() {
+        if let Some(error) = StartupError::from_line(line.source, lower) {
+            *startup_error = Some(error);
+        }
+    } else if fault.len() < 9 && trimmed.starts_with("title said:") {
+        fault.push(line.text.trim().to_owned());
+    }
+}
+
 struct RunReport {
     exit: ExitStatus,
     pid: u32,
     started: u64,
     unknown_prepare: bool,
     compatibility_mode: bool,
+    startup_error: Option<StartupError>,
     /// The most recent Rust panic. Earlier panics may have been caught.
     panic: Option<String>,
     /// The latest runtime fault header and any following title output.
@@ -664,6 +744,7 @@ impl Runner {
                 done: None,
                 total: None,
                 failed: false,
+                startup_error: None,
             },
         };
         *active = Active {
@@ -709,7 +790,10 @@ impl Runner {
                         if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
-                            diagnose_exit(kind, &report, &root, &config.paths.data_dir)
+                            let (message, startup_error) =
+                                diagnose_exit(kind, &report, &root, &config.paths.data_dir);
+                            output.status.startup_error = startup_error;
+                            message
                         }
                     }
                     Err(error) => {
@@ -820,6 +904,7 @@ impl Runner {
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
         let mut unknown_prepare = false;
+        let mut startup_error = None;
         let mut panic: Option<String> = None;
         let mut fault: Vec<String> = Vec::new();
         let mut exit = None;
@@ -845,19 +930,9 @@ impl Runner {
             let mut update = None;
             for line in &lines {
                 let lower = line.text.to_ascii_lowercase();
+                capture_fault(line, &lower, &mut startup_error, &mut fault);
                 if let Some(at) = lower.find("panicked at ") {
                     panic = Some(line.text[at..].trim().to_owned());
-                }
-                let trimmed = lower.trim_start();
-                if trimmed.starts_with("larp: unhandled exception ")
-                    || trimmed.starts_with("larp: host gpu failure:")
-                    || trimmed.starts_with("larp: windows commit limit reached")
-                    || trimmed.starts_with("llvm error: out of memory")
-                {
-                    fault.clear();
-                    fault.push(line.text.trim().trim_start_matches("larp: ").to_owned());
-                } else if !fault.is_empty() && fault.len() < 9 && trimmed.starts_with("title said:") {
-                    fault.push(line.text.trim().to_owned());
                 }
                 unknown_prepare |= lower.contains("prepare-shaders")
                     && (lower.contains("unrecognized subcommand")
@@ -907,6 +982,7 @@ impl Runner {
             started,
             unknown_prepare,
             compatibility_mode: false,
+            startup_error,
             panic,
             fault,
         })
@@ -924,10 +1000,57 @@ fn latest_crash_record(text: &str, pid: u32, started: u64) -> Option<&str> {
     })
 }
 
-fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -> String {
+const AGILITY_HINT: &str = "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner).";
+
+fn diagnose_direct_fault(
+    kind: Kind,
+    code: Option<i32>,
+    panic: Option<&str>,
+    startup_error: Option<StartupError>,
+    fault: &str,
+) -> (String, Option<StartupError>) {
+    let message = diagnose_run(kind, code, panic, fault);
+    // #908: keep the crash diagnosis. Offer Runtimes only if the child's
+    // exception itself confirms the SDK failure, never from quoted title text.
+    const CPP: u32 = 0xE06D_7363;
+    if kind == Kind::Play
+        && code == Some(CPP as i32)
+        && panic.is_none()
+        && startup_error == Some(StartupError::Agility)
+        && message.ends_with(AGILITY_HINT)
+    {
+        let header = fault
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if let Some(site) = header.strip_suffix(" (c++ .j = 0x887e0003 thrown)")
+            && let Some((_, address)) = site.split_once(" at ")
+            && !address.contains(char::is_whitespace)
+            && fault_site(site, CPP).is_some()
+        {
+            return (message, startup_error);
+        }
+    }
+    (message, None)
+}
+
+fn diagnose_exit(
+    kind: Kind,
+    report: &RunReport,
+    root: &Path,
+    data_dir: &Path,
+) -> (String, Option<StartupError>) {
     // Prefer the child's own output. It survives a fault before the file was flushed.
     if !report.fault.is_empty() {
-        return diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &report.fault.join("\n"));
+        return diagnose_direct_fault(
+            kind,
+            report.exit.code(),
+            report.panic.as_deref(),
+            report.startup_error,
+            &report.fault.join("\n"),
+        );
     }
     let tail = [data_dir, root]
         .into_iter()
@@ -942,7 +1065,19 @@ fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -
                 .map(str::to_owned)
         })
         .unwrap_or_default();
-    diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &tail)
+    // Only a plain exit 1 with no crash evidence can be a startup error.
+    if report.exit.code() == Some(1)
+        && report.panic.is_none()
+        && tail.is_empty()
+        && let Some(error) = report.startup_error
+        && (kind == Kind::Play || (kind == Kind::Shaders && error == StartupError::Agility))
+    {
+        return (error.message().into(), Some(error));
+    }
+    (
+        diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &tail),
+        None,
+    )
 }
 
 /// VODKA stopped on an internal error of its own (a Rust panic). Those also
@@ -1100,7 +1235,7 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
         "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
     } else if lower.contains("d3d12 xdxr error") || lower.contains("887e0003") {
-        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
+        AGILITY_HINT
     } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
@@ -1115,6 +1250,164 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_errors_match_specific_stderr_only() {
+        let host = "ERROR larp_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
+        let sdk = "Error: The D3D12 SDK version configuration of the host exe is invalid.";
+        let pieces = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound";
+        let parse = |line: &str| StartupError::from_line("stderr", &line.to_ascii_lowercase());
+        assert_eq!(parse(host), Some(StartupError::Agility));
+        assert_eq!(parse(sdk), Some(StartupError::Agility));
+        assert_eq!(parse(pieces), Some(StartupError::GameBuild));
+        assert_eq!(parse(&host.replace("887E0003", "887A0005")), None);
+        assert_eq!(parse("unrelated error (0x887E0003)"), None);
+        assert_eq!(parse("build          unknown (abc)"), None);
+        assert_eq!(
+            StartupError::from_line("stdout", &sdk.to_ascii_lowercase()),
+            None
+        );
+    }
+
+    #[test]
+    fn only_host_stderr_before_the_fault_corroborates_the_exception() {
+        let host = "2026-12-12T10:41:33.655710Z ERROR larp_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
+        let header = "larp: unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc56ca (C++ .J = 0x887e0003 thrown)";
+        let collect = |lines: &[(&'static str, &str)]| {
+            let mut error = None;
+            let mut fault = Vec::new();
+            for &(source, text) in lines {
+                let line = Line {
+                    source,
+                    text: text.to_owned(),
+                };
+                capture_fault(&line, &text.to_ascii_lowercase(), &mut error, &mut fault);
+            }
+            assert_eq!(fault[0], header.trim_start_matches("larp: "));
+            error
+        };
+        let sdk = ("stderr", host);
+        let crash = ("stderr", header);
+        let quote = format!("title said: {host}");
+        assert_eq!(collect(&[sdk, crash]), Some(StartupError::Agility));
+        assert_eq!(collect(&[("stderr", &quote), crash]), None);
+        assert_eq!(collect(&[("stdout", host), crash]), None);
+        assert_eq!(collect(&[sdk, ("stdout", header)]), None);
+        assert_eq!(collect(&[crash, sdk]), None);
+        assert_eq!(collect(&[crash, ("stderr", &quote)]), None);
+        assert_eq!(collect(&[sdk, crash, crash]), None);
+    }
+
+    #[test]
+    fn only_a_matching_agility_throw_adds_recovery_to_the_play_crash() {
+        let cpp = Some(0xE06D_7363_u32 as i32);
+        let agility = Some(StartupError::Agility);
+        let header =
+            "unhandled exception 0xe06d7363 at KERNELBASE.dll+0xc56ca (C++ .J = 0x887e0003 thrown)";
+        let fault = format!(
+            "{header}\ntitle said: D3D12 XDXR Error:\ntitle said: D3D12SerializeVersionedRootSignature"
+        );
+        let check = |kind, code, panic, startup, text: &str| {
+            let (message, hint) = diagnose_direct_fault(kind, code, panic, startup, text);
+            assert_eq!(message, diagnose_run(kind, code, panic, text));
+            hint
+        };
+        let play = |text: &str| check(Kind::Play, cpp, None, agility, text);
+        assert_eq!(play(&fault), agility);
+        assert_eq!(play(&header.to_ascii_uppercase()), agility);
+        assert_eq!(check(Kind::Play, cpp, None, None, &fault), None);
+        assert_eq!(
+            check(Kind::Play, cpp, None, Some(StartupError::GameBuild), &fault),
+            None
+        );
+        assert_eq!(check(Kind::Play, cpp, Some("panic"), agility, &fault), None);
+        assert_eq!(check(Kind::Play, Some(1), None, agility, &fault), None);
+        for kind in [Kind::Shaders, Kind::Profile] {
+            assert_eq!(check(kind, cpp, None, agility, &fault), None);
+        }
+        for other in [
+            header.replace("0xe06d7363", "0xc0000005"),
+            header.replace("+0xc56ca", "+0xnothex"),
+            header.replace("0x887e0003", "0x887e00030"),
+            header.replace(" (C++", " title said: (C++"),
+            format!(
+                "{}\ntitle said: {header}",
+                header.replace("0x887e0003", "0x80004005")
+            ),
+            format!("{header}\ntitle said: os error 1455"),
+            format!("{header}\ntitle said: LLVM ERROR: out of memory"),
+            format!("{header}\ntitle said: device removed (0x887A0005)"),
+        ] {
+            assert_eq!(play(&other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn startup_hints_require_a_matching_command_and_no_crash() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("7952987A");
+        fs::create_dir(&data).unwrap();
+        let mut report = RunReport {
+            #[cfg(unix)]
+            exit: ExitStatus::from_raw(1 << 8),
+            #[cfg(windows)]
+            exit: ExitStatus::from_raw(1),
+            pid: 42,
+            started: 17,
+            unknown_prepare: false,
+            compatibility_mode: false,
+            startup_error: Some(StartupError::Agility),
+            panic: None,
+            fault: Vec::new(),
+        };
+        let diagnose =
+            |kind, report: &RunReport| diagnose_exit(kind, report, temp.path(), Path::new(""));
+        assert_eq!(
+            diagnose(Kind::Shaders, &report).1,
+            Some(StartupError::Agility)
+        );
+        assert_eq!(diagnose(Kind::Play, &report).1, Some(StartupError::Agility));
+        assert_eq!(diagnose(Kind::Profile, &report).1, None);
+        report.startup_error = Some(StartupError::GameBuild);
+        assert_eq!(
+            diagnose(Kind::Play, &report).1,
+            Some(StartupError::GameBuild)
+        );
+        assert_eq!(diagnose(Kind::Shaders, &report).1, None);
+        report.panic = Some("panicked at test".into());
+        assert_eq!(diagnose(Kind::Play, &report).1, None);
+        report.panic = None;
+        report.fault.push("unhandled exception".into());
+        assert_eq!(diagnose(Kind::Play, &report).1, None);
+        report.fault.clear();
+
+        let log = data.join("crashes.log");
+        fs::write(
+            &log,
+            "unix time 16, process 42\nwindows commit limit reached",
+        )
+        .unwrap();
+        assert_eq!(
+            diagnose(Kind::Play, &report).1,
+            Some(StartupError::GameBuild)
+        );
+        fs::write(
+            &log,
+            "unix time 17, process 42\nwindows commit limit reached",
+        )
+        .unwrap();
+        let (message, hint) = diagnose(Kind::Play, &report);
+        assert!(message.contains("os error 1455"));
+        assert_eq!(hint, None);
+        fs::remove_file(log).unwrap();
+        report.exit = ExitStatus::from_raw(0);
+        assert_eq!(diagnose(Kind::Play, &report).1, None);
+    }
 
     #[test]
     fn breakpoint_hints_require_the_actual_game_fault_site() {

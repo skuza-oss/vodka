@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import ts from 'typescript'
-import { allowsNative, renderDimensions, segmentedTitleControls, advancedGroups, runtimeHighlights } from '../src/controls.ts'
+import { allowsNative, renderDimensions, segmentedTitleControls, advancedGroups, runtimeHighlights, startupRecoveryActions } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
 
 // Resolve the extensionless imports that Vite normally handles.
@@ -69,6 +69,17 @@ test('DLSS preview follows the output resolution on both profiles', () => {
   assert.equal(renderDimensions('series-s', 'default', 'performance', 'off', true), '')
 })
 
+test('startup notices offer the relevant settings and logs only', () => {
+  const logs = { label: 'Open Logs Folder', action: 'open-logs' }
+  assert.deepEqual(startupRecoveryActions('agility'), [
+    { label: 'Open Runtimes', action: 'notice-open-runtimes', primary: true }, logs,
+  ])
+  assert.deepEqual(startupRecoveryActions('gameBuild'), [
+    { label: 'Open Game & Paths', action: 'notice-open-game', primary: true }, logs,
+  ])
+  assert.equal(startupRecoveryActions(null), null)
+})
+
 function requiredMessages() {
   const required = new Set([...advancedGroups, ...Object.values(runtimeHighlights)])
   for (const file of ['main', 'controls', 'palette', 'backend-text']) {
@@ -88,6 +99,10 @@ function requiredMessages() {
   }
   for (const match of read('../../crates/larp-game/src/settings.rs').matchAll(/(?:label: |untested\("[^"]+", )"([^"]+)"/g)) required.add(match[1])
   for (const match of read('../src-tauri/src/runtimes.rs').matchAll(/detail: "([^"]+)"/g)) required.add(match[1])
+  const startup = read('../src-tauri/src/process.rs').matchAll(/Self::(?:Agility|GameBuild) =>\s*(?:\{\s*)?"([^"]+)"/g)
+  const messages = Array.from(startup, match => match[1])
+  assert.equal(messages.length, 2)
+  for (const message of messages) required.add(message)
   const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS|RS|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
