@@ -1238,6 +1238,12 @@ pub struct Hooks {
     /// upscaler/FG ghosting and character breakup. NOPed so fast turns keep
     /// accurate motion vectors.
     pub turn_limit: Option<Load>,
+    /// The title's audio mix leaves its stream manager's lock held when it
+    /// has no output (the default playback device's setup failed), and the
+    /// audio thread then waits on it forever while the command buffer fills
+    /// (`larpcity/larp#211`): its early return is pointed at the function's
+    /// own unlocking exit. Without it the title breaks at `+0x4dcbc9d`.
+    pub audio_mix_unlock: Option<Load>,
     pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
@@ -1965,6 +1971,13 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
+    // The audio mix's early return when it has no output: to the function's
+    // own unlocking exit (`larpcity/larp#211`).
+    audio_mix_unlock: Some(Load {
+        rva: 0x526_7747,
+        old: &[0x0F, 0x84, 0xAE, 0x05, 0x00, 0x00],
+        new: &[0x0F, 0x84, 0x32, 0x05, 0x00, 0x00],
+    }),
     weather: Some(Weather {
         // `mov r8b, 1` -> `mov r8b, bl` inside SET_WEATHER_TYPE (honors bPersist=0 on overtime transitions).
         overtime_persist_patch: Load {
@@ -2361,6 +2374,20 @@ mod tests {
             .expect("1.0.2.1 turn_limit entry");
         assert_eq!(l.rva, 0x87_52D4);
         assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
+    }
+
+    /// The no-output audio fix points the mix's early return at its unlocking exit.
+    #[test]
+    fn the_audio_mix_unlock_is_a_je_to_the_unlocking_exit() {
+        let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.audio_mix_unlock)
+            .expect("1.0.2.1 audio_mix_unlock entry");
+        assert_eq!(l.old.len(), l.new.len());
+        assert_eq!(l.old[..2], [0x0F, 0x84], "a je rel32");
+        assert_eq!(l.new[..2], [0x0F, 0x84], "a je rel32");
+        let disp = |b: &[u8]| i32::from_le_bytes(b[2..6].try_into().unwrap());
+        assert_eq!(l.rva + 6 + disp(l.old) as usize, 0x526_7CFB);
+        assert_eq!(l.rva + 6 + disp(l.new) as usize, 0x526_7C7F);
     }
 
     fn retail() -> &'static Hooks {

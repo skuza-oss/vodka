@@ -2410,6 +2410,27 @@ pub fn turn_limit(blake3_hex: &str, base: usize) {
     }
 }
 
+/// From larpcity/larp#211: when the title cannot set up a default playback
+/// device, its audio mix returns early without releasing the stream manager's
+/// lock. The audio thread then blocks, nothing drains the audio command
+/// buffer, and the title breaks at `+0x4dcbc9d`. Point that early return at
+/// the function's own unlocking exit. Call before the title runs.
+pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
+    let Some(l) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.audio_mix_unlock) else {
+        tracing::warn!("hook: none for this build (audio mix unlock): the no-output audio stall stays");
+        return;
+    };
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the bytes are checked before they are changed.
+    match unsafe { larp_loader::patch(base + l.rva, l.old, l.new) } {
+        Ok(()) => tracing::info!("hook: audio mix unlocks when it has no output (title+{:#x})", l.rva),
+        Err(e) => tracing::warn!(
+            "hook: audio mix unlock at title+{:#x} not patched: {e}; the no-output audio stall stays",
+            l.rva
+        ),
+    }
+}
+
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`larp_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's
