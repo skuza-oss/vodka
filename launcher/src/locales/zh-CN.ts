@@ -1,5 +1,12 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Downloading {0}: {1}": "下载 {0} 失败：{1}",
+  "Downloading {0}: HTTP {1} error": "下载 {0} 失败：服务器返回 HTTP {1}",
+  "certificate verification failed": "TLS 证书校验失败（证书不受信任，请检查系统时间、代理或根证书）",
+  "connection timed out": "连接超时",
+  "connection failed": "连接失败",
+  "DNS lookup failed": "DNS 解析失败",
+  "network request failed": "网络请求失败",  "official archive": "官方压缩包",
   " (will be created on edit)": "（修改后将自动创建）",
   " Your previous VODKA saves were kept in {0}.": " 之前的 VODKA 存档已保留在 {0}。",
   "+ Add": "+ 添加",
