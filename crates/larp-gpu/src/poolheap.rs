@@ -1047,10 +1047,11 @@ fn incompatible_float_alias(
     is_shoreline_float_pair(a, b)
 }
 
-/// In tiled mode, two partially-overlapping 2D textures with different DXGI
-/// formats where at least one is a multi-channel HDR float RT/UAV have
-/// incompatible opaque 64 KiB tile layouts on NVIDIA D3D12 (producing bright
-/// RGB/neon fringes when foreign bytes are sampled as HDR floats).
+/// In tiled mode, two partially-overlapping 2D RT/UAV textures with different
+/// multi-channel HDR float formats (`R11G11B10_FLOAT`, `R16G16B16A16_FLOAT`,
+/// `R32G32B32A32_FLOAT`) have incompatible opaque 64 KiB tile layouts on NVIDIA
+/// D3D12 (producing bright RGB/neon fringes when foreign HDR float bytes are
+/// sampled across partial overlaps).
 fn incompatible_tiled_2d_pair(
     (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
     (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
@@ -1082,7 +1083,7 @@ fn incompatible_tiled_2d_pair(
                     | DXGI_FORMAT_R32G32B32A32_FLOAT
             )
     };
-    is_hdr_float_rw(a) || is_hdr_float_rw(b)
+    is_hdr_float_rw(a) && is_hdr_float_rw(b)
 }
 
 /// Maximum host byte overlap allowed between two alias-pool members that share `common`
@@ -1134,21 +1135,27 @@ mod overlap_tests {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             ..Default::default()
         };
-        let r8 = D3D12_RESOURCE_DESC {
-            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        let hdr11 = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..hdr16
+        };
+        let hdr32 = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             ..hdr16
         };
         let full = 4 << 20;
         let part = 1 << 20;
-        assert!(incompatible_tiled_2d_pair((&hdr16, full), (&r8, part), part));
-        assert!(incompatible_tiled_2d_pair((&r8, part), (&hdr16, full), part));
+        assert!(incompatible_tiled_2d_pair((&hdr16, full), (&hdr11, part), part));
+        assert!(incompatible_tiled_2d_pair((&hdr11, part), (&hdr16, full), part));
+        assert!(incompatible_tiled_2d_pair((&hdr32, full), (&hdr16, part), part));
         // Full overlap or same-format pairs are still allowed to share tiles.
-        assert!(!incompatible_tiled_2d_pair((&hdr16, full), (&r8, full), full));
+        assert!(!incompatible_tiled_2d_pair((&hdr16, full), (&hdr11, full), full));
         assert!(!incompatible_tiled_2d_pair((&hdr16, full), (&hdr16, part), part));
-        // Non-HDR pairs are untouched.
-        let r16 = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R16_UNORM, ..r8 };
-        assert!(!incompatible_tiled_2d_pair((&r8, full), (&r16, part), part));
+        // HDR paired with non-HDR UNORM stays shared to keep the tiled heap compact.
+        let r8 = D3D12_RESOURCE_DESC { Format: DXGI_FORMAT_R8G8B8A8_UNORM, ..hdr11 };
+        assert!(!incompatible_tiled_2d_pair((&hdr16, full), (&r8, part), part));
     }
 
     #[test]
