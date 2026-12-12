@@ -526,6 +526,36 @@ fn wheel_targets(
     }
 }
 
+/// [`WATCH`]'s bit for `INPUT_VIEWFINDER_TAKE_PHOTO`: active while the phone camera is open.
+const PHONE_CAMERA_BIT: u64 = 1 << 3;
+
+/// The phone camera zooms with D-pad Up / Down (keyboard arrows), not with the zoom
+/// controls: while it is open, a wheel notch also holds D-pad Up (wheel up: in) or Down
+/// for its pulse. 0 none, 1 Up, 2 Down; read by the stand-in pad ([`phone_dpad`]).
+static PHONE_DPAD: AtomicU8 = AtomicU8::new(0);
+
+/// The D-pad direction a wheel pulse holds now in the phone camera: 1 Up, 2 Down.
+fn phone_dpad_for(mask: u64, zoom_in: bool, zoom_out: bool) -> u8 {
+    if mask & PHONE_CAMERA_BIT == 0 {
+        0
+    } else if zoom_in {
+        1
+    } else if zoom_out {
+        2
+    } else {
+        0
+    }
+}
+
+/// The D-pad direction the phone camera's wheel zoom holds now: `(up, down)`.
+pub(crate) fn phone_dpad() -> (bool, bool) {
+    match PHONE_DPAD.load(Ordering::Acquire) {
+        1 => (true, false),
+        2 => (false, true),
+        _ => (false, false),
+    }
+}
+
 /// Records an in-world `WM_MOUSEWHEEL` delta for native weapon / Weapon Wheel cycling and zoom.
 pub(crate) fn note_wheel(delta: i32) {
     if BASE.load(Ordering::Acquire) == 0 || delta == 0 {
@@ -564,6 +594,7 @@ static WATCH_MASK: AtomicU64 = AtomicU64::new(0);
 /// The last frame's wheel pulse (0 none, 1 up, 2 down), for the notch log.
 static LAST_PULSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static NOTCHES_LOGGED: AtomicU32 = AtomicU32::new(0);
+static PHONE_LOGGED: AtomicU32 = AtomicU32::new(0);
 
 /// Created PC-only mapping entry `(control_hash, slot, mapping_ptr)`.
 struct CreatedMap {
@@ -765,6 +796,8 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         if subscribed {
             // SAFETY: verified `KBM_SET_SOURCE` & `KBM_DEVICE` on input-update thread.
             unsafe { feed_slots(base, cfg) };
+        } else {
+            PHONE_DPAD.store(0, Ordering::Release);
         }
     });
 }
@@ -1736,6 +1769,16 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         Some(WheelDir::Up) => 1,
         Some(WheelDir::Down) => 2,
     };
+    let phone = phone_dpad_for(WATCH_MASK.load(Ordering::Acquire), wheel.zoom_in, wheel.zoom_out);
+    if PHONE_DPAD.swap(phone, Ordering::AcqRel) == 0
+        && phone != 0
+        && PHONE_LOGGED.fetch_add(1, Ordering::Relaxed) < NOTCH_LOG_MAX
+    {
+        tracing::info!(
+            dpad = if phone == 1 { "up" } else { "down" },
+            "native actions: wheel notch in the phone camera, held as D-pad"
+        );
+    }
     // A notch starts after the gap between pulses: logged with what it pressed.
     if LAST_PULSE.swap(pulse, Ordering::Relaxed) == 0
         && pulse != 0
@@ -2078,5 +2121,10 @@ mod tests {
         assert_eq!(watch_names(0), "none");
         assert_eq!(watch_names(1), "INPUT_AIM");
         assert_eq!(watch_names(0b110), "INPUT_JUMP, INPUT_VIEWFINDER_ENTER");
+        assert_eq!(WATCH[PHONE_CAMERA_BIT.trailing_zeros() as usize].1, "INPUT_VIEWFINDER_TAKE_PHOTO");
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT, true, false), 1, "wheel up zooms the phone in");
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT | 1, false, true), 2);
+        assert_eq!(phone_dpad_for(PHONE_CAMERA_BIT, false, false), 0);
+        assert_eq!(phone_dpad_for(1 << 4, true, false), 0, "out of the phone camera: no D-pad");
     }
 }

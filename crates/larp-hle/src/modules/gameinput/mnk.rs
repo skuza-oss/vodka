@@ -1819,7 +1819,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let sprint_wanted = ui == UiMode::None && !driving && moving && b.sprint.iter().copied().any(&held);
     let sprint_buttons = lock_sprint().step(sprint_wanted, now, b.sprint_mode);
 
-    Some(eval_pad(
+    let mut pad = eval_pad(
         b,
         held,
         keys,
@@ -1830,7 +1830,13 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
         ui_pad,
         sprint_buttons,
         m.stick,
-    ))
+    );
+    // The phone camera zooms with D-pad Up / Down: a wheel notch there holds it.
+    if ui == UiMode::None {
+        let (up, down) = crate::native_actions::phone_dpad();
+        pad.buttons |= if up { UP } else { 0 } | if down { DOWN } else { 0 };
+    }
+    Some(pad)
 }
 
 
