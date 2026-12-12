@@ -4038,7 +4038,16 @@ function wireEvents(): void {
           key === 'aimSensitivity'
             ? Math.min(0.05, Math.max(0.00005, parsed))
             : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
+        // Update in place: rebuilding the tab here drops the focus Tab is about to move.
+        target.value = String(bindingsState[key])
+        const range = document.querySelector<HTMLInputElement>(`input[data-kb-range="${key}"]`)
+        if (range) {
+          const min = Number.parseFloat(range.min)
+          const max = Number.parseFloat(range.max)
+          const shown = Math.min(max, Math.max(min, bindingsState[key]))
+          range.value = String(shown)
+          range.style.setProperty('--fill', `${((shown - min) / (max - min)) * 100}%`)
+        }
         void persistBindings(t('Sensitivity saved'))
       } else {
         target.value = String(bindingsState[key])
@@ -4094,29 +4103,6 @@ function wireEvents(): void {
       const key = target.dataset.swatchPicker
       const isCore = CORE_TOKEN_KEYS.includes(key as (typeof CORE_TOKEN_KEYS)[number])
       applyTokenColorChange(key, target.value, isCore)
-    } else if (target.dataset.kbBool && bindingsState) {
-      const key = target.dataset.kbBool as
-        | 'nativeAim'
-        | 'invertY'
-        | 'menuMouse'
-        | 'keyboardDriving'
-        | 'nativeActions'
-        | 'wheelWeaponSwitch'
-      bindingsState[key] = (target as HTMLInputElement).checked
-      void persistBindings(t('Saved'))
-    } else if (target.dataset.kbNum && bindingsState) {
-      const key = target.dataset.kbNum as 'aimSensitivity' | 'sensitivity'
-      const parsed = Number.parseFloat(target.value)
-      if (Number.isFinite(parsed) && parsed > 0) {
-        bindingsState[key] =
-          key === 'aimSensitivity'
-            ? Math.min(0.05, Math.max(0.00005, parsed))
-            : Math.min(5, Math.max(0.005, parsed))
-        drawSettingsTabContent()
-        void persistBindings(t('Sensitivity saved'))
-      } else {
-        target.value = String(bindingsState[key])
-      }
     } else if (target.dataset.swatchHex) {
       const key = target.dataset.swatchHex
       if (isValidHex(target.value)) {
