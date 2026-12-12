@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
 import ts from 'typescript'
-import { allowsNative, renderDimensions, segmentedTitleControls, advancedGroups, runtimeHighlights } from '../src/controls.ts'
+import { allowsNative, renderDimensions, segmentedTitleControls, advancedGroups, runtimeHighlights, monitorChoices } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
 
 // Resolve the extensionless imports that Vite normally handles.
@@ -108,4 +108,16 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.notEqual(backendText('Custom, up to 42 GB.'), 'Custom, up to 42 GB.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
   }
+})
+
+test('Monitor select keeps a saved display that is gone', () => {
+  const display = (n, width, height, x) => ({ name: `\\\\.\\DISPLAY${n}`, size: { width, height }, position: { x, y: 0 } })
+  const two = [display(2, 2560, 1440, 1920), display(1, 1920, 1080, 0)]
+  assert.deepEqual(monitorChoices(two, 'auto'), [
+    { value: '1', size: '1920×1080', primary: true },
+    { value: '2', size: '2560×1440', primary: false },
+  ])
+  assert.equal(monitorChoices(two, '2').length, 2)
+  assert.deepEqual(monitorChoices(two, '3').at(-1), { value: '3', size: null, primary: false })
+  assert.deepEqual(monitorChoices([{ ...two[0], name: null }], 'auto'), [])
 })
