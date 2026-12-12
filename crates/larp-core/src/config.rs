@@ -1,6 +1,7 @@
 //! Where the user's files live: each from its environment variable, else
 //! the default.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -49,10 +50,79 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 
 /// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+    default_dir_from(name, |k| std::env::var_os(k))
+}
+
+/// As [`default_dir`], reading the environment through `var`.
+fn default_dir_from(name: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
+    // An empty value is no directory: it would make the result relative to
+    // wherever the program was started.
+    let var = |k| var(k).filter(|v| !v.is_empty());
+    let base = var("LOCALAPPDATA")
+        .or_else(|| var("XDG_CACHE_HOME"))
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
     Ok(base.join("larp").join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_dir_from;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    fn dir(vars: &[(&str, &str)]) -> Option<PathBuf> {
+        let var = |k: &str| {
+            vars.iter()
+                .find(|(name, _)| *name == k)
+                .map(|(_, v)| OsString::from(v))
+        };
+        default_dir_from("cache", var).ok()
+    }
+
+    #[test]
+    fn the_default_directory_is_the_first_base_that_is_set() {
+        let all = [
+            ("HOME", "/home/u"),
+            ("XDG_CACHE_HOME", "/xdg"),
+            ("LOCALAPPDATA", "/local"),
+        ];
+        assert_eq!(
+            dir(&all).unwrap(),
+            Path::new("/local").join("larp").join("cache")
+        );
+        assert_eq!(
+            dir(&all[..2]).unwrap(),
+            Path::new("/xdg").join("larp").join("cache")
+        );
+        assert_eq!(
+            dir(&all[..1]).unwrap(),
+            Path::new("/home/u")
+                .join(".cache")
+                .join("larp")
+                .join("cache")
+        );
+        assert_eq!(dir(&[]), None);
+    }
+
+    #[test]
+    fn an_empty_base_is_read_as_unset() {
+        // An empty value would otherwise make the directory relative to
+        // wherever the program was started.
+        assert_eq!(
+            dir(&[
+                ("LOCALAPPDATA", ""),
+                ("XDG_CACHE_HOME", ""),
+                ("HOME", "/home/u")
+            ])
+            .unwrap(),
+            Path::new("/home/u")
+                .join(".cache")
+                .join("larp")
+                .join("cache")
+        );
+        assert_eq!(dir(&[("XDG_CACHE_HOME", "")]), None);
+        assert_eq!(dir(&[("HOME", "")]), None);
+    }
 }
