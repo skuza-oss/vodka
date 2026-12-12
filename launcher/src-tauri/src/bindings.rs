@@ -185,6 +185,7 @@ fn normalize_sprint_mode(input: &str) -> Option<&'static str> {
         "hold" | "holdls" => Some("hold"),
         "tap" | "tapa" => Some("tap"),
         "holda" => Some("holda"),
+        "doubletap" | "double" => Some("doubletap"),
         _ => None,
     }
 }
@@ -483,7 +484,7 @@ pub fn validate_and_normalize(mut b: Bindings) -> Result<Bindings> {
         "1:1 Aim sensitivity must be between 0.00005 and 0.05"
     );
     b.sprint_mode = normalize_sprint_mode(&b.sprint_mode)
-        .context("Sprint mode must be click, hold, tap, or holda")?
+        .context("Sprint mode must be click, hold, tap, holda, or doubletap")?
         .to_owned();
     b.prompts = normalize_prompts(&b.prompts)
         .context("Prompts must be auto, keys, xbox, or playstation")?
@@ -740,6 +741,16 @@ mod tests {
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
+    }
+
+    #[test]
+    fn sprint_mode_accepts_doubletap() {
+        let parsed = parse("SprintMode = DoubleTap\n").unwrap();
+        assert_eq!(parsed.sprint_mode, "doubletap");
+        assert!(format_ini(&parsed).contains("SprintMode = doubletap\n"));
+        let b = Bindings { sprint_mode: "double".to_owned(), ..Bindings::default() };
+        assert_eq!(validate_and_normalize(b).unwrap().sprint_mode, "doubletap");
+        assert!(parse("SprintMode = triple\n").is_err());
     }
 
     #[test]

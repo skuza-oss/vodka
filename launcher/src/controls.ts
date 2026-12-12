@@ -326,6 +326,7 @@ export const sprintModeOptions: SegmentedOption[] = [
   { value: 'holda', label: 'Hold A' },
   { value: 'click', label: 'Click LS' },
   { value: 'hold', label: 'Hold LS' },
+  { value: 'doubletap', label: 'Double Tap' },
 ]
 
 export const promptStyleOptions: SegmentedOption[] = [
