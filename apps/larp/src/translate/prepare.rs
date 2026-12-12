@@ -13,11 +13,31 @@ use larp_shader::emit::host::{self, Host};
 
 use super::{lock, open_host, worker_threads};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PrepareMode {
+    /// Translate shaders without the additional D3D12 pipeline checks.
+    Fast,
+    /// Also warm compute and shaders from previously drawn graphics pipelines.
+    Balanced,
+    /// Request a host pipeline for every successfully translated shader.
+    Full,
+}
+
+impl PrepareMode {
+    fn wants_pipeline(self, stage: HwStage, drawn: bool) -> bool {
+        match self {
+            Self::Fast => false,
+            Self::Balanced => matches!(stage, HwStage::Cs) || drawn,
+            Self::Full => true,
+        }
+    }
+}
+
 const MAX_BYTES: usize = 256 << 20;
 
 #[derive(Default)]
 struct State {
-    waiting: VecDeque<Vec<u8>>,
+    waiting: VecDeque<(Vec<u8>, bool)>,
     // Includes containers being processed. Admit a single oversized item alone.
     bytes: usize,
     active: usize,
@@ -32,7 +52,7 @@ struct Queue {
 }
 
 impl Queue {
-    fn push(&self, bytes: Vec<u8>, limit: usize) {
+    fn push(&self, bytes: Vec<u8>, drawn: bool, limit: usize) {
         let q = lock(&self.state);
         let mut q = self
             .space
@@ -42,11 +62,11 @@ impl Queue {
             .unwrap();
         assert!(!q.closed, "shader worker exited during discovery");
         q.bytes += bytes.len();
-        q.waiting.push_back(bytes);
+        q.waiting.push_back((bytes, drawn));
         self.ready.notify_one();
     }
 
-    fn take(&self, slots: &impl Fn() -> usize) -> Option<Vec<u8>> {
+    fn take(&self, slots: &impl Fn() -> usize) -> Option<(Vec<u8>, bool)> {
         let q = lock(&self.state);
         let mut q = self
             .ready
@@ -112,9 +132,10 @@ impl Stats {
 
 fn scan(
     paths: &[PathBuf],
-    mut submit: impl FnMut(Vec<u8>),
+    mut submit: impl FnMut(Vec<u8>, blake3::Hash),
     mut report: impl FnMut(usize, usize),
-) -> usize {
+) -> (usize, Duration) {
+    let mut hashing = Duration::ZERO;
     let mut seen = HashSet::new();
     let mut last = Instant::now();
     for (i, entry) in super::input_files(paths).enumerate() {
@@ -125,17 +146,22 @@ fn scan(
             }
         };
         super::visit_containers(entry.path(), |bytes| {
-            if seen.insert(blake3::hash(&bytes)) {
-                submit(bytes.into_owned());
+            let before = Instant::now();
+            let hash = blake3::hash(&bytes);
+            let fresh = seen.insert(hash);
+            hashing += before.elapsed();
+            if fresh {
+                submit(bytes.into_owned(), hash);
             }
             tick(seen.len());
         });
         tick(seen.len());
     }
-    seen.len()
+    (seen.len(), hashing)
 }
 
-pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>) -> Result<()> {
+pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
+    let pipelines = mode != PrepareMode::Fast;
     let paths = crate::default_paths(paths)?;
     let cfg = larp_core::Config::load()?;
     let cache_dir = cfg.cache_subdir("shaders")?;
@@ -155,18 +181,26 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
     let _ = std::io::stdout().flush();
 
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // This pool starts before discovery, so unlike a batch it cannot cap
+    // an excessive --jobs value by the number of containers in advance.
     let threads = worker_threads(jobs, logical, pipelines, |n| n).min(logical.max(24));
     let slots = || larp_gpu::pipeline::compile_slots(threads);
     let queue = Queue::default();
     let stats = Mutex::new(Stats::default());
     let start = Instant::now();
+    let drawn = if mode == PrepareMode::Balanced {
+        larp_gpu::pipeline::drawn_shaders_to_prepare()
+    } else {
+        HashSet::new()
+    };
+    let history = start.elapsed();
     let mut blocked = Duration::ZERO;
-    let (total, discovery) = std::thread::scope(|scope| {
+    let ((total, hashing), discovery) = std::thread::scope(|scope| {
         let _producer = Close(&queue);
         for _ in 0..threads {
             scope.spawn(|| {
                 let _worker = Close(&queue);
-                while let Some(bytes) = queue.take(&slots) {
+                while let Some((bytes, used)) = queue.take(&slots) {
                     let size = bytes.len();
                     let before = Instant::now();
                     let shader = d3d12x::warm_container(&bytes);
@@ -174,7 +208,9 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
                     drop(bytes);
                     let mut pipeline_time = Duration::ZERO;
                     let mut made = false;
-                    if let (Ok(shader), Some((h, stub_ps))) = (&shader, &device) {
+                    if let (Ok(shader), Some((h, stub_ps))) = (&shader, &device)
+                        && mode.wants_pipeline(shader.stage, used)
+                    {
                         let before = Instant::now();
                         let result = match shader.stage {
                             HwStage::Vs => h.pipeline(shader, stub_ps).map(drop),
@@ -199,11 +235,12 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
                 }
             });
         }
-        let total = scan(
+        let counts = scan(
             &paths,
-            |bytes| {
+            |bytes, hash| {
+                let used = !drawn.is_empty() && drawn.contains(&hash.to_hex()[..16]);
                 let before = Instant::now();
-                queue.push(bytes, MAX_BYTES);
+                queue.push(bytes, used, MAX_BYTES);
                 blocked += before.elapsed();
             },
             |files, unique| {
@@ -215,9 +252,9 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
             },
         );
         let mut s = lock(&stats);
-        s.total = Some(total);
+        s.total = Some(counts.0);
         s.report();
-        (total, start.elapsed().saturating_sub(blocked))
+        (counts, start.elapsed().saturating_sub(blocked + history))
     });
 
     if total == 0 {
@@ -227,12 +264,14 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
     let s = stats.into_inner().unwrap();
     let (hits, misses) = d3d12x::shader_cache_stats();
     println!(
-        "timing       wall_ms={} scan_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads}",
+        "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} mode={mode:?} history_ms={}",
         start.elapsed().as_millis(),
         discovery.as_millis(),
+        hashing.as_millis(),
         blocked.as_millis(),
         s.shader_time.as_millis(),
         s.pipeline_time.as_millis(),
+        history.as_millis(),
     );
     println!(
         "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
@@ -247,6 +286,36 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, pipelines: bool, jobs: Option<usize>
 mod tests {
     use super::*;
     use larp_shader::Container;
+
+    #[test]
+    fn modes_select_only_the_requested_host_work() {
+        use PrepareMode::*;
+        assert!(!Fast.wants_pipeline(HwStage::Cs, true));
+        assert!(Balanced.wants_pipeline(HwStage::Cs, false));
+        assert!(Balanced.wants_pipeline(HwStage::Vs, true));
+        assert!(!Balanced.wants_pipeline(HwStage::Vs, false));
+        assert!(!Balanced.wants_pipeline(HwStage::Ms, false));
+        assert!(Full.wants_pipeline(HwStage::Ms, false));
+    }
+
+    #[test]
+    fn legacy_flags_and_mode_selection_are_unambiguous() {
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            crate::Cli::try_parse_from(
+                ["vodka", "prepare-shaders"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--pipelines"]).is_ok());
+        for mode in ["fast", "balanced", "full"] {
+            assert!(parse(&["--prepare-mode", mode, "--jobs", "8"]).is_ok());
+        }
+        assert!(parse(&["--prepare-mode", "unknown"]).is_err());
+        assert!(parse(&["--prepare-mode", "fast", "--pipelines"]).is_err());
+    }
 
     #[test]
     fn scan_submits_each_distinct_container_once() -> std::io::Result<()> {
@@ -265,7 +334,7 @@ mod tests {
 
         let paths = [first.clone(), other.clone(), copy.clone()];
         let mut prepared = Vec::new();
-        let n = scan(&paths, |bytes| prepared.push(bytes), |_, _| {});
+        let (n, _) = scan(&paths, |bytes, _| prepared.push(bytes), |_, _| {});
         assert_eq!(n, 1);
         assert_eq!(prepared, [shader]);
         std::fs::remove_file(first)?;
@@ -287,12 +356,21 @@ mod tests {
         std::fs::write(&path, archive)?;
         let paths = [root.clone()];
         let mut prepared = Vec::new();
-        assert_eq!(scan(&paths, |bytes| prepared.push(bytes), |_, _| {}), 1);
+        assert_eq!(
+            scan(&paths, |bytes, _| prepared.push(bytes), |_, _| {}).0,
+            1
+        );
         assert_eq!(prepared.len(), 1);
         assert_eq!(Container::parse(&prepared[0]).unwrap().size, 32);
         std::fs::remove_file(path)?;
         std::fs::remove_dir(dir)?;
         std::fs::remove_dir(root)
+    }
+
+    #[test]
+    fn empty_scan_ends_immediately() {
+        let (count, _) = scan(&[], |_, _| unreachable!(), |_, _| unreachable!());
+        assert_eq!(count, 0);
     }
 
     #[test]
@@ -303,7 +381,7 @@ mod tests {
             scope.spawn(|| {
                 let _worker = Close(&q);
                 let mut sizes = Vec::new();
-                while let Some(bytes) = q.take(&|| 1) {
+                while let Some((bytes, _)) = q.take(&|| 1) {
                     sizes.push(bytes.len());
                     let s = lock(&q.state);
                     assert!(s.bytes <= 100 || (s.bytes == bytes.len() && s.waiting.is_empty()));
@@ -313,7 +391,7 @@ mod tests {
                 assert_eq!(sizes, [40, 40, 40, 10, 200, 5]);
             });
             for size in [40, 40, 40, 10, 200, 5] {
-                q.push(vec![0; size], 100);
+                q.push(vec![0; size], false, 100);
             }
         });
         assert_eq!(lock(&q.state).bytes, 0);
@@ -329,14 +407,14 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(|| {
                     let _worker = Close(&q);
-                    while let Some(bytes) = q.take(&|| count.load(Ordering::Relaxed) % 4) {
+                    while let Some((bytes, _)) = q.take(&|| count.load(Ordering::Relaxed) % 4) {
                         count.fetch_add(1, Ordering::Relaxed);
                         q.finish(bytes.len());
                     }
                 });
             }
             for _ in 0..1000 {
-                q.push(vec![0; 8], 64);
+                q.push(vec![0; 8], false, 64);
             }
         });
         assert_eq!(count.into_inner(), 1000);

@@ -529,6 +529,12 @@ fn read(name: &str) -> Found {
     found
 }
 
+/// The offline preparation hint needs a valid payload, not just a filename.
+/// Never use this as a substitute for driver validation when loading a PSO.
+pub(super) fn valid_payload(name: &str) -> bool {
+    matches!(read(name), Found::Blob(_))
+}
+
 /// A time measured many times: how many, the total and the longest, in
 /// microseconds.
 struct Timed([AtomicU64; 3]);
@@ -1235,7 +1241,16 @@ mod tests {
             };
             assert_eq!(validated_payload(&bytes), Some(expected));
             assert!(on_disk(name));
+            assert!(valid_payload(name));
+            if name == last {
+                // A stale index entry or a file with the right length is not enough.
+                let mut damaged = bytes;
+                damaged[HEADER] ^= 1;
+                std::fs::write(&path, damaged)?;
+                assert!(!valid_payload(name));
+            }
             std::fs::remove_file(path)?;
+            assert!(!valid_payload(name));
         }
         std::fs::remove_dir(dir.join("00"))?;
         std::fs::remove_dir(dir)?;
