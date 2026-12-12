@@ -36,6 +36,17 @@ if ($Help) {
     return
 }
 
+# PowerShell 7 binds a $null argument to an empty string, so SetEnvironmentVariable
+# would leave a variable set to "" instead of removing it. Cargo rejects an empty
+# CARGO_PROFILE_RELEASE_CODEGEN_UNITS, so remove the variable explicitly.
+function Set-ProcessEnvironmentVariable([string]$Name, $Value) {
+    if ($null -eq $Value) {
+        Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process')
+    }
+}
+
 function Find-Dxc {
     if ($env:DXC) {
         $command = Get-Command -Name $env:DXC -CommandType Application -ErrorAction SilentlyContinue |
@@ -112,7 +123,7 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     $previous = @{}
     foreach ($name in $Env.Keys) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
+        Set-ProcessEnvironmentVariable $name $Env[$name]
     }
     Push-Location -LiteralPath $Dir
     # cargo and pnpm report progress on stderr; with output redirected, Windows PowerShell
@@ -124,7 +135,7 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     } finally {
         Pop-Location
         foreach ($name in $previous.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+            Set-ProcessEnvironmentVariable $name $previous[$name]
         }
     }
 }
@@ -162,6 +173,10 @@ $mismatches = @($versions.Values | Where-Object { $_ -isnot [string] -or $_ -cne
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
+
+# Resolve the installer tool before the long build: a missing NSIS should fail now,
+# not after the fat-LTO link and shader pass (the pnpm check below does the same).
+$makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
 $exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
@@ -289,7 +304,6 @@ $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
-$makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
 $rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
