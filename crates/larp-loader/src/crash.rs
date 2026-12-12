@@ -138,17 +138,18 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
             return false;
         }
         let code = context.Rip as *const u8;
-        match code.cast::<[u8; 3]>().read_unaligned() {
+        // Only bytes inside the faulting instruction's page are read: the next page may
+        // not be mapped. (An instruction that runs on into a mapped one is
+        // `console_insn::emulate`'s, which the handler asks first.)
+        let room = 0x1000 - (context.Rip as usize & 0xfff);
+        let mut bytes = [0u8; 32];
+        let n = room.min(bytes.len());
+        std::ptr::copy_nonoverlapping(code, bytes.as_mut_ptr(), n);
+        match bytes.get(..n.min(3)).unwrap_or(&[]) {
             [0x0f, 0x01, 0xfc] => ((context.Rax & !63) as *mut u8).write_bytes(0, 64),
             [0x0f, 0x01, 0xfa] => {}
             [0x0f, 0x01, 0xfb] => std::thread::yield_now(),
             _ => {
-                // Only bytes inside the faulting instruction's page are read: the next page may
-                // not be mapped.
-                let room = 0x1000 - (context.Rip as usize & 0xfff);
-                let mut bytes = [0u8; 32];
-                let n = room.min(bytes.len());
-                std::ptr::copy_nonoverlapping(code, bytes.as_mut_ptr(), n);
                 if let Some(pass) = clwb_loop(&bytes[..n]) {
                     // A whole write-back loop in one exception (see `clwb_loop`).
                     let limit = *gpr(context, pass.limit);
@@ -170,7 +171,7 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
                     context.Rip += len as u64;
                     return true;
                 }
-                let Some(len) = sse4a(code, &mut context.Anonymous.FltSave.XmmRegisters) else {
+                let Some(len) = sse4a(&bytes[..n], &mut context.Anonymous.FltSave.XmmRegisters) else {
                     return false;
                 };
                 context.Rip += len as u64;
@@ -301,29 +302,30 @@ fn cmp_flags(a: u64, b: u64) -> u32 {
 }
 const CMP_FLAGS: u32 = 0x8d5;
 
-/// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) on
-/// the saved XMM registers; returns the instruction's length.
-unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
-    // SAFETY: the caller's code bytes are readable up to the instruction's end.
-    let b = |i: usize| unsafe { code.add(i).read() };
-    let prefix = b(0);
-    let (rex, at) = if b(1) & 0xf0 == 0x40 {
-        (b(1), 2)
+/// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) at
+/// the start of `code`, on the saved XMM registers; returns the
+/// instruction's length.
+fn sse4a(code: &[u8], xmm: &mut [M128A; 16]) -> Option<usize> {
+    // `None` for an instruction the bytes do not hold whole.
+    let b = |i: usize| code.get(i).copied();
+    let prefix = b(0)?;
+    let (rex, at) = if b(1)? & 0xf0 == 0x40 {
+        (b(1)?, 2)
     } else {
         (0, 1)
     };
-    if !matches!(prefix, 0x66 | 0xf2) || b(at) != 0x0f || !matches!(b(at + 1), 0x78 | 0x79) {
+    if !matches!(prefix, 0x66 | 0xf2) || b(at)? != 0x0f || !matches!(b(at + 1)?, 0x78 | 0x79) {
         return None;
     }
-    let modrm = b(at + 2);
+    let modrm = b(at + 2)?;
     if modrm >> 6 != 3 {
         return None;
     }
     let dst = usize::from((modrm >> 3) & 7 | (rex & 4) << 1);
     let src = usize::from(modrm & 7 | (rex & 1) << 3);
-    let immediate = b(at + 1) == 0x78;
+    let immediate = b(at + 1)? == 0x78;
     let (fields, len) = if immediate {
-        ((b(at + 3), b(at + 4)), at + 5)
+        ((b(at + 3)?, b(at + 4)?), at + 5)
     } else {
         // extrq reads its fields from src's low half, insertq from its high.
         let f = if prefix == 0x66 { xmm[src].Low } else { xmm[src].High as u64 };
@@ -756,6 +758,83 @@ mod tests {
         let p = parameters(&image, object.as_ptr() as usize);
         // SAFETY: as above.
         assert_eq!(unsafe { thrown(&p) }, ".?AVvirtual@@");
+    }
+
+    /// Runs `emulate_amd_only` for an illegal instruction at `rip`; gives
+    /// what it answered and the context it left.
+    fn illegal_at(rip: usize, set: impl FnOnce(&mut CONTEXT)) -> (bool, Aligned16) {
+        use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD;
+        // SAFETY: zeroed is valid for both structures.
+        let (mut record, mut context): (EXCEPTION_RECORD, Aligned16) = unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+        record.ExceptionAddress = rip as *mut _;
+        context.0.Rip = rip as u64;
+        set(&mut context.0);
+        let mut info = EXCEPTION_POINTERS { ExceptionRecord: &mut record, ContextRecord: &mut context.0 };
+        // SAFETY: an exception as the system passes one, its code readable.
+        let done = unsafe { emulate_amd_only(&mut info) };
+        (done, context)
+    }
+
+    /// `code` at the very end of a page whose successor is not mapped.
+    fn at_page_end(code: &[u8]) -> usize {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        // SAFETY: two pages reserved, the first committed and written.
+        unsafe {
+            let pages = VirtualAlloc(std::ptr::null(), 0x2000, MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(pages, 0);
+            assert_ne!(VirtualAlloc(pages as *const _, 0x1000, MEM_COMMIT, PAGE_READWRITE) as usize, 0);
+            let at = pages + 0x1000 - code.len();
+            std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+            at
+        }
+    }
+
+    /// The title's own trap (`ud2`) is two bytes and a page can end with it:
+    /// nothing past the page may be read to tell it is not ours.
+    #[test]
+    fn an_illegal_instruction_at_a_page_s_end_is_not_read_past() {
+        for code in [&[0x0f, 0x0b][..], &[0x06], &[0x0f, 0x01], &[0x66, 0x0f, 0x78]] {
+            let rip = at_page_end(code);
+            let (done, context) = illegal_at(rip, |_| {});
+            assert!(!done, "{code:02x?}");
+            assert_eq!(context.0.Rip, rip as u64);
+        }
+    }
+
+    #[test]
+    fn instructions_of_the_console_s_processor_are_done_in_place() {
+        // clzero zeroes the line of rax.
+        #[repr(C, align(64))]
+        struct Lines([u8; 192]);
+        let mut lines = Lines([0xEE; 192]);
+        let within = lines.0.as_mut_ptr() as u64 + 64 + 9;
+        let rip = at_page_end(&[0x0f, 0x01, 0xfc]);
+        let (done, context) = illegal_at(rip, |c| c.Rax = within);
+        assert!(done);
+        assert_eq!(context.0.Rip, rip as u64 + 3);
+        assert_eq!(context.0.Rax, within);
+        assert!(lines.0[..64].iter().chain(&lines.0[128..]).all(|&b| b == 0xEE));
+        assert!(lines.0[64..128].iter().all(|&b| b == 0));
+        // monitorx and mwaitx are stepped over.
+        for code in [[0x0f, 0x01, 0xfa], [0x0f, 0x01, 0xfb]] {
+            let rip = at_page_end(&code);
+            let (done, context) = illegal_at(rip, |_| {});
+            assert!(done);
+            assert_eq!(context.0.Rip, rip as u64 + 3);
+        }
+        // insertq xmm1, xmm2, 8, 16: xmm2's low byte into xmm1's bits 16-23.
+        let rip = at_page_end(&[0xf2, 0x0f, 0x78, 0xca, 0x08, 0x10]);
+        let (done, context) = illegal_at(rip, |c| {
+            // SAFETY: the context's XMM registers.
+            let xmm = unsafe { &mut c.Anonymous.FltSave.XmmRegisters };
+            xmm[1].Low = 0x1111_1111_1111_1111;
+            xmm[2].Low = 0xABCD;
+        });
+        assert!(done);
+        assert_eq!(context.0.Rip, rip as u64 + 6);
+        // SAFETY: as above.
+        assert_eq!(unsafe { context.0.Anonymous.FltSave.XmmRegisters[1].Low }, 0x1111_1111_11CD_1111);
     }
 
     /// `throw;` raises with a null object and a null `ThrowInfo` (the
