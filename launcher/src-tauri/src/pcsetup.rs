@@ -514,7 +514,7 @@ pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
         let lower = name.to_ascii_lowercase();
         if SHIPPED_SHADERS.binary_search(&lower.as_str()).is_ok() {
             audit.vodka_files += 1;
-            if RELEASE_SHADERS.binary_search(&lower.as_str()).is_ok() {
+            if RELEASE_SHADERS.binary_search(&name).is_ok() {
                 audit.release_files += 1;
             }
         } else {
@@ -923,6 +923,8 @@ mod tests {
         config.paths.shader_replace.clear();
         assert!(!RELEASE_SHADERS.is_empty());
         assert!(!RELEASE_SHADERS.contains(&"64ea0f3428db6a24.pixel.dxil"));
+        assert!(SHIPPED_SHADERS.contains(&"6697dff15287e544.compute.dxil"));
+        assert!(!RELEASE_SHADERS.contains(&"6697dff15287e544.compute.dxil"));
         for name in RELEASE_SHADERS {
             fs::write(dir.join(name), b"fixture").unwrap();
         }
@@ -933,6 +935,12 @@ mod tests {
         assert_eq!(check_shader_replace(&config, temp.path()).status, Status::Ok);
 
         fs::remove_file(dir.join(RELEASE_SHADERS[0])).unwrap();
+        let check = check_shader_replace(&config, temp.path());
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("1 missing"));
+        assert!(check.fix.is_none());
+
+        fs::write(dir.join(RELEASE_SHADERS[0].to_ascii_uppercase()), b"fixture").unwrap();
         let check = check_shader_replace(&config, temp.path());
         assert_eq!(check.status, Status::Warn);
         assert!(check.detail.contains("1 missing"));

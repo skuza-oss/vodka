@@ -11,7 +11,7 @@ const RETIRED: &[&str] = &[
     // Issue #109 / #123 / #31 / #63 / #80: orphaned foliage pixel replacements (paired with the
     // retired mesh shaders above) plus hand-written graphics-stage replacements whose constant-row
     // user-data cbuffer reads bypass the #2811 NVIDIA USER_ZERO fix (black objects, red foliage
-    // flicker, and tree model swapping on NVIDIA). Compute replacements remain active.
+    // flicker, and tree model swapping on NVIDIA).
     "64ea0f3428db6a24.pixel",
     "6539386abadf88c7.pixel",
     "43e24028d4a1faef.pixel",
@@ -25,4 +25,6 @@ const RETIRED: &[&str] = &[
     "72c739b61097456d.vertex",
     "f841ad74ec6e7367.mesh",
     "5bd95fdec765c0d6.mesh",
+    // #663, #675: the 0.6.0 local light march leaves bright blocks in nightclub fog.
+    "6697dff15287e544.compute",
 ];
