@@ -15222,6 +15222,14 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x1002)
     }
 
+    /// Whether the host adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).
+    pub(crate) fn is_discrete_nvidia(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
+    }
+
     /// The host adapter's dedicated video memory in bytes (its physical
     /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
     /// budget this does not move with other processes or `--card-budget`.
