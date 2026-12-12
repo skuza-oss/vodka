@@ -2242,6 +2242,7 @@ fn workers() -> bool {
         for i in 0..while_held {
             let spawned = std::thread::Builder::new()
                 .name(format!("larp-pipelines-{i}"))
+                .stack_size(super::worker_stack_size())
                 .spawn(move || {
                     crate::host::disable_thread_power_throttling();
                     // Its blobs wait for room in the writers' queue; a

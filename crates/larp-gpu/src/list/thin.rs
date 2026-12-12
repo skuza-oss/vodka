@@ -724,7 +724,12 @@ fn start() {
                 recording.run_guarded();
             }
         };
-        if let Err(e) = std::thread::Builder::new().name(format!("larp-list-{i}")).spawn(worker) {
+        // A pipeline a draw waits for can be made on this thread
+        // (`make_here`): translation and the driver's compile on its stack.
+        let thread = std::thread::Builder::new()
+            .name(format!("larp-list-{i}"))
+            .stack_size(crate::pipeline::worker_stack_size());
+        if let Err(e) = thread.spawn(worker) {
             tracing::warn!(error = %e, "deferred lists: a thread less to translate them");
         }
     }

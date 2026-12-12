@@ -1228,6 +1228,25 @@ pub fn compile_slots(max: usize) -> usize {
     make::effective_compile_slots(max, crate::host::available_commit_headroom())
 }
 
+/// The stack of a thread of ours that translates shaders and makes
+/// pipelines: the deferred lists' translators (`crate::list`), which make
+/// a pipeline a draw waits for themselves (`make::make_here`), the
+/// pipeline workers, and an offline translation's. A translator overflowed
+/// Rust's default 2 MiB while pipelines were being made (#481: "thread
+/// 'larp-list-5' has overflowed its stack"). 8 MiB, or
+/// `LARP_WORKER_STACK_MB` (2 to 64), read once. Only reserved: the pages
+/// a thread touches are committed.
+pub fn worker_stack_size() -> usize {
+    static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| worker_stack_from(std::env::var("LARP_WORKER_STACK_MB").ok().as_deref()))
+}
+
+/// [`worker_stack_size`] for `LARP_WORKER_STACK_MB` set to `mb`.
+fn worker_stack_from(mb: Option<&str>) -> usize {
+    let mb = mb.and_then(|v| v.trim().parse::<usize>().ok()).map_or(8, |v| v.clamp(2, 64));
+    mb << 20
+}
+
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();
@@ -1392,5 +1411,25 @@ mod shed_tests {
         assert_eq!(u.shed_dxil_if_safe_with(false, true, &reload), None);
         assert!(u.translated().unwrap().dxil.lock().unwrap().is_some());
         rebalance(u.translated().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::worker_stack_from;
+
+    #[test]
+    fn worker_stack_defaults_to_8_mib_and_clamps_the_variable() {
+        const MIB: usize = 1 << 20;
+        assert_eq!(worker_stack_from(None), 8 * MIB);
+        assert_eq!(worker_stack_from(Some("")), 8 * MIB);
+        assert_eq!(worker_stack_from(Some("big")), 8 * MIB);
+        assert_eq!(worker_stack_from(Some("-4")), 8 * MIB);
+        assert_eq!(worker_stack_from(Some("16")), 16 * MIB);
+        assert_eq!(worker_stack_from(Some(" 32 ")), 32 * MIB);
+        assert_eq!(worker_stack_from(Some("0")), 2 * MIB);
+        assert_eq!(worker_stack_from(Some("1")), 2 * MIB);
+        assert_eq!(worker_stack_from(Some("64")), 64 * MIB);
+        assert_eq!(worker_stack_from(Some("4096")), 64 * MIB);
     }
 }

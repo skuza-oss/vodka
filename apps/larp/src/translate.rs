@@ -830,11 +830,17 @@ fn open_host<H>(pipelines: bool, make: impl FnOnce() -> Result<H, String>) -> Re
     pipelines.then(make).transpose().map_err(anyhow::Error::msg)
 }
 
-/// Runs `work` on `threads` threads at once, each given the one `host`.
+/// Runs `work` on `threads` threads at once, each given the one `host`,
+/// with the stack a run's translating threads have
+/// (`larp_gpu::pipeline::worker_stack_size`).
 fn pool<H: Sync>(threads: usize, host: Option<&H>, work: impl Fn(Option<&H>) + Sync) {
+    let stack = larp_gpu::pipeline::worker_stack_size();
     std::thread::scope(|s| {
         for _ in 0..threads {
-            s.spawn(|| work(host));
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn_scoped(s, || work(host))
+                .expect("failed to spawn thread");
         }
     });
 }
