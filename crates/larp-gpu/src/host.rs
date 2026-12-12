@@ -14255,7 +14255,9 @@ impl Meter {
                     tracing::info!(
                         width = size >> 32,
                         height = size as u32,
-                        dlss_ratio = ?crate::dlss::render_ratio(),
+                        selected_dlss_ratio = ?crate::dlss::render_ratio(),
+                        render_and_output = ?crate::dlss::last_sizes(),
+                        ray_reconstruction = %crate::rr::status(),
                         frame_warp = crate::framewarp::active(),
                         dynamic_mfg = crate::streamline::dynamic(),
                         "frame budget: warming up for 15 seconds"
@@ -14265,7 +14267,14 @@ impl Meter {
                         crate::dlssfg::dlss_generation_requested(),
                     ));
                 } else if let Some(window) = &mut self.bench {
-                    window.measured_frame(crate::frame::current(), dt_us, output);
+                    window.measured_frame(
+                        crate::frame::current(),
+                        dt_us,
+                        output,
+                        crate::dlss::last_sizes(),
+                        crate::rr::evaluations(),
+                        crate::rt::build_activity(),
+                    );
                 }
             }
             let thresh = hitch_threshold_us();
@@ -14799,13 +14808,16 @@ impl Host {
             // its own, one whose last flight has finished or a new one.
             let mut air = 0;
             let slot = if late() && !read_now {
-                static AUTO: OnceLock<bool> = OnceLock::new();
+                static LIMIT: OnceLock<Option<PresentLimit>> = OnceLock::new();
                 let mut finished = FINISHED.load(Ordering::Acquire);
-                if *AUTO.get_or_init(|| {
-                    std::env::var("LARP_PRESENT_LIMIT")
-                        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto"))
+                if let Some(limit) = *LIMIT.get_or_init(|| {
+                    PresentLimit::parse(&std::env::var("LARP_PRESENT_LIMIT").unwrap_or_default())
                 }) {
-                    while let Some(target) = present_wait_target(&p.ahead, started(), finished) {
+                    let reflex = limit == PresentLimit::Reflex
+                        && !xefg
+                        && inline.is_none()
+                        && crate::reflex::standalone_active();
+                    while let Some(target) = present_wait_target(&p.ahead, started(), finished, reflex) {
                         relay_wait(WHY_MOST, |_| FINISHED.load(Ordering::Acquire) >= target);
                         finished = FINISHED.load(Ordering::Acquire);
                     }
@@ -15125,9 +15137,27 @@ impl Host {
     }
 }
 
-fn present_wait_target<T>(ahead: &[(T, u64)], started: u64, finished: u64) -> Option<u64> {
-    // Allow two presents while the backlog fits in two submissions, one otherwise.
-    let limit = if started.saturating_sub(finished) > 2 {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresentLimit {
+    Auto,
+    Reflex,
+}
+
+impl PresentLimit {
+    fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        if value.eq_ignore_ascii_case("auto") {
+            Some(Self::Auto)
+        } else if value.eq_ignore_ascii_case("reflex") {
+            Some(Self::Reflex)
+        } else {
+            None
+        }
+    }
+}
+
+fn present_wait_target<T>(ahead: &[(T, u64)], started: u64, finished: u64, reflex: bool) -> Option<u64> {
+    let limit = if reflex || started.saturating_sub(finished) > 2 {
         1
     } else {
         2
@@ -15146,10 +15176,24 @@ fn present_wait_target<T>(ahead: &[(T, u64)], started: u64, finished: u64) -> Op
 #[test]
 fn auto_present_waits_only_for_the_oldest_pending_present() {
     let slots = [((), 12), ((), 11)];
-    assert_eq!(present_wait_target(&slots, 12, 10), Some(11));
-    assert_eq!(present_wait_target(&slots, 13, 11), None);
-    assert_eq!(present_wait_target(&slots, 20, 11), Some(12));
-    assert_eq!(present_wait_target(&slots, 20, 12), None);
+    assert_eq!(present_wait_target(&slots, 12, 10, false), Some(11));
+    assert_eq!(present_wait_target(&slots, 13, 11, false), None);
+    assert_eq!(present_wait_target(&slots, 20, 11, false), Some(12));
+    assert_eq!(present_wait_target(&slots, 20, 12, false), None);
+}
+
+#[test]
+fn reflex_present_limit_is_opt_in_and_falls_back_to_auto() {
+    assert!(PresentLimit::parse("").is_none());
+    assert!(PresentLimit::parse("1").is_none());
+    assert!(PresentLimit::parse(" AUTO ") == Some(PresentLimit::Auto));
+    assert!(PresentLimit::parse(" Reflex ") == Some(PresentLimit::Reflex));
+    let slots = [((), 12), ((), 11)];
+    assert_eq!(present_wait_target(&slots, 12, 10, true), Some(11));
+    assert_eq!(present_wait_target(&slots, 12, 11, true), Some(12));
+    assert_eq!(present_wait_target(&slots, 12, 12, true), None);
+    assert_eq!(present_wait_target(&slots, 12, 11, false), None);
+    assert_eq!(present_wait_target(&slots, 14, 11, false), Some(12));
 }
 
 /// A visible top-level window of this process: the one the title made, if

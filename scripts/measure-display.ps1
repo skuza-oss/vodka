@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory, Position = 0)]
     [string]$Csv,
-    [string]$Application = 'vodka.exe'
+    [string]$Application = 'vodka.exe',
+    [ValidateRange(1, 1000)]
+    [int]$TargetFps = 120
 )
 $ErrorActionPreference = 'Stop'
 $rows = @(Import-Csv -LiteralPath $Csv | Where-Object { $_.Application -eq $Application })
@@ -38,6 +40,17 @@ foreach ($group in ($rows | Group-Object -Property ProcessID, SwapChainAddress))
     $reported++
     $clicks = @(Get-PositiveTimes $frames 'MsClickToPhotonLatency' | Sort-Object)
     $durations = $times | Measure-Object -Sum -Maximum
+    $overBudget = 0
+    $hitches = 0
+    foreach ($ms in $times) {
+        if ($ms * $TargetFps -gt 1000) { $overBudget++ }
+        if ($ms * $TargetFps -gt 2000) { $hitches++ }
+    }
+    $low = if ($times.Count -ge 100) {
+        $count = [int][math]::Ceiling($times.Count / 100)
+        $tail = $times | Select-Object -Last $count | Measure-Object -Average
+        [math]::Round(1000 / $tail.Average, 2)
+    }
     $types = if ($columns -contains 'FrameType') {
         ($frames | Group-Object FrameType | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ', '
     }
@@ -49,6 +62,10 @@ foreach ($group in ($rows | Group-Object -Property ProcessID, SwapChainAddress))
         ExcludedRows = $frames.Count - $times.Count
         Seconds = [math]::Round($durations.Sum / 1000, 3)
         ObservedFPS = [math]::Round(1000 * $times.Count / $durations.Sum, 2)
+        DisplayTargetFPS = $TargetFps
+        OverTargetBudget = $overBudget
+        OverTwoTargetTicks = $hitches
+        Low1PercentFPS = $low
         MedianMs = Get-PercentileMs $times 0.5
         P95Ms = Get-PercentileMs $times 0.95
         P99Ms = Get-PercentileMs $times 0.99

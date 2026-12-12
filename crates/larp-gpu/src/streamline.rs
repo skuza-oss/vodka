@@ -38,7 +38,7 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -946,7 +946,6 @@ static REFUSED_DRS: AtomicBool = AtomicBool::new(false);
 pub(crate) fn drs_available() -> bool {
     !REFUSED_DRS.load(Relaxed)
 }
-static VRAM: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn ui_available() -> bool {
     !REFUSED_UI.load(Relaxed)
@@ -958,11 +957,6 @@ pub(crate) fn current_mode() -> Mode {
 
 pub(crate) fn dynamic() -> bool {
     current_mode().id == Mode::DYNAMIC
-}
-
-pub(crate) fn fg_reserve() -> u64 {
-    // DXGI already includes resident allocations. Allow a small margin for transients.
-    (VRAM.load(Relaxed) / 8).min(256 << 20)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1070,7 +1064,7 @@ pub(crate) fn configure(on: bool, count: u32, ui: bool) -> Option<u32> {
             }
             GIVEN.store(key, Relaxed);
             if !on {
-                VRAM.store(0, Relaxed);
+                crate::cardmem::FG_RESERVE.store(0, Relaxed);
             }
             if on {
                 tracing::info!(
@@ -1169,7 +1163,8 @@ pub(crate) fn read_state(layout: Option<Layout>) -> Option<(u32, u32, u32)> {
     if dlssg_result_ok(result) {
         SUPPORTS_DYNAMIC.store(state.is_dynamic_mfg_supported == 1, Relaxed);
         if layout.is_some() {
-            VRAM.store(state.estimated_vram_usage_in_bytes, Relaxed);
+            let reserve = (state.estimated_vram_usage_in_bytes / 8).min(256 << 20);
+            crate::cardmem::FG_RESERVE.store(reserve, Relaxed);
             tracing::info!(estimated_mb = state.estimated_vram_usage_in_bytes >> 20, "DLSS-G VRAM estimate");
         }
         if result == RESULT_WARN_OUT_OF_VRAM {
@@ -1195,7 +1190,7 @@ pub(crate) fn read_state(layout: Option<Layout>) -> Option<(u32, u32, u32)> {
         Some((state.status, state.num_frames_actually_presented, state.num_frames_to_generate_max))
     } else {
         if layout.is_some() {
-            VRAM.store(0, Relaxed);
+            crate::cardmem::FG_RESERVE.store(0, Relaxed);
         }
         said("slDLSSGGetState", result);
         None

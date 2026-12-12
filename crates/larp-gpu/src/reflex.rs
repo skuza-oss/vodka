@@ -400,11 +400,20 @@ fn pacing_enabled() -> bool {
 }
 
 fn pacing() -> bool {
-    pacing_enabled()
-        && GIVEN.load(Relaxed) != Mode::Off as u8
-        && !crate::xefg::on()
-        && crate::dlssfg::generated_each() == 0
-        && !crate::dlssfg::dlss_wanted()
+    pacing_enabled() && GIVEN.load(Relaxed) != Mode::Off as u8 && without_frame_generation()
+}
+
+fn without_frame_generation() -> bool {
+    !crate::xefg::on() && crate::dlssfg::generated_each() == 0 && !crate::dlssfg::dlss_wanted()
+}
+
+pub(crate) fn standalone_active() -> bool {
+    // Streamline accepts Off for markers, so ACTIVE alone does not imply low latency.
+    standalone_mode(ACTIVE.load(Relaxed), GIVEN.load(Relaxed), without_frame_generation())
+}
+
+fn standalone_mode(accepted: bool, mode: u8, no_fg: bool) -> bool {
+    accepted && no_fg && (mode == Mode::On as u8 || mode == Mode::Boost as u8)
 }
 
 #[derive(Default)]
@@ -689,6 +698,16 @@ pub(crate) fn line() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_reflex_requires_an_accepted_mode_without_frame_generation() {
+        assert!(!standalone_mode(true, NONE, true));
+        assert!(!standalone_mode(true, Mode::Off as u8, true));
+        assert!(!standalone_mode(false, Mode::On as u8, true));
+        assert!(!standalone_mode(true, Mode::On as u8, false));
+        assert!(standalone_mode(true, Mode::On as u8, true));
+        assert!(standalone_mode(true, Mode::Boost as u8, true));
+    }
 
     #[test]
     fn ticks_share_one_sleep_until_a_present_or_mode_change() {
