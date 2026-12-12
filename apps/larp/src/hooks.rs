@@ -1006,7 +1006,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
     larp_hle::reflex::tick_begin();
-    let result = original(state);
+    let result = larp_hle::modules::waits::simulation_tick(|| original(state));
     larp_hle::reflex::tick_end();
     result
 }

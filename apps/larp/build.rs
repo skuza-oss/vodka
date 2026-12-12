@@ -99,9 +99,19 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+fn compile(
+    dxc: &Path,
+    from: &Path,
+    to: &Path,
+    profile: &str,
+    wave_match: bool,
+) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
-    let run = Command::new(dxc)
+    let mut command = Command::new(dxc);
+    if wave_match && profile == "cs_6_6" {
+        command.arg("-DLARP_WAVE_MATCH=1");
+    }
+    let run = command
         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
         .arg(from)
         .arg("-Fo")
@@ -118,7 +128,15 @@ fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
-    let out = repo.join("target").join("shader-replace");
+    println!("cargo:rerun-if-env-changed=VODKA_WAVE_MATCH");
+    let wave_match = std::env::var("VODKA_WAVE_MATCH").as_deref() == Ok("1");
+    // Keep the two DXIL sets separate so a flag change cannot reuse stale binaries.
+    let folder = if wave_match {
+        "shader-replace-wave"
+    } else {
+        "shader-replace"
+    };
+    let out = repo.join("target").join(folder);
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
@@ -135,7 +153,7 @@ fn replacements() {
         .open(repo.join("target").join("shader-replace.lock"))
         .expect("open shader replacement build lock");
     guard.lock().expect("lock shader replacement outputs");
-    let mut include = None;
+    let mut include = modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"));
     newest_include(&shaders, &mut include);
     let mut compiler: Option<PathBuf> = None;
     let mut failed: Vec<String> = Vec::new();
@@ -166,7 +184,13 @@ fn replacements() {
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
         }
-        if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, profile) {
+        if let Err(e) = compile(
+            compiler.get_or_insert_with(dxc),
+            path,
+            &to,
+            profile,
+            wave_match,
+        ) {
             failed.push(e);
         }
     }
