@@ -1,0 +1,508 @@
+# Hand-authored Simplified Chinese overlay translations. English source text	Chinese display text
+ Its most is {}x.	 最高支持 {} 倍。
+(off)	（已禁用）
+(unbound)	未绑定
+0.1% low	0.1% 低帧
+1 level down	降低一级
+1% low	1% 低帧
+1-button LS + RS press simultaneously.	同时按下左右摇杆，一键触发。
+1:1 native mouse sensitivity (rad/count). Hotkeys: [ / ] adjust live.	原生鼠标瞄准灵敏度（弧度/计数）。按 [ 或 ] 实时调整。
+2 levels down	降低两级
+A frame rate the title keeps beside the cap; no reader of it was found.	游戏另存的目标帧率；尚未发现实际读取它的代码。
+A second sharpening strength, of the advanced part; no reader of it was found.	高级设置中的另一项锐化强度；尚未发现实际读取它的代码。
+Active ({used} upscalings, {fell} SR fallbacks).	已启用（{used} 次重建，{fell} 次回退）。
+Active: HDR10 (paper white {:.0} nits).	已启用 HDR10（纸白亮度 {:.0} 尼特）。
+Aim / Left Trigger	瞄准/左扳机
+Aim and speed vignette	瞄准与高速移动暗角
+Aim sensitivity	瞄准灵敏度
+AimSensitivity -> {v:.4} ({})	瞄准灵敏度 → {v:.4}（{}）
+Aircraft Yaw Left (X)	飞机向左偏航
+Aircraft Yaw Right (B)	飞机向右偏航
+Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens.	立即生效并保存。F5 步行模式，F6 鼠标锁定，F8 视角回正，[ / ] 调整灵敏度。
+Asynchronous compute	异步计算
+Auto-Sprint (Optional)	自动冲刺（可选）
+Back / Brake (LS Down)	后退/刹车（左摇杆下）
+Backspace	退格
+Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.	无边框模式铺满屏幕，支持快速 Alt+Tab；窗口模式可拖动并带边框。Alt+Enter 可随时切换。
+Bound {} -> {name} ({}).	已绑定 {} → {name}（{}）。
+Button prompts	按键提示样式
+CPU	处理器
+Camera / Map (View)	镜头/地图
+CapsLock	大写锁定
+Cleared {} (saved {}).	已清除 {}（已保存至 {}）。
+Cleared {}, could not save ({e}).	已清除 {}，但保存失败（{e}）。
+Compiling pipelines	正在编译管线
+Controls	控制
+Could not bind {} -> {name} ({e}).	无法绑定 {} → {name}（{e}）。
+Could not reset bindings.ini ({e}).	无法重置 bindings.ini（{e}）。
+Could not save bindings.ini ({e}).	无法保存 bindings.ini（{e}）。
+Cover / Car Fire (RB)	掩体/车内射击（RB）
+Crouch / Horn (LS)	蹲伏/喇叭（LS）
+Crowd density	人群密度
+Crowd density hooks are unavailable for this build.	此游戏版本尚未适配人群密度设置。
+Cycle camera distance or open map in aircraft.	切换镜头距离，或在飞机中打开地图。
+D-Pad Down	方向键下
+D-Pad Down / Quick Navigation.	方向键下：快速导航。
+D-Pad Left	方向键左
+D-Pad Left / Vehicle Menu.	方向键左：车辆菜单。
+D-Pad Right / Context Interact / Partner Menu.	方向键右：情境互动或同伴菜单。
+D-Pad Right / Interact	方向键右/互动
+D-Pad Up (Phone)	方向键上/手机
+D-Pad Up / Cellphone.	方向键上：打开手机。
+DLSS answers.	DLSS 已就绪。
+DLSS generates {count} to each frame ({}x); Streamline shows and paces them.	DLSS 每帧补 {count} 帧（{} 倍），由 Streamline 控制显示节奏。
+DLSS sharpener	DLSS 锐化算法
+Damage models	损坏模型
+Damage models of vehicles and objects.	控制车辆和物体的损坏模型。
+Dark screen edges	屏幕边缘变暗
+Decal quality	贴花质量
+Decoration texture shift	装饰纹理降级
+Deep surface quality	可变形地表质量
+Default: {}. Applies immediately and saves to bindings.ini.	默认：{}。立即生效并保存至 bindings.ini。
+Depth of field	景深
+Desired frame rate	预期帧率
+Detail bias of vehicles.	调整车辆的细节等级偏移。
+Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.	每帧对应的显示器刷新次数。仅在帧率上限为 0 时决定实际帧率。
+Distance scale of grass detail.	调整草地细节的显示距离比例。
+Distance scale of object detail.	调整物体细节的显示距离比例。
+Down	下方向键
+Draw distance scale	绘制距离比例
+Driving Handbrake (A)	驾驶手刹
+Enter	回车
+Enter / Exit Vehicle (Y)	上下车（Y）
+Experimental NVIDIA Reflex 2 Frame Warp (requires nvngx_latewarp.dll in dlss/ or streamline/). Warps each HUDless 3D frame to your latest camera aim right before display while keeping the HUD unwarped. Best in 1st-person at high FPS without Frame Gen. Off by default.	显示前按最新瞄准方向调整三维画面，保留 HUD。需 latewarp 运行库，适合高帧率第一人称。
+Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.	实验功能，仅限游戏 1.0.2.1。关闭后移除瞄准或高速移动时的暗角及曝光变化。
+Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.	实验功能，效果尚不完整。关闭后移除上下及两侧暗边；若出现方块，请重新开启。
+Experimental. Off: no depth-of-field blur, everything stays in focus.	实验功能。关闭后不再模拟景深模糊，远近物体均保持清晰。
+Experimental. Off: skips heat shimmer distortion while keeping sky and atmosphere intact.	实验功能。关闭热浪造成的画面扭曲，保留天空和大气效果。
+Experimental. Off: the corners of the picture are not darkened (the final pass runs a little slower).	实验功能。关闭后画面四角不再变暗，但最终合成阶段可能稍慢。
+FSR answers.	FSR 已就绪。
+FSR generates {count} to each frame ({}x), by {}.	FSR 每帧补 {count} 帧（{} 倍），版本 {}。
+FSR {v} answers.	FSR {v} 已就绪。
+FSR's own sharpening (RCAS).	使用 FSR 自带的 RCAS 锐化。
+Fell back to DLSS SR after driver refusals.	驱动拒绝光线重建，已回退至 DLSS 超分辨率。
+File: {}	文件：{}
+First-person view	第一人称视角
+Fixed by {var} in the environment: not changed here.	由环境变量 {var} 指定，无法在此修改。
+Fixed by {var}={text} in the environment; the file's value is not used.	由环境变量 {var}={text} 指定，配置文件中的值不生效。
+Focus / Special (LS+RS)	专注/特殊能力
+Frame generation	帧生成倍率
+Frame generator	帧生成技术
+Frame-rate cap	帧率上限
+Frames a second the title aims for: the frame interval it asks for and the least step of its game clock.	游戏的目标帧率，同时影响帧间隔和游戏时钟的最小步长。
+Fur display quality	毛皮显示质量
+GPU	显卡
+Gamma	伽马
+Given to the driver at the title's next frame.	将在游戏下一帧提交给驱动。
+Global illumination quality	全局光照质量
+Graphics quality preset	画质预设
+Grass detail distance	草地细节距离
+Grass shadows	草地阴影
+HDR10 output (BT.2020 PQ). Requires Windows HDR turned on for your display; falls back cleanly to SDR otherwise.	HDR10 输出（BT.2020 PQ）。需先开启 Windows HDR，否则使用 SDR。
+Hair memory budget	毛发显存预算
+Hair simulation quality	毛发模拟质量
+Heat haze	热浪扭曲
+Height of the water reflection.	设置水面反射图像的高度。
+Height-map shadow quality	高度图阴影质量
+High-detail vehicles	高细节车辆数量
+Highest texture quality of people's props.	设置人物道具纹理的最高质量。
+Highest texture quality of people.	设置人物纹理的最高质量。
+Highest texture quality of vehicles.	设置车辆纹理的最高质量。
+Highest texture quality of weapons.	设置武器纹理的最高质量。
+Hold under NativeAim=1 for a steady 360-degree Right Stick with mouse (hotwiring/lockpicking/fishing).	按住后用鼠标模拟完整右摇杆，适用于接线、开锁、钓鱼等小游戏。
+Imposter quality	远景替身质量
+Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).	键鼠已禁用：请检查 LARP_MNK、Enabled 和 bindings.ini 格式。
+Intel XeSS frame generation is on (chosen at startup){cap_note}, waiting for the upscaler's frames; these entries count in a run without it.	Intel XeSS 帧生成已开启，等待超分辨率画面{cap_note}。
+Intel XeSS {version} {shown}x generates (chosen at startup){cap_note}; these entries count in a run without it.	Intel XeSS {version} 正以 {shown} 倍补帧（启动时选择）{cap_note}。
+Invert Y	反转垂直视角
+Invert vertical 1:1 mouse aiming.	反转鼠标瞄准时的垂直方向。
+InvertY -> {} ({})	反转垂直视角 → {}（{}）
+Jump / Melee (X)	跳跃/近战（X）
+Keyboard Right Stick down fallback (hotwiring/lockpicking).	用键盘模拟右摇杆下，用于接线或开锁。
+Keyboard Right Stick left fallback (hotwiring/lockpicking).	用键盘模拟右摇杆左，用于接线或开锁。
+Keyboard Right Stick right fallback (hotwiring/lockpicking).	用键盘模拟右摇杆右，用于接线或开锁。
+Keyboard Right Stick up fallback (hotwiring/lockpicking; yields W/S back to Left Stick in vehicles).	用键盘模拟右摇杆上，用于接线或开锁；车辆中 W/S 仍控制左摇杆。
+Keyboard driving	键盘驾驶
+KeyboardDriving -> {} ({})	键盘驾驶 → {}（{}）
+Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).	启用键盘驾驶时为陆地载具手刹；船只仍使用空格跳跃。
+Left	左方向键
+Left stick left.	向左推动左摇杆。
+Left stick right.	向右推动左摇杆。
+Left trigger (aim on foot, throttle down in aircraft).	步行为瞄准，飞行时减少油门。
+Left/Right choose   A/Enter set   B/Esc cancel	左右选择   A/Enter 确定   B/Esc 取消
+Lens flare resolution shift	镜头光晕分辨率
+Lets the title run work on its asynchronous compute queue.	允许游戏使用异步计算队列。
+Lets the title use its transfer queues.	允许游戏使用传输队列。
+Light through thin surfaces	薄表面透光
+Lighting quality	光照质量
+Live Mouse & Keyboard (set in-game Controls preset to Classic).	键鼠设置实时生效；游戏控制方案请选“经典”。
+Local shadow quality	局部光源阴影
+Long shadows	长阴影
+Long shadows.	控制长阴影效果。
+Longest blur, the limit of the motion blur's length (the title's default is 16).	限制动态模糊的最大长度，游戏默认值为 16。
+Look Behind (RS)	向后看（RS）
+Map multisampling	地图多重采样
+Memory budget of hair on the card.	调整毛发可用的显存预算。
+Mirror quality	镜面反射质量
+Motion blur	动态模糊
+Motion blur limit	动态模糊长度上限
+Motion blur scale	动态模糊强度
+Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax).	键鼠未启用，请检查 Enabled=1 和 bindings.ini 格式。
+Mouse -> Right Stick	鼠标模拟右摇杆
+Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).	鼠标模拟右摇杆的速度，用于武器轮盘和按住 Alt 时的右摇杆操作。
+Mouse1	鼠标左键
+Mouse2	鼠标右键
+Mouse3	鼠标中键
+Mouse4	鼠标侧键 1
+Mouse5	鼠标侧键 2
+Move / Gas (LS Up)	前进/油门（左摇杆上）
+Move backward on foot, brake/reverse in vehicles when KeyboardDriving=1.	步行后退；启用键盘驾驶后为刹车或倒车。
+Move forward on foot, accelerate in vehicles when KeyboardDriving=1.	步行前进；启用键盘驾驶后为车辆加速。
+Multisampling of the map.	控制地图的多重采样抗锯齿。
+NVIDIA Reflex 2 (NGX) | {gpu_us} us GPU | input age {age:.1} ms | {deg:.2} deg	Reflex 2：GPU {gpu_us} 微秒，输入 {age:.1} ms，角度 {deg:.2} 度
+NVIDIA Reflex 2 (calibrating camera...)	NVIDIA Reflex 2（镜头校准中…）
+Native PC actions	原生电脑操作
+Native PC camera shoulder swap while aiming on foot without jumping (requires NativeActions=1).	步行瞄准时切换镜头肩侧，不触发跳跃。需要开启原生电脑操作。
+Native PC car/boat drive-by aim without braking or opening Weapon Wheel (requires NativeActions=1).	在车辆或船内瞄准，不触发刹车或武器轮盘。需要开启原生电脑操作。
+Native PC headlights toggle in cars without ducking (requires NativeActions=1).	原生车灯开关，不触发低头动作。需要开启原生电脑操作。
+Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).	瞄准时快速投掷，或引爆爆炸物。需要开启原生电脑操作。
+Native PC underwater dive key while swimming (requires NativeActions=1).	游泳时下潜。需要开启原生电脑操作。
+NativeActions -> {} ({})	原生电脑操作 → {}（{}）
+Needs the layer's upscaler (DLSS or FSR) on.	需要先开启兼容层的 DLSS 或 FSR 超分辨率。
+No hooks for this build: the title's settings are not changed.	当前游戏版本缺少对应适配，无法修改此项设置。
+Not there: {why}.	不可用：{why}。
+Object detail distance	物体细节距离
+Off (DLSS Super Resolution active).	已关闭；DLSS 超分辨率正常运行。
+Off (DLSS filter: {}).	已关闭（DLSS 滤镜：{}）。
+On (waiting for G-buffer pass).	已开启，等待几何缓冲阶段。
+On-screen icon style: auto (PC key caps with bindings.ini), keys, xbox, or playstation.	选择自动、键盘、Xbox 或 PlayStation 提示。自动模式按当前键位显示键盘图标。
+Open pause menu.	打开暂停菜单。
+Optional Auto-Sprint mode: tap (auto-tap A), holda (hold A), click/hold (LS for Standard FPS).	可选自动冲刺方式：连按 A、按住 A、点按或按住左摇杆（适用于标准 FPS 控制方案）。
+Optional dedicated sprint key while moving (uses SprintMode: tap/holda/click/hold). Default none since A = Shift, Enter.	移动时使用的独立冲刺键，按冲刺模式模拟操作。默认不绑定。
+Output size the title renders at: its window, its back buffers and the targets sized from the output (the render size is a part of it).	游戏窗口及输出缓冲区的尺寸；实际渲染分辨率由渲染比例决定。
+Parallax occlusion quality	视差遮蔽质量
+Particle quality	粒子质量
+Particle shadows	粒子阴影
+Pause / Menu (Start)	暂停/菜单
+Paused while XeSS frame generation uses Intel XeLL.	XeSS 帧生成正使用 Intel XeLL，Reflex 已暂停。
+People props texture limit	人物道具纹理上限
+People texture limit	人物纹理质量上限
+Picture	画面
+Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.	在每个真实帧之间补帧。FSR 为 2 倍；XeSS 在 Intel Arc 上最高 4 倍，需要开启超分辨率。
+Press any keyboard key or Mouse1..Mouse5 to bind. Esc cancels; Delete clears.	按键盘按键或鼠标键 1 至 5 进行绑定。Esc 取消，Delete 清除。
+Press key or Mouse1-5   Esc cancel   Delete clear	按键盘或鼠标键绑定   Esc 取消   Delete 清除
+Prompts -> {} (next start, {})	按键提示 → {}（重启生效，{}）
+Quality of decals.	调整弹痕等贴花的质量。
+Quality of deep surfaces (snow, mud, sand that deforms).	调整雪地、泥地和沙地等可变形地表的质量。
+Quality of fur.	调整毛皮的显示质量。
+Quality of grass shadows.	调整草地阴影质量。
+Quality of imposters (flat stand-ins for distant objects).	调整代替远处物体的平面图像质量。
+Quality of light through thin surfaces (leaves, cloth).	调整树叶、布料等薄表面的透光质量。
+Quality of mirror reflections.	调整镜面反射质量。
+Quality of parallax occlusion mapping.	调整视差遮蔽贴图质量。
+Quality of particles.	调整粒子效果质量。
+Quality of reflections.	调整反射质量。
+Quality of shadows of see-through surfaces.	调整半透明表面产生的阴影质量。
+Quality of subsurface scattering (skin and the like).	调整皮肤等材质的次表面散射质量。
+Quality of texture streaming.	调整纹理流式加载质量。
+Quality of the global illumination.	调整全局光照质量。
+Quality of the hair simulation.	调整毛发物理模拟质量。
+Quality of the lighting of volumetric effects.	调整体积效果的光照质量。
+Quality of the lighting of water.	调整水面光照质量。
+Quality of the lighting.	调整光照质量。
+Quality of the ray-tracing structures.	调整光线追踪加速结构的质量。
+Quality of the shadows of local lights.	调整局部光源的阴影质量。
+Quality of the sun's screen-space shadows.	调整太阳的屏幕空间阴影质量。
+Quality of the sun's shadows.	调整太阳产生的阴影质量。
+Quality of the time-of-day effects.	调整随一天中时间变化的画面效果质量。
+Quality of the water simulation.	调整水体物理模拟质量。
+Quality of the water surface wave simulation.	调整水面波浪模拟质量。
+Quality of the world height-map shadows.	调整世界高度图阴影质量。
+Quality of trees.	调整树木质量。
+Quality of volumetric effects (fog, light shafts).	调整体积雾、光柱等效果的质量。
+Quality of water.	调整水面质量。
+Quick Throw / Detonate	快速投掷/引爆
+RAM	内存
+Ray Reconstruction	光线重建
+Ray marching of volumetric effects at an unclamped resolution.	以不受分辨率上限约束的光线步进计算体积效果。
+Ray-traced distant lights	远处灯光光追阴影
+Ray-traced local shadows	局部光源光追阴影
+Ray-traced moving shadows	动态物体光追阴影
+Ray-traced shadows of distant lights.	控制远处灯光的光线追踪阴影。
+Ray-traced shadows of local lights.	调整局部光源的光线追踪阴影。
+Ray-traced shadows of moving objects.	控制移动物体的光线追踪阴影。
+Ray-traced shadows of the sun.	调整太阳的光线追踪阴影。
+Ray-traced sun shadows	太阳光追阴影
+Ray-tracing structure quality	光追结构质量
+Read by the title; their effect on this host is not known.	游戏会读取这些设置，但在电脑上的实际效果尚未确认。
+Read in the title's code.	以下设置的作用已通过游戏代码确认。
+Rebind cancelled.	已取消按键绑定。
+Reflection quality	反射质量
+Reflex 2 Frame Warp (Experimental)	Reflex 2 帧变形（实验）
+Reflex 2 ready	Reflex 2 就绪
+Reload / Cancel (B)	换弹/取消（B）
+Render scale (title's)	游戏渲染比例
+Render size while DLSS or FSR upscales, each side as a part of the output's: native 1.0 (DLAA under DLSS, Native AA under FSR; Series X only, needs the most VRAM), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.	从原生、超高质量到极致性能依次降低内部分辨率。原生仅限 Series X，显存占用最高。
+Requested, but Windows HDR is off on this display (running SDR).	显示器未开启 Windows HDR，目前使用 SDR。
+Reset controls to defaults	恢复默认控制设置
+Reset controls to defaults ({}).	已恢复默认控制设置（{}）。
+Resolution	分辨率
+Resolution of decoration textures, as a power-of-two shift down.	按 2 的幂次降低装饰纹理分辨率。
+Resolution of lens flares, as a power-of-two division of the screen.	按屏幕分辨率除以 2 的幂次设置光晕分辨率。
+Restore all default Mouse & Keyboard settings and bindings in bindings.ini.	恢复 bindings.ini 中所有默认键鼠设置和按键绑定。
+Right	右方向键
+Right Stick Down (Minigame)	右摇杆下（小游戏）
+Right Stick Left (Minigame)	右摇杆左（小游戏）
+Right Stick Right (Minigame)	右摇杆右（小游戏）
+Right Stick Up (Minigame)	右摇杆上（小游戏）
+Right trigger (shoot on foot, throttle up in aircraft).	步行为射击，飞行时增加油门。
+Samples of the screen-space reflection and occlusion.	屏幕空间反射和遮蔽的采样数量。
+Scales ambient pedestrian and scenario spawn density live (0% to 150%) to cut CPU AI and draw load (1.0.2.1).	实时调整路人和场景人物生成密度（0% 至 150%），降低 CPU 负载。仅限 1.0.2.1。
+Scales object and grass detail distances and raises small-object culling below 100% to cut CPU draw calls live.	实时调整物体和草地细节距离。低于 100% 时加强小物体剔除，降低 CPU 绘制负载。
+Scales road and parked vehicle spawn density live (0% to 150%) to cut CPU simulation and draw load (1.0.2.1).	实时调整道路车辆及停放车辆密度（0% 至 150%），降低 CPU 负载。仅限 1.0.2.1。
+Screen-space reflections on water.	控制水面的屏幕空间反射。
+Screen-space samples	屏幕空间采样数
+Scroll wheel cycles weapons on foot and items inside Weapon Wheel (Map zoom and Menus unaffected).	滚轮可切换步行武器及武器轮盘内物品，不影响地图缩放和菜单操作。
+See-through shadow quality	半透明阴影质量
+Sensitivity -> {v:.3} ({})	摇杆灵敏度 → {v:.3}（{}）
+Settings	设置
+Shadows of particles.	控制粒子产生的阴影。
+Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.	RCAS 可抑制振铃并降噪（默认）；CAS 增强局部对比度。可实时切换。
+Sharpening strength (adv.)	高级锐化强度
+Sharpening strength for the upscaled picture (off to 1.0): runs AMD RCAS or CAS under DLSS, FSR's own RCAS under FSR, none with the title's own upscaler.	锐化强度，范围为关闭至 1。DLSS 使用 RCAS/CAS，FSR 使用自带锐化。
+Shoot / Right Trigger	射击/右扳机
+Size under which small objects are not drawn.	尺寸低于阈值的小物体不会绘制。
+Small object cull size	小物体剔除阈值
+Soft shadows	柔和阴影
+Soft shadows.	调整柔和阴影质量。
+Space	空格
+Sprint / Confirm (A)	冲刺/确定（A）
+Sprint mode	冲刺模式
+SprintMode -> {} ({})	冲刺模式 → {}（{}）
+Stick sensitivity	摇杆模拟灵敏度
+Strafe / Steer Left	左移/向左转向
+Strafe / Steer Right	右移/向右转向
+Streamed textures one or two levels coarser than the title asks for, at every distance: each level down takes about three quarters off the nearest textures' memory on the card. For a card whose memory fills (the VRAM row of the panel, F9).	将流式纹理降低一至两级，缓解显存不足。每降一级，相关纹理显存约减少四分之三。
+Strength of the motion blur, a factor on its length (the title's default is 1).	调整动态模糊长度的倍率，游戏默认值为 1。
+Subsurface scattering	次表面散射
+Sun screen-space shadows	太阳屏幕空间阴影
+Sun shadow quality	太阳阴影质量
+Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.	原生操作：滚轮换武器、H 车灯、G 快速投掷、X 换肩、Ctrl 下潜、鼠标右键车内瞄准。
+Swim Dive (Native)	游泳下潜（原生）
+Switch Shoulder (Aiming)	瞄准时切换肩侧
+Switches to the character's view on foot and while driving. F7 also toggles it. Game build 1.0.2.1 only.	切换步行和驾驶时的第一人称视角，F7 也可切换。仅适用于游戏 1.0.2.1。
+Sync interval	同步间隔
+Taken at the next start.	下次启动时应用。
+Takes effect at once.	立即生效。
+Takes effect at once: the title makes its renderer's resources again.	立即生效，并重新创建游戏的渲染资源。
+Takes effect at the next start ({why}).	下次启动游戏时生效（{why}）。
+Temporal anti-aliasing	时间抗锯齿
+Tessellation	曲面细分
+Tessellation level.	调整曲面细分级别。
+Tessellation of trees.	控制树木曲面细分。
+Tessellation of water.	调整水面曲面细分。
+Texture detail	纹理细节
+Texture detail distance scale, all textures.	调整所有纹理的细节距离比例。
+Texture detail distance scale, buildings.	调整建筑纹理的细节距离比例。
+Texture detail distance scale, distant models.	调整远景模型的纹理距离比例。
+Texture detail distance scale, far models, level 1.	调整第 1 级超远景模型的纹理距离比例。
+Texture detail distance scale, far models, level 2.	调整第 2 级超远景模型的纹理距离比例。
+Texture detail distance scale, far models, level 3.	调整第 3 级超远景模型的纹理距离比例。
+Texture detail distance scale, far models, level 4.	调整第 4 级超远景模型的纹理距离比例。
+Texture detail distance scale, high-detail materials.	调整高细节材质的纹理距离比例。
+Texture detail distance scale, high-detail models without a parent.	调整没有父级的高细节模型的纹理距离比例。
+Texture detail distance scale, high-detail models.	调整高细节模型的纹理距离比例。
+Texture detail distance scale, low-detail materials.	调整低细节材质的纹理距离比例。
+Texture detail distance scale, medium-detail materials.	调整中细节材质的纹理距离比例。
+Texture detail distance scale, objects.	调整物体纹理的细节距离比例。
+Texture detail upgrades the streamer makes a frame at most.	流式加载器每帧最多提升细节的纹理数量。
+Texture distance, HD models	高清模型纹理距离
+Texture distance, all	全部纹理距离
+Texture distance, buildings	建筑纹理距离
+Texture distance, distant	远景纹理距离
+Texture distance, far 1	超远景纹理距离 1
+Texture distance, far 2	超远景纹理距离 2
+Texture distance, far 3	超远景纹理距离 3
+Texture distance, far 4	超远景纹理距离 4
+Texture distance, high mat.	高细节材质距离
+Texture distance, lone HD	独立高清模型距离
+Texture distance, low mat.	低细节材质距离
+Texture distance, medium mat.	中细节材质距离
+Texture distance, objects	物体纹理距离
+Texture level bias	纹理层级偏移
+Texture level bias added by hand (below 0 sharper, above 0 blurrier).	手动调整纹理层级：负值更锐利，正值更模糊。
+Texture quality	纹理质量
+Texture quality; no reader of it was found.	纹理质量选项；尚未发现实际读取它的代码。
+Texture streaming quality	纹理流式加载质量
+Texture upgrades a frame	每帧纹理升级数
+The driver refused the mode.	驱动拒绝了此模式。
+The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.	降低输入延迟。增强模式还会维持显卡高频率。仅适用于 NVIDIA 显卡。
+The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).	调整画面伽马。游戏默认值为 15，对应约 2.4。
+The title's graphics preset number; no reader of it was found.	游戏的画质预设编号；尚未发现实际读取它的代码。
+The title's motion blur.	开启或关闭游戏的动态模糊效果。
+The title's own render size as a part of the output size; while DLSS or FSR upscales its size is used instead.	游戏自带的内部渲染比例。启用 DLSS 或 FSR 后，以超分辨率模式的比例为准。
+The title's own upscaler is not sharpened.	游戏自带的放大算法不应用此锐化。
+The title's temporal anti-aliasing: 0 turns it off, above 0 on (1 is the title's default).	游戏自带的时间抗锯齿。0 为关闭，大于 0 为开启，游戏默认值为 1。
+This run: {}.	本次运行：{}。
+Time-of-day quality	时段效果质量
+Tinted see-through shadows	半透明彩色阴影
+Tinted shadows of see-through surfaces.	控制半透明表面产生的带色阴影。
+Traffic density	车流密度
+Traffic density hooks are unavailable for this build.	此游戏版本尚未适配车流密度设置。
+Transfer queues	传输队列
+Tree quality	树木质量
+Tree tessellation	树木曲面细分
+Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).	不可用：缺少光线重建运行库，请检查 nvngx_dlssd.dll。
+Untested	实验设置
+Up	上方向键
+Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide	上下移动   左右翻页   A/Enter 修改   B/Esc 关闭   F10 隐藏
+Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide	上下移动  左右翻页  Enter 编辑/绑定  Esc 关闭  F10 隐藏
+Upscaler	超分辨率技术
+Upscaler mode	超分辨率模式
+Upscaler sharpening	超分辨率锐化
+Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll. The title's spatial filters are configured at startup.	使用 DLSS 对光追反射和阴影降噪。需要 nvngx_dlssd.dll，部分滤镜在启动时配置。
+VRAM	显存
+Variable-rate shading	可变速率着色
+Variable-rate shading.	控制可变速率着色。
+Vehicle Drive-By Aim	车内/船内瞄准
+Vehicle Headlights (Native)	车辆灯光（原生）
+Vehicle auto-center	驾驶视角自动回正
+Vehicle detail bias	车辆细节偏移
+Vehicle follow camera: auto (1.5s mouse hold), off (never), or on (stock). F8 cycles live.	驾驶镜头自动回正：自动（鼠标操作后等待 1.5 秒）、关闭或开启。按 F8 实时切换。
+Vehicle texture limit	车辆纹理质量上限
+VehicleAutoCenter -> {} ({})	驾驶视角回正 → {}（{}）
+Vehicles in high detail at once.	同时以高细节显示的车辆数量。
+Vignette	暗角
+Volumetric full resolution	完整分辨率体积效果
+Volumetric lighting quality	体积光照质量
+Volumetrics quality	体积效果质量
+W/S gas/brake, Shift/Ctrl lean, Space handbrake (boats keep jump), Q/E aircraft yaw. F5 toggles.	W/S 油门及刹车，Shift/Ctrl 倾身，空格手刹（船只为跳跃），Q/E 飞机偏航。F5 切换。
+Waits for the title's frame reset.	等待游戏重建画面资源。
+Water lighting quality	水面光照质量
+Water quality	水面质量
+Water reflection height	水面反射高度
+Water reflection width	水面反射宽度
+Water screen-space reflection	水面屏幕空间反射
+Water simulation quality	水体模拟质量
+Water tessellation	水面曲面细分
+Water wave simulation	水面波浪模拟
+Weapon Wheel / Loadout (LB)	武器轮盘（LB）
+Weapon texture limit	武器纹理质量上限
+What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\ beside vodka.exe; takes effect on restart).	DLSS 需 Streamline 及兼容 RTX；FSR 为通用 2 倍。XeSS 需安装对应运行库，切换后重启。
+What upscales the picture: NVIDIA DLSS, or AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), in place of the title's own, which renders at two thirds of the output size (off).	以 DLSS、FSR 或 XeSS 代替游戏自带的放大算法。关闭时使用游戏默认渲染比例。
+Wheel weapon switch	滚轮切换武器
+WheelDown	滚轮向下
+WheelUp	滚轮向上
+WheelWeaponSwitch -> {} ({})	滚轮切换武器 → {}（{}）
+Width of the water reflection.	设置水面反射图像的宽度。
+Window mode	窗口模式
+Xbox A button: sprint/run, swim faster, confirm in menus (Shift + Enter by default).	Xbox A：奔跑、加速游泳、菜单确定。默认 Shift 和 Enter。
+Xbox B button (reload, cancel/back).	Xbox B：换弹、取消或返回。
+Xbox Left Bumper.	Xbox 左肩键：打开武器轮盘。
+Xbox Left Stick click (crouch on foot, horn in vehicles, gear in aircraft).	按下左摇杆：步行蹲伏、车辆鸣笛、飞机起落架。
+Xbox Right Bumper.	Xbox 右肩键：掩体或车内射击。
+Xbox Right Stick click.	按下右摇杆：向后看。
+Xbox X button (jump, climb, boat jump, Auto Drive, Camera 1/2/3 on Hold Down, drive-by weapon switch).	Xbox X：跳跃、攀爬、船只跳跃、自动驾驶、切换镜头或车内武器。
+Xbox Y button.	Xbox Y：进入或离开载具。
+XeSS answers.	XeSS 已就绪。
+XeSS {v} answers.	XeSS {v} 已就绪。
+Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).	启用键盘驾驶时向左偏航；Q 用于偏航时，空格模拟右肩键射击。
+Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).	启用键盘驾驶时向右偏航。默认 E；Delete 可清除绑定。
+[ Press key... ]	[ 请按键… ]
+alias pool, shared	共享别名池
+at once	立即生效
+at once, by the layer	立即由兼容层生效
+at once, by the title's frame reset	立即生效并重建画面资源
+at the next start ({why})	下次启动生效（{why}）
+at the title's frame reset, which the layer asks for	兼容层请求重建画面资源后生效
+auto	自动
+auto (1.5s)	自动（1.5 秒）
+balanced	平衡
+bind scratch, tables	绑定暂存区
+boost	开启并增强
+borderless	无边框
+busiest thread	最忙线程
+calibrating	校准中
+cas	CAS
+click	点按左摇杆
+compiling	编译中
+default	默认
+default ({ours})	默认（{ours}）
+diagnostics	诊断数据
+dlss	DLSS
+environment	环境变量固定
+fed graphics heap	图形提交堆
+fps	帧/秒
+frame generation	帧生成
+frame warp	帧变形
+fsr	FSR
+full	完整
+geometry pieces	几何数据
+heaps' free space	堆空闲空间
+high	高
+hold	按住左摇杆
+holda	按住 A
+input age	输入延迟
+keys	键盘
+linear HDR	线性 HDR
+listening	等待输入
+longest	最长帧
+low	低
+medium	中
+named by no pool	未分类内存池
+native	原生
+next start	重启生效
+no hook of the condition of the settings manager's update	缺少设置管理器更新适配
+no latewarp DLL	缺少运行库
+none	未绑定
+none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset	超分辨率运行库不可用，或缺少画面资源重建适配
+not in effect: the title's band choice is not the layer's on this build	未生效：此游戏版本的纹理层级选择未采用兼容层设置。
+not readied	尚未就绪
+not written to {} ({e})	未能保存至 {}（{e}）
+now	立即生效
+now, resets	立即重建资源
+now: borderless fullscreen	当前：无边框全屏
+now: windowed	当前：窗口模式
+nvngx_latewarp.dll not found (place in dlss/ or streamline/)	未找到 nvngx_latewarp.dll，请放入 dlss 或 streamline 目录。
+off	关闭
+on	开启
+performance	性能
+pipelines	已就绪管线
+playstation	PlayStation
+press Enter	按 Enter
+quality	质量
+ray reconstruction	光线重建
+ray tracing	光线追踪
+rcas	RCAS
+read-backs	回读缓冲区
+rebind	重新绑定
+shared	共享显存
+sharpening	锐化
+streamed textures	流式纹理
+tap	连按 A
+texture objects	纹理对象
+the smaller ones	其他小型内存池
+the title makes its window and back buffers at this size once, at start	游戏仅在启动时按此尺寸创建窗口和缓冲区
+the title queries HDR capability once at startup	游戏仅在启动时检测 HDR
+the title's code is patched for it once, before it runs	对应补丁在游戏运行前应用
+the title's shaders are translated with it once, at start	着色器在启动时根据此设置翻译
+title	游戏默认
+title ({})	游戏默认（{}）
+title memory copies	游戏内存副本
+ultra	极高
+ultra performance	极致性能
+ultra quality	超高质量
+upload, staging	上传暂存区
+warp gpu	变形耗时
+windowed	窗口
+written to {}	已保存至 {}
+xbox	Xbox
+xess	XeSS
+{:>3.0} fps {time:>6} ms	{:>3.0} 帧 {time:>6} ms
+{busy:.0}%  {copied:.0} MB/frame	{busy:.0}%  {copied:.0} MB/帧
+{making} now, {} queued	{making} 编译 / {} 排队
+{} failed: {why}.	{} 失败：{why}。
+{} not there: {why}.	{} 不可用：{why}。
+{} on DLSS's picture ({space}).	{} 正在锐化 DLSS 画面（{space}）。
+{} on DLSS's picture.	{} 正在锐化 DLSS 画面。
+{}: taken at the title's next present.	{}：将在下一帧显示时应用。

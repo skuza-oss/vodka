@@ -243,6 +243,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
+    "LARP_OVERLAY_LANGUAGE",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
@@ -386,6 +387,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_MNK_BINDINGS", bindings);
     }
     child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+    child.env("LARP_OVERLAY_LANGUAGE", &config.language);
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
@@ -1079,6 +1081,33 @@ mod tests {
         );
         assert_eq!(progress("PROGRESS 0/0"), None);
         assert_eq!(progress("containers   10 (1 duplicates skipped)"), None);
+    }
+
+    #[test]
+    fn overlay_language_follows_launcher_without_changing_game_language() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.game_language = "en-US".into();
+        for language in ["en", "zh-CN"] {
+            config.language = language.into();
+            let child = prepare_command(&config, &root, Kind::Play).unwrap();
+            let env: std::collections::HashMap<_, _> = child.get_envs().collect();
+            assert_eq!(env[std::ffi::OsStr::new("LARP_OVERLAY_LANGUAGE")], Some(std::ffi::OsStr::new(language)));
+            assert_eq!(env[std::ffi::OsStr::new("LARP_GAME_LANGUAGE")], Some(std::ffi::OsStr::new("en-US")));
+        }
     }
 
     #[test]

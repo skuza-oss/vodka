@@ -129,7 +129,7 @@ fn rows(c: char) -> [u8; HEIGHT] {
 
 /// The glyph of `c` smoothed to twice its size: `2 * HEIGHT` rows of
 /// `2 * WIDTH` pixels, true where set.
-pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
+fn ascii_glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     let rows = rows(c);
     let at = |x: isize, y: isize| {
         (0..WIDTH as isize).contains(&x)
@@ -172,4 +172,68 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
         }
     }
     out
+}
+
+// Rasterized Noto Sans CJK SC subset (SIL OFL 1.1; locales/OFL.txt), sorted by Unicode scalar.
+const CJK: &[u8] = include_bytes!("zh-font.bin");
+pub(crate) fn pixel_width(c: char) -> usize { if c.is_ascii() { 10 } else { 22 } }
+pub(crate) fn glyph(c: char) -> [[bool; 22]; 18] {
+    let mut out = [[false; 22]; 18];
+    if c.is_ascii() {
+        for (y, row) in ascii_glyph(c).iter().enumerate() { out[y][..10].copy_from_slice(row); }
+        return out;
+    }
+    let entries = CJK.len() / 56;
+    let mut lo = 0;
+    let mut hi = entries;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let at = mid * 56;
+        let code = u16::from_le_bytes([CJK[at], CJK[at + 1]]) as u32;
+        match code.cmp(&(c as u32)) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => {
+                for y in 0..18 {
+                    let row = at + 2 + y * 3;
+                    let bits = u32::from_le_bytes([CJK[row], CJK[row+1], CJK[row+2], 0]);
+                    for x in 0..22 { out[y][x] = bits & (1 << x) != 0; }
+                }
+                return out;
+            }
+        }
+    }
+    for (y, row) in ascii_glyph('?').iter().enumerate() { out[y][..10].copy_from_slice(row); }
+    out
+}
+
+#[cfg(test)]
+mod cjk_tests {
+    use super::*;
+
+    #[test]
+    fn ascii_pixels_are_unchanged() {
+        for c in ' '..='~' {
+            let original = ascii_glyph(c);
+            let extended = glyph(c);
+            for y in 0..18 {
+                assert_eq!(&extended[y][..10], &original[y]);
+                assert!(extended[y][10..].iter().all(|p| !p));
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_glyphs_exist_and_records_are_sorted() {
+        assert_eq!(CJK.len() % 56, 0);
+        let codes: Vec<_> = CJK.chunks_exact(56)
+            .map(|record| u16::from_le_bytes([record[0], record[1]]))
+            .collect();
+        assert!(codes.windows(2).all(|w| w[0] < w[1]));
+        for c in include_str!("locales/zh-CN.tsv").chars().filter(|c| !c.is_ascii()) {
+            assert!(codes.binary_search(&(c as u16)).is_ok(), "missing glyph: {c}");
+            assert!(glyph(c).iter().flatten().any(|p| *p), "empty glyph: {c}");
+        }
+        assert_ne!(glyph('设'), glyph('置'));
+    }
 }

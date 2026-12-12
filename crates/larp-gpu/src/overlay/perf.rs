@@ -567,7 +567,8 @@ mod sampler {
     /// A span that ends at the panel's right edge.
     fn right(text: impl Into<String>, tone: Tone) -> Span {
         let text = text.into();
-        span(COLUMNS.saturating_sub(text.chars().count() as u16), text, tone)
+        let text = super::super::i18n::text(&text).into_owned();
+        span(COLUMNS.saturating_sub(super::super::i18n::columns(&text) as u16), text, tone)
     }
 
     /// A row of a label at the left and its value at the right.
