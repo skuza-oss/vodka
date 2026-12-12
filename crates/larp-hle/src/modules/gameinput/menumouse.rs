@@ -11,6 +11,9 @@
 //! The window's thread feeds it (`window_message`), the poll takes the pad
 //! it makes (`pad`), the title's map and menu threads take the cursor, drag
 //! and zoom (`mouselook`).
+//!
+//! A PlayStation pad's touchpad moves the map too (`touch_map`, as
+//! LarpCity's #2490): one finger pans it, two zoom it about the middle.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -60,6 +63,46 @@ static MAP_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ZOOM_WHEEL: AtomicI32 = AtomicI32::new(0);
 static DRAG: Mutex<Option<DragStep>> = Mutex::new(None);
 
+/// The touchpad's pan (in shares of the screen) and zoom (in the wheel's
+/// units) since the map last took them. Apart from the mouse's, which any
+/// input of the pad drops (`on_pad_activity`): a finger on the touchpad is
+/// the pad's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TouchMap {
+    pan: [f32; 2],
+    zoom: i32,
+}
+
+static TOUCH_MAP: Mutex<TouchMap> = Mutex::new(TouchMap { pan: [0.0; 2], zoom: 0 });
+/// A virtual screen in pixels, for a pan without the map's ray cast.
+const TOUCH_PX: [f32; 2] = [1280.0, 720.0];
+/// The longest step of the pan: split about the middle, both its ends stay
+/// where the ray cast meets the map (`mouselook::drag_world_delta`).
+const TOUCH_REACH: [f32; 2] = [0.8, 0.7];
+
+impl TouchMap {
+    fn add(&mut self, pan: [f32; 2], zoom: i32) {
+        if pan.iter().all(|d| d.is_finite()) {
+            self.pan[0] += pan[0];
+            self.pan[1] += pan[1];
+        }
+        self.zoom = self.zoom.saturating_add(zoom);
+    }
+
+    /// The pan as a drag about the middle of the screen.
+    fn drag(&self) -> Option<DragStep> {
+        (self.pan != [0.0; 2]).then(|| {
+            let d: [f32; 2] = std::array::from_fn(|i| self.pan[i].clamp(-TOUCH_REACH[i], TOUCH_REACH[i]));
+            DragStep {
+                prev_norm: [0.5 - 0.5 * d[0], 0.5 - 0.5 * d[1]],
+                cur_norm: [0.5 + 0.5 * d[0], 0.5 + 0.5 * d[1]],
+                dx_px: (d[0] * TOUCH_PX[0]).round() as i32,
+                dy_px: (d[1] * TOUCH_PX[1]).round() as i32,
+            }
+        })
+    }
+}
+
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -94,9 +137,29 @@ pub fn take_drag() -> Option<DragStep> {
     lock(&DRAG).take()
 }
 
-fn clear_map_inputs() {
+/// The touchpad's gestures on the open map (`touchpad::TouchOutput`), from
+/// the pad's reader thread.
+pub(super) fn touch_map(pan: [f32; 2], zoom: i32) {
+    if pan == [0.0; 2] && zoom == 0 {
+        return;
+    }
+    // The pad's reticle has the map, not a mouse left in a corner: the zoom
+    // goes about the middle (`mouselook::map_cam_returned`).
+    set_map_cursor_active(false);
+    lock(&TOUCH_MAP).add(pan, zoom);
+}
+
+/// The touchpad's pan and zoom since they were last taken.
+pub fn take_touch_map() -> (Option<DragStep>, i32) {
+    let touch = std::mem::take(&mut *lock(&TOUCH_MAP));
+    (touch.drag(), touch.zoom)
+}
+
+/// Drops what the mouse and the touchpad queued for the map.
+pub fn clear_map_inputs() {
     ZOOM_WHEEL.store(0, Ordering::Relaxed);
     *lock(&DRAG) = None;
+    *lock(&TOUCH_MAP) = TouchMap::default();
 }
 
 /// Real host gamepad input arrived: yield the map cursor back to the controller
@@ -452,5 +515,43 @@ mod tests {
         on_pad_activity();
         assert!(!map_cursor_active());
         assert_eq!(ZOOM_WHEEL.load(Ordering::Relaxed), 0);
+
+        // The touchpad is the pad's own: it takes the cursor from the mouse
+        // without moving it, and the pad's input does not drop its gesture.
+        let cursor = cursor_norm();
+        set_map_cursor_active(true);
+        touch_map([0.25, 0.0], 30);
+        assert!(!map_cursor_active());
+        assert_eq!(cursor_norm(), cursor);
+        on_pad_activity();
+        let (drag, zoom) = take_touch_map();
+        assert_eq!((drag.map(|d| d.dx_px), zoom), (Some(320), 30));
+        assert_eq!(take_touch_map(), (None, 0));
+        touch_map([0.25, 0.0], 30);
+        clear_map_inputs();
+        assert_eq!(take_touch_map(), (None, 0));
+    }
+
+    #[test]
+    fn the_touchpad_s_pan_is_a_drag_about_the_middle_within_the_map() {
+        let mut touch = TouchMap::default();
+        assert_eq!((touch.drag(), touch.zoom), (None, 0));
+        // Several reports of the pad between two frames of the map add up.
+        touch.add([0.125, -0.0625], 30);
+        touch.add([0.125, -0.0625], -10);
+        touch.add([f32::NAN, 0.1], 0);
+        assert_eq!(touch.zoom, 20);
+        let step = touch.drag().unwrap();
+        assert_eq!((step.prev_norm, step.cur_norm), ([0.375, 0.5625], [0.625, 0.4375]));
+        assert_eq!((step.dx_px, step.dy_px), (320, -90));
+        // However far the finger went, both ends stay where the map's ray
+        // cast takes them (`mouselook::drag_world_delta`).
+        for far in [[10.0, -10.0], [-20.0, 20.0]] {
+            touch.add(far, 0);
+            let step = touch.drag().unwrap();
+            for [x, y] in [step.prev_norm, step.cur_norm] {
+                assert!((0.02..=0.98).contains(&x) && (0.12..=0.98).contains(&y), "{x} {y}");
+            }
+        }
     }
 }
