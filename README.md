@@ -166,6 +166,8 @@ Keep the shader cache when updating. The first launch can take longer while VODK
 
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
+On a hitch, `copies_ms` and `copies_mb` sample title-memory copies during preparation. `copyback_ms` and `copyback_mb` sample the work of comparing and copying results back and the bytes that changed. These are counter differences between presents. Worker activity can cross frame boundaries. Compare several reports from the same view before attributing a slowdown to copies or streaming.
+
 Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
 
 | Variable | Effect |
