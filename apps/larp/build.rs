@@ -99,10 +99,10 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"])
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -117,7 +117,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 // The output directory is locked across builds. Within a build every job
 // owns a distinct destination (and staging file). Limit parallel DXC memory
 // use even on large machines, and keep cargo -j1 serial.
-fn compile_pending(jobs: Vec<(&Path, PathBuf, &str)>, failed: &mut Vec<String>) {
+fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<String>) {
     if jobs.is_empty() {
         return;
     }
@@ -131,7 +131,7 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str)>, failed: &mut Vec<String>) 
     let queue = std::sync::Mutex::new(jobs.into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
-            .filter_map(|(from, to, profile)| compile(&compiler, from, &to, profile).err())
+            .filter_map(|(from, to, profile, opt)| compile(&compiler, from, &to, profile, opt).err())
             .collect::<Vec<_>>()
     };
     std::thread::scope(|scope| {
@@ -193,10 +193,21 @@ fn replacements() {
             continue;
         }
         let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-            continue;
+        if !modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+            jobs.push((path.as_path(), to, profile, "-O3"));
         }
-        jobs.push((path.as_path(), to, profile));
+        if name == "191ecaed66eea3b1.compute" {
+            let od_dir = out.join("nvidia-od");
+            if let Err(e) = std::fs::create_dir_all(&od_dir) {
+                failed.push(format!("{}: {e}", od_dir.display()));
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", od_dir.display());
+            let od_to = od_dir.join(format!("{name}.dxil"));
+            if !modified(&od_to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                jobs.push((path.as_path(), od_to, profile, "-Od"));
+            }
+        }
     }
     compile_pending(jobs, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));

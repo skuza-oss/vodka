@@ -280,6 +280,19 @@ $shaderFiles = foreach ($source in $sources) {
     $output
 }
 
+$odSource = $sources | Where-Object Name -EQ '191ecaed66eea3b1.compute.hlsl' | Select-Object -First 1
+$odShaderFiles = @()
+if ($odSource) {
+    $odPath = Join-Path $shaderOutput 'nvidia-od\191ecaed66eea3b1.compute.dxil'
+    if (-not (Test-Path -LiteralPath $odPath -PathType Leaf)) { throw "Missing shader output '$odPath'." }
+    $odOutput = Get-Item -LiteralPath $odPath
+    if ($odOutput.Length -lt 32 -or $odOutput.LastWriteTimeUtc -lt $odSource.LastWriteTimeUtc -or
+        ($latestInclude -and $odOutput.LastWriteTimeUtc -lt $latestInclude.LastWriteTimeUtc)) {
+        throw "Shader output '$odPath' is incomplete or stale. Rebuild before packaging."
+    }
+    $odShaderFiles = @($odOutput)
+}
+
 
 $package = 'vodka-win64'
 $zipName = "$package.zip"
@@ -320,6 +333,16 @@ if (Test-Path -LiteralPath $release) {
         }
         if ($item.PSIsContainer -and $subfolders.ContainsKey($item.Name)) {
             foreach ($file in Get-ChildItem -LiteralPath $item.FullName -Force) {
+                if ($item.Name -eq 'shader-replace' -and $file.PSIsContainer -and $file.Name -eq 'nvidia-od' -and
+                    -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    foreach ($odFile in Get-ChildItem -LiteralPath $file.FullName -Force) {
+                        if ($odFile.PSIsContainer -or ($odFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                            $odFile.Name -notmatch '^[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.dxil$') {
+                            throw "Move '$($odFile.FullName)' out of the release folder before rebuilding."
+                        }
+                    }
+                    continue
+                }
                 if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                     $file.Name -notmatch $subfolders[$item.Name]) {
                     throw "Move '$($file.FullName)' out of the release folder before rebuilding."
@@ -344,12 +367,20 @@ try {
     foreach ($shader in $shaderFiles) {
         Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
+    if ($odShaderFiles.Count -gt 0) {
+        $odPayload = Join-Path $payload 'shader-replace\nvidia-od'
+        New-Item -ItemType Directory -Path $odPayload -Force | Out-Null
+        foreach ($odShader in $odShaderFiles) {
+            Copy-Item -LiteralPath $odShader.FullName -Destination $odPayload
+        }
+    }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
     $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
-        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
+        @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" }) +
+        @($odShaderFiles | ForEach-Object { "shader-replace/nvidia-od/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entryName in $entryNames) {
