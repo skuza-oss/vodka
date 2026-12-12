@@ -4,7 +4,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_DIMENSION_BUFFER, ID3D12Resource};
 
-fn enabled(var: &str) -> bool {
+pub(crate) fn enabled(var: &str) -> bool {
     // Opt-in (=1/on): A/B benchmark on Ryzen 5 7600 + RTX 3070 measured +4.1 FPS
     // median (+6.5 FPS on 500-2000 draws) with renderopt off alongside VODKA's
     // #1712 lock-free sampler fast path and pre-decoded descriptor records.
