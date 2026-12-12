@@ -168,9 +168,14 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // A user close (close button, Alt+F4, window or taskbar menu); a
-    // console title never sees one, nor a WM_CLOSE from it.
-    if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+    // A close: the user's (close button, Alt+F4, window or taskbar menu),
+    // or a WM_CLOSE sent to the window from outside (Task Manager's End
+    // task, taskkill without /F, a tool). A console title never sees
+    // either; passed on, a WM_CLOSE reaches the title's procedure, which
+    // destroys the window under the swap chain and frame generation.
+    if (message == wm::WM_CLOSE && larp_gpu::is_present_window(hwnd))
+        || (message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize)
+    {
         end_title("window closed", Box::new(|| {}));
         return 0;
     }
@@ -202,6 +207,14 @@ extern "system" fn window_proc(
         let title = std::mem::transmute::<*mut c_void, wm::WNDPROC>(title);
         wm::CallWindowProcW(title, hwnd, message, wparam, lparam)
     }
+}
+
+/// The window the picture is shown in is gone (`larp_gpu::on_window_gone`:
+/// destroyed under the swap chain): the title ends as on a close, with no
+/// `std::process::exit`, whose DLL teardown would run under the frame
+/// generation threads.
+pub(crate) fn window_gone() {
+    end_title("window gone", Box::new(|| {}));
 }
 
 /// Suspends the title as the console does when it ends it, runs `then`
@@ -319,5 +332,76 @@ pub(crate) fn module() -> HleModule {
             hle_export!(CreateWindowExW),
             hle_export!(CreateWindowExA),
         ],
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn close_exits_even_when_suspend_stalls() {
+        const CHILD: &str = "VODKA_CLOSE_TEST_HLE";
+        if let Ok(mode) = std::env::var(CHILD) {
+            extern "system" fn suspend(_: u8, _: *mut c_void) {
+                eprintln!("suspend entered");
+                if std::env::var(CHILD).as_deref() == Ok("stall") {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+            let mut id = 0;
+            assert_eq!(
+                RegisterAppStateChangeNotification(Some(suspend), std::ptr::null_mut(), &mut id),
+                0
+            );
+            if mode == "system" {
+                window_proc(
+                    std::ptr::null_mut(),
+                    wm::WM_SYSCOMMAND,
+                    wm::SC_CLOSE as usize,
+                    0,
+                );
+            } else {
+                window_gone();
+                window_gone();
+            }
+            std::thread::sleep(Duration::from_secs(4));
+            panic!("the title survived the shutdown deadline");
+        }
+
+        for mode in ["system", "gone", "stall"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(module_path!(), "::close_exits_even_when_suspend_stalls")
+                        .split_once("::")
+                        .unwrap()
+                        .1,
+                    "--nocapture",
+                ])
+                .env(CHILD, mode)
+                .stderr(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = std::time::Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                if start.elapsed() > Duration::from_secs(6) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("shutdown stuck in {mode}");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let result = child.wait_with_output().unwrap();
+            assert_eq!(result.status.code(), Some(0), "{mode}: {result:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&result.stderr)
+                    .matches("suspend entered")
+                    .count(),
+                1,
+                "{mode}"
+            );
+        }
     }
 }
