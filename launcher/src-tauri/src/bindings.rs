@@ -447,8 +447,8 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
         if BACKFILL_ACTIONS.contains(&action) && action != "Focus" {
             entry.clear();
         }
+        // An unbound row adds no key. The game keeps the keys of the other rows.
         if is_unbound(val) {
-            entry.clear();
             continue;
         }
         for part in val.split(',') {
@@ -837,5 +837,17 @@ mod tests {
         let text = format_ini(&parsed);
         assert!(text.contains("\nSensitivity = 0.045\n"), "{text}");
         assert!(text.contains("\nSprintMode = tap\n"), "{text}");
+    }
+
+    #[test]
+    fn an_unbound_row_does_not_remove_keys_from_another_row() {
+        // The game adds the keys of every row of a button, axis, Sprint or
+        // Focus; a `none` row adds nothing and removes nothing.
+        let parsed = parse("A = Shift\nA = none\nSprint = none\nSprint = Z\nFocus = Mouse4\nFocus = off\n").unwrap();
+        assert_eq!(parsed.keys["A"], vec!["Shift"]);
+        assert_eq!(parsed.keys["Sprint"], vec!["Z"]);
+        assert_eq!(parsed.keys["Focus"], vec!["Mouse4"]);
+        // Single-key actions: the last row wins, `none` included.
+        assert!(parse("Headlights = H\nHeadlights = none\n").unwrap().keys["Headlights"].is_empty());
     }
 }
