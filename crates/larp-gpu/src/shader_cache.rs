@@ -160,6 +160,14 @@ fn hash_source_normalized(hash: &mut blake3::Hasher, source: &str) {
     hash.update(&norm);
 }
 
+/// The digest of everything a translation is made with (this translator's
+/// sources, the switches it reads, the host's heap limits and wave size):
+/// what the AMD compiler guard keys its quarantine by, so a pipeline struck
+/// with one configuration is tried again under another.
+pub(crate) fn translation_key() -> [u8; 32] {
+    *build()
+}
+
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
