@@ -181,6 +181,8 @@ let bindingsLoading = false
 let bindingsError: string | undefined
 let bindingsSaveTimer: number | undefined
 let capturingBind: { action: string; index: number | null } | null = null
+// Set when a mouse button was just captured as a binding, so that press does not also click.
+let swallowCaptureClick = false
 let lookKeysOpen = false
 
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
@@ -4132,6 +4134,7 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
+      swallowCaptureClick = false
       if (capturingBind) {
         event.preventDefault()
         event.stopPropagation()
@@ -4186,26 +4189,37 @@ function wireEvents(): void {
   document.addEventListener(
     'mousedown',
     event => {
+      swallowCaptureClick = false
       if (!capturingBind) return
       const target = event.target as HTMLElement | null
       if (target?.closest('[data-kb-cancel], [data-kb-bind-esc]')) return
       event.preventDefault()
       event.stopPropagation()
       const token = mouseButtonToToken(event.button)
-      if (token) commitCapturedKey(token)
-    },
-    true,
-  )
-
-  document.addEventListener(
-    'contextmenu',
-    event => {
-      if (capturingBind) {
-        event.preventDefault()
+      if (token) {
+        commitCapturedKey(token)
+        swallowCaptureClick = true
       }
     },
     true,
   )
+
+  // The capture ends on mousedown, so the click or context menu of that same press
+  // arrives after capturingBind is cleared and must be dropped here.
+  for (const type of ['click', 'auxclick', 'contextmenu']) {
+    document.addEventListener(
+      type,
+      event => {
+        if (swallowCaptureClick) {
+          event.preventDefault()
+          event.stopPropagation()
+        } else if (capturingBind && type === 'contextmenu') {
+          event.preventDefault()
+        }
+      },
+      true,
+    )
+  }
 
   document.addEventListener(
     'wheel',
