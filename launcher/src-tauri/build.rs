@@ -28,18 +28,27 @@ fn emit_shipped_shaders() {
             }
         }
     }
+    // Retired replacements can outlive their sources in shaders/replace.
+    // Recognize old files during cleanup without requiring them in a release.
+    for stem in RETIRED {
+        for ext in ["dxil", "views", "interface"] {
+            names.push(format!("{stem}.{ext}"));
+        }
+    }
     names.sort();
     names.dedup();
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let mut code = String::from("pub(crate) const SHIPPED_SHADERS: &[&str] = &[\n");
+    let mut code = String::from("pub(crate) const KNOWN_SHADERS: &[&str] = &[\n");
     for name in &names {
         code.push_str(&format!("    {name:?},\n"));
     }
     code.push_str("];\n");
     code.push_str("pub(crate) const RELEASE_SHADERS: &[&str] = &[\n");
     for name in &names {
-        if let Some((stem, _)) = name.rsplit_once('.') && !RETIRED.contains(&stem) {
+        if let Some((stem, _)) = name.rsplit_once('.')
+            && !RETIRED.contains(&stem)
+        {
             code.push_str(&format!("    {name:?},\n"));
         }
     }

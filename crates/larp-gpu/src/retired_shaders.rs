@@ -1,6 +1,6 @@
-/// Replacements that shipped broken and are no longer shipped. A launcher
-/// update only adds and overwrites files, so their `.dxil` can still be in
-/// an installed folder; skipping them by name keeps the translation in use.
+/// Replacements that shipped broken and are no longer shipped. Manual
+/// installs or incomplete cleanup can leave their files in place. Skip
+/// them by name so the translation is used instead.
 /// Take a name out of this list when a fixed replacement comes back.
 const RETIRED: &[&str] = &[
     // Issue #16: vertex explosions on palms, plants and ground cover (v0.4.6–v0.4.8).
