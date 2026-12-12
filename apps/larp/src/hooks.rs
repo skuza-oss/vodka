@@ -384,53 +384,75 @@ fn enlarge_render_pools(c: &larp_game::hooks::Capacities, base: usize) -> bool {
 // nearest of its listed modes).
 fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize, enlarged: bool) {
     let sites = c.backbuffer_budget;
-    let early = budget_now(larp_hle::settings::output_size())
-        .map(|(w, h)| ((w, h), patch_backbuffer_budget(&sites, base, w, h)));
-    // Only the first settings apply knows the actual output (including
-    // fallback from an unsupported 16:10 size). Patch each site once.
+    let ultrawide = crate::mods::ultrawide_target();
+    let early = budget_now(larp_hle::settings::output_size(), ultrawide.is_some())
+        .map(|(w, h)| ((w, h), patch_backbuffer_budget(&sites, base, w, h, None)));
     larp_hle::settings::on_output(move |w, h| {
+        let (bw, bh, bui) = resolve_backbuffer_target((w, h), ultrawide, larp_ultrawide::settle);
         let ready = match early {
-            Some((size, patched)) => patched && size == (w, h),
-            None => patch_backbuffer_budget(&sites, base, w, h),
+            Some((size, patched)) => patched && bui.is_none() && size == (bw, bh),
+            None => patch_backbuffer_budget(&sites, base, bw, bh, bui),
         };
         if enlarged && ready {
-            larp_hle::dlss::render_pools_ready(w, h);
+            larp_hle::dlss::render_pools_ready(bw, bh);
         }
     });
 }
 
-/// The output size to budget for before the title runs: the environment's,
-/// when the title lists it. A size it does not list (16:10) is the run's
-/// only if `larp-ultrawide`'s any-resolution patches went in, which the
-/// first settings apply settles (`larp_hle::settings` `ui_layout`: the
-/// listed size inside it otherwise), so its budget waits for that.
-fn budget_now(output: Option<(u32, u32)>) -> Option<(u32, u32)> {
+fn budget_now(output: Option<(u32, u32)>, ultrawide_pending: bool) -> Option<(u32, u32)> {
+    if ultrawide_pending {
+        return None;
+    }
     output.filter(|&(w, h)| larp_game::settings::title_lists(w, h))
 }
 
-/// The budget for a `w` x `h` output (`None` before the size is known).
+fn resolve_backbuffer_target(
+    title_output: (u32, u32),
+    ultrawide: Option<((u32, u32), (u32, u32))>,
+    settle: impl FnOnce() -> bool,
+) -> (u32, u32, Option<(u32, u32)>) {
+    if let Some(((uw_w, uw_h), (ui_w, ui_h))) = ultrawide
+        && settle()
+    {
+        return (uw_w, uw_h, Some((ui_w, ui_h)));
+    }
+    (title_output.0, title_output.1, None)
+}
+
+#[cfg(test)]
 fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
+    backbuffer_budget_for_ui(w, h, None)
+}
+
+fn backbuffer_budget_for_ui(w: u32, h: u32, ui: Option<(u32, u32)>) -> Option<u32> {
     if w == 0 || h == 0 {
         return None;
     }
     let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-    // At 4K `ui_layout` turns the UI plane off: the output's set only. Else
-    // it is 3840x2160, or, for a size the title does not list (16:10), up
-    // to larp-ultrawide's UI size (its Series S target); a block larger than
-    // the use is fine there, as its patches skip the leftover check
-    // (title+0x247AF2B).
-    let ui_plane = if (w, h) == (3840, 2160) {
-        0
-    } else {
-        let (ui_w, ui_h) = larp_game::settings::ui_plane(w, h);
-        2 * surface(ui_w, ui_h)
+    let ui_plane = match ui {
+        Some((ui_w, ui_h)) if ui_w > 0 && ui_h > 0 => 2 * surface(ui_w, ui_h),
+        Some(_) => 0,
+        None if (w, h) == (3840, 2160) => 0,
+        None => {
+            let (ui_w, ui_h) = larp_game::settings::ui_plane(w, h);
+            2 * surface(ui_w, ui_h)
+        }
     };
     u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
-/// The back-buffer block's budget patched for a `w` x `h` output, once a run.
-fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h: u32) -> bool {
-    let Some(size) = backbuffer_budget_for(w, h) else { return false };
+fn patch_backbuffer_budget(
+    sites: &[(usize, u8, u32); 2],
+    base: usize,
+    w: u32,
+    h: u32,
+    ui: Option<(u32, u32)>,
+) -> bool {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(size) = backbuffer_budget_for_ui(w, h, ui) else { return false };
+    if DONE.swap(true, Ordering::AcqRel) {
+        return false;
+    }
     let mut patched = 0;
     for &(rva, opcode, stock) in sites {
         let code = |n: u32| {
@@ -438,15 +460,19 @@ fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h
             code[1..].copy_from_slice(&n.to_le_bytes());
             code
         };
-        // SAFETY: the table is for this exact image, mapped at `base`; the
-        // stock bytes are compared before the write; the back buffers'
-        // creation, the only code that runs these, has not run yet.
         match unsafe { larp_loader::patch(base + rva, &code(stock), &code(size)) } {
             Ok(()) => patched += 1,
             Err(e) => tracing::warn!("hook: back-buffer budget at title+{rva:#x} not patched: {e}"),
         }
     }
-    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (the UI plane at 4K), {patched} of 2 budgets patched");
+    match ui {
+        Some((ui_w, ui_h)) => tracing::info!(
+            "hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (UI plane {ui_w}x{ui_h}), {patched} of 2 budgets patched"
+        ),
+        None => tracing::info!(
+            "hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (the UI plane at 4K), {patched} of 2 budgets patched"
+        ),
+    }
     patched == sites.len()
 }
 
@@ -2939,23 +2965,23 @@ mod range_allocator_tests {
 
 #[cfg(test)]
 mod backbuffer_budget_tests {
-    use super::{backbuffer_budget_for, budget_now};
+    use super::{
+        backbuffer_budget_for, backbuffer_budget_for_ui, budget_now, resolve_backbuffer_target,
+    };
 
     #[test]
     fn only_listed_sizes_are_budgeted_before_the_title_runs() {
-        // Listed: the environment's size is the run's.
-        assert_eq!(budget_now(Some((1920, 1080))), Some((1920, 1080)));
-        assert_eq!(budget_now(Some((3840, 2160))), Some((3840, 2160)));
-        // 16:10: waits for the first settings apply, which takes 2560x1440
-        // when the any-resolution patches did not go in.
-        assert_eq!(budget_now(Some((2560, 1600))), None);
-        assert_eq!(budget_now(Some((3840, 2400))), None);
-        assert_eq!(budget_now(None), None);
+        assert_eq!(budget_now(Some((1920, 1080)), false), Some((1920, 1080)));
+        assert_eq!(budget_now(Some((3840, 2160)), false), Some((3840, 2160)));
+        assert_eq!(budget_now(Some((1920, 1080)), true), None);
+        assert_eq!(budget_now(Some((3840, 2160)), true), None);
+        assert_eq!(budget_now(Some((2560, 1600)), false), None);
+        assert_eq!(budget_now(Some((3840, 2400)), false), None);
+        assert_eq!(budget_now(None, false), None);
     }
 
     #[test]
     fn budgets_match_the_title_at_every_listed_output() {
-        // Series X stock (two 4K buffers) and Series S stock (1080p + the UI plane's 4K set).
         assert_eq!(backbuffer_budget_for(3840, 2160), Some(0x0400_0000));
         assert_eq!(backbuffer_budget_for(1920, 1080), Some(0x0520_0000));
         assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x05E0_0000));
@@ -2966,10 +2992,41 @@ mod backbuffer_budget_tests {
 
     #[test]
     fn budgets_at_16_10_hold_the_larger_ui_plane() {
-        // The output's two buffers and the UI plane's two at 3840x2400 (30x19 tiles of 64 KiB).
         assert_eq!(backbuffer_budget_for(2560, 1600), Some(0x0680_0000));
         assert_eq!(backbuffer_budget_for(1920, 1200), Some(0x05A0_0000));
         assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0900_0000));
+    }
+
+    #[test]
+    fn ultrawide_target_overrides_title_output_only_when_settled() {
+        let uw = Some(((5120, 2160), (5120, 2160)));
+        assert_eq!(
+            resolve_backbuffer_target((3840, 2160), uw, || true),
+            (5120, 2160, Some((5120, 2160)))
+        );
+        assert_eq!(
+            resolve_backbuffer_target((3840, 2160), uw, || false),
+            (3840, 2160, None)
+        );
+        let mut called = false;
+        assert_eq!(
+            resolve_backbuffer_target((1920, 1080), None, || {
+                called = true;
+                true
+            }),
+            (1920, 1080, None)
+        );
+        assert!(!called);
+    }
+
+    #[test]
+    fn budgets_for_ultrawide_outputs_cover_output_and_scaled_ui_plane() {
+        assert_eq!(backbuffer_budget_for_ui(5120, 2160, Some((5120, 2160))), Some(0x0AA0_0000));
+        assert_eq!(backbuffer_budget_for_ui(3440, 1440, Some((5160, 2160))), Some(0x0800_0000));
+        assert_eq!(backbuffer_budget_for_ui(3440, 1440, Some((6450, 2700))), Some(0x0B60_0000));
+        assert_eq!(backbuffer_budget_for_ui(5120, 1440, Some((7680, 2160))), Some(0x0BC0_0000));
+        assert_eq!(backbuffer_budget_for_ui(2560, 1080, Some((5120, 2160))), Some(0x06C0_0000));
+        assert_eq!(backbuffer_budget_for_ui(2560, 1600, Some((3840, 2400))), Some(0x0680_0000));
     }
 
     #[test]
