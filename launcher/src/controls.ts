@@ -203,6 +203,17 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'gpuCrashDiagnostics',
+    label: 'GPU Crash Diagnostics (DRED)',
+    description: 'For “device removed” crashes: the crash log says what the GPU was running when it failed. Basic costs little performance. Detailed also names the shaders, but is slower and can hide some crashes. Attach launcher.log and crashes.log to your report.',
+    control: 'segmented',
+    choices: [
+      ['off', 'Off'],
+      ['basic', 'Basic'],
+      ['detailed', 'Detailed'],
+    ],
+  },
+  {
     key: 'lazyPipelines',
     label: 'Lazy Pipeline Compilation',
     description: 'Loads faster but new areas may stutter the first time.',
@@ -479,6 +490,9 @@ export const advancedEngineFields: string[] = [
 ]
 
 export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+
+/** Crash-report helpers under Advanced: off by default, each costs some performance. */
+export const advancedTroubleshootingFields: string[] = ['gpuCrashDiagnostics']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {

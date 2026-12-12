@@ -487,6 +487,21 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
+    // GPU crash diagnostics: the engine's device-removed data (DRED) switch,
+    // set only when on. `hw` keeps the breadcrumbs and faulting address
+    // without changing how lists are sent; `1` also notes what each command
+    // runs, and stops folding barriers and parking lists. Not managed: a
+    // `LARP_D3D12_DRED` a user set by hand is a diagnostic override and
+    // still reaches the game with this off.
+    match launch.gpu_crash_diagnostics.as_str() {
+        "basic" => {
+            child.env("LARP_D3D12_DRED", "hw");
+        }
+        "detailed" => {
+            child.env("LARP_D3D12_DRED", "1");
+        }
+        _ => {}
+    }
     // DualSense: left unset when on, so they turn on only while a PlayStation
     // pad is connected (`1` would force the PS5 rumble curve on Xbox pads too).
     if !launch.ds_triggers {
@@ -1370,6 +1385,10 @@ mod tests {
         );
     }
 
+    /// Keys `prepare_command` sets only when their option is on and does not clear otherwise:
+    /// diagnostic switches a user may also set by hand (the engine's device-removed data).
+    const SET_WHEN_ON_NOT_MANAGED: &[&str] = &["LARP_D3D12_DRED"];
+
     /// Every `"LARP_*"` key literal in `prepare_command`'s source, so a key added there later
     /// without adding it to [`MANAGED_LARP_ENV_KEYS`] fails this test.
     fn prepare_command_literal_keys() -> Vec<String> {
@@ -1403,6 +1422,10 @@ mod tests {
             assert!(literals.iter().any(|k| k == key), "{key} not found in prepare_command");
         }
         for key in &literals {
+            if SET_WHEN_ON_NOT_MANAGED.contains(&key.as_str()) {
+                assert!(!is_managed_larp_env(key), "{key} must pass through when its option is off");
+                continue;
+            }
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
         for def in SETTINGS {
@@ -1442,6 +1465,7 @@ mod tests {
         launch.mip_bias = Some(-0.5);
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
+        launch.gpu_crash_diagnostics = "basic".into();
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -1449,12 +1473,59 @@ mod tests {
             .map(|(key, _)| key.to_string_lossy().to_ascii_uppercase())
             .filter(|key| key.starts_with("LARP_"))
             .collect();
-        for key in ["LARP_RESOLUTION", "LARP_NO_TEARING", "LARP_MIP_BIAS", "LARP_KEPT_MIPS_MB", "LARP_DSTORAGE_CACHE_GB"] {
+        for key in [
+            "LARP_RESOLUTION",
+            "LARP_NO_TEARING",
+            "LARP_MIP_BIAS",
+            "LARP_KEPT_MIPS_MB",
+            "LARP_DSTORAGE_CACHE_GB",
+            "LARP_D3D12_DRED",
+        ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
         for key in &set {
+            if SET_WHEN_ON_NOT_MANAGED.contains(&key.as_str()) {
+                continue;
+            }
             assert!(is_managed_larp_env(key), "{key} is set by prepare_command but not managed");
         }
+    }
+
+    #[test]
+    fn gpu_crash_diagnostics_sets_dred_only_when_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(config.launch.gpu_crash_diagnostics, "off", "off by default");
+        config.validate().unwrap();
+        let dred = |child: &Command| {
+            child
+                .get_envs()
+                .find(|(key, _)| key.eq_ignore_ascii_case("LARP_D3D12_DRED"))
+                .and_then(|(_, value)| value.map(|v| v.to_owned()))
+        };
+        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        assert_eq!(dred(&child), None);
+        for (mode, value) in [("basic", "hw"), ("detailed", "1")] {
+            config.launch.gpu_crash_diagnostics = mode.into();
+            config.validate().unwrap();
+            let child = prepare_command(&config, &root, Kind::Play).unwrap();
+            assert_eq!(dred(&child), Some(std::ffi::OsString::from(value)), "{mode}");
+        }
+        config.launch.gpu_crash_diagnostics = "on".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]
@@ -1466,6 +1537,7 @@ mod tests {
             "LARP_SLFG_NO_CAMERA",
             "LARP_SHADER_OPT",
             "LARP_NO_MODS",
+            "LARP_D3D12_DRED",
         ] {
             assert!(!is_managed_larp_env(key), "{key} is a user override and must not be cleared");
         }

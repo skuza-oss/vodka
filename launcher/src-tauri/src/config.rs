@@ -63,6 +63,7 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    pub gpu_crash_diagnostics: String,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
     pub ds_lightbar: String,
@@ -98,6 +99,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            gpu_crash_diagnostics: "off".into(),
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
             ds_lightbar: "dynamic".into(),
@@ -320,6 +322,10 @@ impl Config {
         ensure!(
             matches!(options.rt.as_str(), "hardware" | "off"),
             "Choose a ray tracing mode"
+        );
+        ensure!(
+            matches!(options.gpu_crash_diagnostics.as_str(), "off" | "basic" | "detailed"),
+            "Choose a GPU crash diagnostics mode"
         );
         ensure!(
             SUPPORTED_LANGUAGES.contains(&self.language.as_str()),
