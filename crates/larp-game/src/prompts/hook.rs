@@ -17,14 +17,14 @@ use std::cell::OnceCell;
 use std::ffi::{CString, c_char, c_void};
 use std::mem::offset_of;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use larp_formats::gfx;
 use larp_loader::{LoadedImage, SlotError};
 
 use super::{
-    Exported, HookOffsets, ICON_CLASS, LIVE_PLATFORM, LOOK_MARKERS, LOOK_PROBE, Refusal, Style,
-    font::Fonts, icon_class, icon_number, with_alternates,
+    Exported, HookOffsets, ICON_CLASS, KeyLabels, LIVE_PLATFORM, LOOK_MARKERS, LOOK_PROBE, Refusal, Style,
+    font::Fonts, icon_class, icon_number, read_icons, with_alternates,
 };
 
 /// The size of the buffer a string's text is read into: text of 511 bytes
@@ -35,6 +35,9 @@ const TEXT_BUFFER_BYTES: usize = 512;
 const LARGEST_MOVIE_BYTES: usize = 256 << 10;
 /// The most distinct icon movies redrawn in one run; the title has one.
 const MOST_DRAWN: usize = 8;
+/// Published copies cannot be freed while the title may still read them.
+const MOST_VERSIONS: usize = 128;
+const MOST_PUBLISHED_BYTES: usize = 64 << 20;
 /// The most places in the store remembered at once; the oldest go first.
 const MOST_STORED: usize = 64;
 /// A UI runtime string is a pointer to a block, with flags in these bits
@@ -165,8 +168,9 @@ fn warn_once(warning: Warning) {
 
 /// A movie the store handed over and our copy of it redrawn in a style.
 struct Drawn {
-    original: Box<[u8]>,
+    original: Arc<[u8]>,
     style: Style,
+    labels: KeyLabels,
     redrawn: &'static [u8],
 }
 
@@ -177,14 +181,17 @@ struct Stored {
     tag: String,
     address: usize,
     len: usize,
+    original: Arc<[u8]>,
+    labels: KeyLabels,
     served: Vec<(Option<Style>, &'static [u8])>,
 }
 
 /// A served copy of an icon movie, made once for each distinct original and
 /// look of its own icon classes.
 struct Combined {
-    original: Box<[u8]>,
+    original: Arc<[u8]>,
     base: Option<Style>,
+    labels: KeyLabels,
     movie: &'static [u8],
 }
 
@@ -194,9 +201,10 @@ struct Combined {
 /// long as it runs.
 struct Kept {
     drawn: Vec<Drawn>,
-    refused: Vec<(Style, Box<[u8]>)>,
+    refused: Vec<(Style, KeyLabels, Box<[u8]>)>,
     combined: Vec<Combined>,
     stored: Vec<Stored>,
+    published_bytes: usize,
 }
 
 /// Held only to look up or change an entry: never across a call into the
@@ -206,6 +214,7 @@ static KEPT: Mutex<Kept> = Mutex::new(Kept {
     refused: Vec::new(),
     combined: Vec::new(),
     stored: Vec::new(),
+    published_bytes: 0,
 });
 
 fn kept() -> MutexGuard<'static, Kept> {
@@ -396,20 +405,22 @@ struct NotIconMovie;
 /// it; an icon movie that cannot be drawn in a style is remembered, and not
 /// tried again.
 fn redrawn(
-    original: &[u8],
+    original: &Arc<[u8]>,
     style: Style,
     fonts: &OnceCell<Fonts>,
+    labels: KeyLabels,
 ) -> Result<Option<&'static [u8]>, NotIconMovie> {
+    let labels = if style == Style::KeyCaps { labels } else { KeyLabels::EMPTY };
     let drawn_before = |kept: &Kept| {
         kept.drawn
             .iter()
-            .find(|drawn| drawn.style == style && *drawn.original == *original)
+            .find(|drawn| drawn.style == style && drawn.labels == labels && *drawn.original == **original)
             .map(|drawn| drawn.redrawn)
     };
     let refused_before = |kept: &Kept| {
         kept.refused
             .iter()
-            .any(|(refused, movie)| *refused == style && **movie == *original)
+            .any(|(refused, keys, movie)| *refused == style && *keys == labels && **movie == **original)
     };
     {
         let kept = kept();
@@ -419,24 +430,31 @@ fn redrawn(
         if refused_before(&kept) {
             return Ok(None);
         }
-        if kept.drawn.len() >= MOST_DRAWN {
+        if kept.drawn.len() >= MOST_VERSIONS {
             drop(kept);
             warn_once(Warning::TooManyMovies);
             return Ok(None);
         }
     }
     let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
-    let warning = match style.redraw(original, &glyph) {
+    let warning = match style.redraw_with_labels(original, &labels, &glyph) {
         Ok(drawn) => {
             let drawn = drawn.into_boxed_slice();
             let mut kept = kept();
             if let Some(redrawn) = drawn_before(&kept) {
                 return Ok(Some(redrawn));
             }
+            if !can_publish(kept.drawn.len(), MOST_VERSIONS, kept.published_bytes, drawn.len()) {
+                drop(kept);
+                warn_once(Warning::TooManyMovies);
+                return Ok(None);
+            }
+            kept.published_bytes += drawn.len();
             let redrawn: &'static [u8] = Box::leak(drawn);
             kept.drawn.push(Drawn {
-                original: original.into(),
+                original: Arc::clone(original),
                 style,
+                labels,
                 redrawn,
             });
             drop(kept);
@@ -457,8 +475,8 @@ fn redrawn(
         Err(Refusal::NothingDrawn) => Warning::NothingDrawn,
     };
     let mut kept = kept();
-    if kept.refused.len() < MOST_DRAWN && !refused_before(&kept) {
-        kept.refused.push((style, original.into()));
+    if kept.refused.len() < MOST_VERSIONS && !refused_before(&kept) {
+        kept.refused.push((style, labels, original.as_ref().into()));
     }
     drop(kept);
     warn_once(warning);
@@ -470,15 +488,16 @@ fn redrawn(
 /// alternate classes; made once for each distinct original and base.
 /// `base_movie` itself when that cannot be made, or the cache is full.
 fn combined(
-    original: &[u8],
+    original: &Arc<[u8]>,
     base: Option<Style>,
     base_movie: &'static [u8],
     looks: &[(Option<Style>, &[u8])],
+    labels: KeyLabels,
 ) -> &'static [u8] {
     let made_before = |kept: &Kept| {
         kept.combined
             .iter()
-            .find(|made| made.base == base && *made.original == *original)
+            .find(|made| made.base == base && made.labels == labels && *made.original == **original)
             .map(|made| made.movie)
     };
     {
@@ -486,7 +505,7 @@ fn combined(
         if let Some(movie) = made_before(&kept) {
             return movie;
         }
-        if kept.combined.len() >= MOST_DRAWN * 3 {
+        if kept.combined.len() >= MOST_VERSIONS * 3 {
             return base_movie;
         }
     }
@@ -501,10 +520,15 @@ fn combined(
     if let Some(movie) = made_before(&kept) {
         return movie;
     }
+    if !can_publish(kept.combined.len(), MOST_VERSIONS * 3, kept.published_bytes, movie.len()) {
+        return base_movie;
+    }
+    kept.published_bytes += movie.len();
     let movie: &'static [u8] = Box::leak(movie.into_boxed_slice());
     kept.combined.push(Combined {
-        original: original.into(),
+        original: Arc::clone(original),
         base,
+        labels,
         movie,
     });
     drop(kept);
@@ -516,6 +540,29 @@ fn combined(
     movie
 }
 
+fn can_publish(versions: usize, limit: usize, used: usize, bytes: usize) -> bool {
+    versions < limit && used <= MOST_PUBLISHED_BYTES && bytes <= MOST_PUBLISHED_BYTES - used
+}
+
+/// A label snapshot is stable throughout drawing and combining every look.
+fn copies_for(original: &Arc<[u8]>, labels: KeyLabels) -> Vec<(Option<Style>, &'static [u8])> {
+    let fonts = OnceCell::new();
+    let mut redrawn: Vec<(Style, &'static [u8])> = Vec::new();
+    for &style in styles() {
+        match self::redrawn(original, style, &fonts, labels) {
+            Ok(Some(copy)) => redrawn.push((style, copy)),
+            Ok(None) => {}
+            Err(NotIconMovie) => break,
+        }
+    }
+    if redrawn.is_empty() { return Vec::new(); }
+    let Some(own) = own_movie(original) else { return Vec::new() };
+    let mut looks: Vec<(Option<Style>, &'static [u8])> = vec![(None, own)];
+    looks.extend(redrawn.iter().map(|&(style, movie)| (Some(style), movie)));
+    looks.iter().map(|&(base, base_movie)|
+        (base, combined(original, base, base_movie, &looks, labels))).collect()
+}
+
 /// Keeps the copies served of the movie at `memory` when it is the icon
 /// movie (one per look of [`styles`] that could be drawn, and the title's
 /// own), and forgets what the store kept under its tag before.
@@ -525,33 +572,14 @@ fn combined(
 /// `memory` names bytes the title holds readable for this call.
 unsafe fn keep(memory: &InMemory) {
     // SAFETY: forwarded from the caller.
-    let original = unsafe { copy_of(memory) };
-    let fonts = OnceCell::new();
-    let mut served: Vec<(Option<Style>, &'static [u8])> = Vec::new();
-    if let Some(original) = &original {
-        let mut redrawn: Vec<(Style, &'static [u8])> = Vec::new();
-        for &style in styles() {
-            match self::redrawn(original, style, &fonts) {
-                Ok(Some(copy)) => redrawn.push((style, copy)),
-                Ok(None) => {}
-                // No other style makes it the icon movie.
-                Err(NotIconMovie) => break,
-            }
-        }
-        if !redrawn.is_empty() {
-            let own: &'static [u8] = own_movie(original);
-            let mut looks: Vec<(Option<Style>, &'static [u8])> = vec![(None, own)];
-            looks.extend(redrawn.iter().map(|&(style, movie)| (Some(style), movie)));
-            for &(base, base_movie) in &looks {
-                served.push((base, combined(original, base, base_movie, &looks)));
-            }
-        }
-    }
+    let original = unsafe { copy_of(memory) }.filter(|original| read_icons(original).is_ok())
+        .map(Arc::<[u8]>::from);
+    // The binding callback and all drawing run outside the cache lock.
+    let labels = KeyLabels::current();
+    let served = original.as_ref().map_or_else(Vec::new, |original| copies_for(original, labels));
     let mut kept = kept();
     kept.stored.retain(|stored| stored.tag != memory.tag);
-    if served.is_empty() {
-        return;
-    }
+    let Some(original) = original else { return };
     if kept.stored.len() >= MOST_STORED {
         kept.stored.remove(0);
     }
@@ -559,35 +587,47 @@ unsafe fn keep(memory: &InMemory) {
         tag: memory.tag.to_owned(),
         address: memory.address,
         len: memory.len,
+        original,
+        labels,
         served,
     });
 }
 
 /// The title's own icon movie, kept for as long as it runs: once for each
 /// distinct movie.
-fn own_movie(original: &[u8]) -> &'static [u8] {
+fn own_movie(original: &[u8]) -> Option<&'static [u8]> {
     static OWN: Mutex<Vec<&'static [u8]>> = Mutex::new(Vec::new());
     let mut own = OWN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&movie) = own.iter().find(|&&movie| movie == original) {
-        return movie;
+        return Some(movie);
     }
+    let mut kept = kept();
+    if !can_publish(own.len(), MOST_DRAWN, kept.published_bytes, original.len()) { return None; }
+    kept.published_bytes += original.len();
     let movie: &'static [u8] = Box::leak(original.into());
-    if own.len() < MOST_DRAWN {
-        own.push(movie);
-    }
-    movie
+    own.push(movie);
+    Some(movie)
 }
 
 /// The copies served of the movie the store keeps at `memory`, one per look
 /// of its own icon classes.
 fn served(memory: &InMemory) -> Option<Vec<(Option<Style>, &'static [u8])>> {
-    kept()
-        .stored
-        .iter()
-        .find(|stored| {
-            stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
-        })
-        .map(|stored| stored.served.clone())
+    let labels = KeyLabels::current();
+    let (original, previous, copies) = {
+        let kept = kept();
+        let stored = kept.stored.iter().find(|stored|
+            stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len)?;
+        (Arc::clone(&stored.original), stored.labels, stored.served.clone())
+    };
+    if previous == labels { return Some(copies); }
+    let copies = copies_for(&original, labels);
+    let mut kept = kept();
+    let stored = kept.stored.iter_mut().find(|stored|
+        stored.tag == memory.tag && stored.address == memory.address && stored.len == memory.len
+            && Arc::ptr_eq(&stored.original, &original))?;
+    stored.labels = labels;
+    stored.served = copies.clone();
+    Some(copies)
 }
 
 /// Answers a movie that loads the icon movie by name with our copy whose
@@ -753,6 +793,7 @@ unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, 
 mod tests {
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
+    use larp_formats::gfx;
 
     use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -929,8 +970,52 @@ mod tests {
         WANTED.store(code, Ordering::Relaxed);
     }
 
+    static REBOUND_A: AtomicU8 = AtomicU8::new(0);
+    static REBOUND_RIGHT: AtomicU8 = AtomicU8::new(0);
+    static SECONDARY_A: AtomicU8 = AtomicU8::new(0);
+
+    fn live_bindings() -> super::super::BoundKeys {
+        use larp_core::pad::{PadControl, fallback_key};
+        assert!(super::KEPT.try_lock().is_ok(), "the binding callback must run outside the movie cache lock");
+        PadControl::ALL.iter().map(|&control| {
+            let changed = if control == PadControl::A { REBOUND_A.load(Ordering::Relaxed) }
+                else if control == PadControl::RightStickLeft { REBOUND_RIGHT.load(Ordering::Relaxed) } else { 0 };
+            let mut keys = match changed { 0 => vec![fallback_key(control)], 0xFF => vec![], key => vec![key] };
+            if control == PadControl::A && !keys.is_empty() && SECONDARY_A.load(Ordering::Relaxed) != 0 {
+                keys.push(SECONDARY_A.load(Ordering::Relaxed));
+            }
+            (control, keys)
+        }).collect()
+    }
+
+    fn assigned_movie(text: &str) -> &'static [u8] {
+        let movie = InMemory::parse(text).unwrap();
+        // SAFETY: the hook published these immutable bytes for the entire process.
+        unsafe { std::slice::from_raw_parts(movie.address as *const u8, movie.len) }
+    }
+
+    fn shape_bytes(movie: &[u8], id: u16) -> Vec<u8> {
+        // The fixture's frame header is 13 bytes. Handle both short and long
+        // tag lengths as the GFX writer may use either in combined movies.
+        let mut at = 13usize;
+        while at + 2 <= movie.len() {
+            let tag = u16::from_le_bytes(movie[at..at + 2].try_into().unwrap());
+            let code = tag >> 6;
+            let (start, len) = if tag & 63 == 63 {
+                (at + 6, u32::from_le_bytes(movie[at + 2..at + 6].try_into().unwrap()) as usize)
+            } else { (at + 2, usize::from(tag & 63)) };
+            let end = start + len;
+            if code == 32 && u16::from_le_bytes(movie[start..start + 2].try_into().unwrap()) == id {
+                return movie[start..end].to_vec();
+            }
+            at = end;
+        }
+        panic!("missing shape {id}");
+    }
+
     #[test]
     fn a_movie_loaded_by_name_is_answered_with_the_redrawn_copy_of_what_the_store_holds() {
+        let _source = super::super::KeyLabels::test_source(live_bindings);
         assert!(
             TITLE
                 .set(Title {
@@ -972,6 +1057,49 @@ mod tests {
 
         // The same movie under another tag shares the copy.
         assert_eq!(ask(0, &name, &two), [""; 0]);
+        assert_eq!(ask(3, &name, &two), served);
+
+        let old_bytes = assigned_movie(&served[0]).to_vec();
+        let count = super::kept().drawn.len();
+        REBOUND_A.store(0x69, Ordering::Relaxed);
+        let rebound = ask(3, &name, &one);
+        assert_ne!(rebound, served);
+        assert_eq!(ask(3, &name, &two), rebound);
+        assert!(super::kept().drawn.len() > count);
+        let count = super::kept().drawn.len();
+        assert_eq!(ask(3, &name, &one), rebound);
+        assert_eq!(super::kept().drawn.len(), count, "unchanged visible labels never redraw");
+        SECONDARY_A.store(b'G', Ordering::Relaxed);
+        assert_eq!(ask(3, &name, &one), rebound);
+        assert_eq!(super::kept().drawn.len(), count, "an invisible secondary binding never redraws");
+        SECONDARY_A.store(0, Ordering::Relaxed);
+
+        REBOUND_A.store(0xFF, Ordering::Relaxed);
+        let cleared = ask(3, &name, &one);
+        assert_ne!(cleared, rebound);
+        assert_eq!(shape_bytes(assigned_movie(&cleared[0]), 3001), shape_bytes(&icons, 3001),
+            "clearing A restores its gamepad picture instead of stale Num9");
+        REBOUND_A.store(b'G', Ordering::Relaxed);
+        let next = ask(3, &name, &one);
+        assert_ne!(next, cleared);
+        REBOUND_RIGHT.store(b'U', Ordering::Relaxed);
+        let right = ask(3, &name, &one);
+        assert_ne!(shape_bytes(assigned_movie(&right[0]), 5901), shape_bytes(assigned_movie(&next[0]), 5901),
+            "IJKL group prompts reflect a rebound J key");
+
+        let before_budget = super::kept().published_bytes;
+        let before_count = super::kept().drawn.len();
+        super::kept().published_bytes = super::MOST_PUBLISHED_BYTES;
+        REBOUND_A.store(b'V', Ordering::Relaxed);
+        let limited = ask(3, &name, &one);
+        assert_eq!(limited.len(), 1, "the budget falls back to a valid original/alternate movie");
+        assert!(gfx::Movie::parse(assigned_movie(&limited[0])).is_some());
+        assert_eq!(super::kept().drawn.len(), before_count);
+        assert_eq!(assigned_movie(&served[0]), old_bytes, "previously published bytes stay readable");
+        super::kept().published_bytes = before_budget;
+        REBOUND_A.store(0, Ordering::Relaxed);
+        REBOUND_RIGHT.store(0, Ordering::Relaxed);
+        assert_eq!(ask(3, &name, &one), served);
         assert_eq!(ask(3, &name, &two), served);
 
         // The tag at another address is not the movie the copy was made of.
@@ -1024,6 +1152,16 @@ mod tests {
         let all = exported.iter().fold(0, |all, &look| all | look);
         let missing = (0..u64::BITS).find(|&n| all & (1 << n) == 0).unwrap();
         assert_eq!(redirected(&[ICON_CLASS, missing.to_string().as_bytes()].concat()), None);
+    }
+
+    #[test]
+    fn published_copy_limits_check_versions_bytes_and_overflow() {
+        assert!(super::can_publish(0, 128, 0, super::MOST_PUBLISHED_BYTES));
+        assert!(!super::can_publish(128, 128, 0, 1));
+        assert!(!super::can_publish(0, 128, super::MOST_PUBLISHED_BYTES, 1));
+        assert!(!super::can_publish(0, 128, usize::MAX, 1));
+        assert!(!super::can_publish(0, 128, usize::MAX, 0));
+        assert!(!super::can_publish(0, 128, 0, usize::MAX));
     }
 
     /// What the stand-in lookup answers for a name of ours.

@@ -15092,6 +15092,11 @@ fn title_window() -> Option<HWND> {
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether this is the window currently receiving the swap chain's picture.
+pub fn is_presentation_window(hwnd: *mut std::ffi::c_void) -> bool {
+    !hwnd.is_null() && SHOWN_IN.load(Ordering::Acquire) == hwnd as usize
+}
+
 /// The DPI of the monitor the picture's window is on, and the height of the
 /// window's client area in that monitor's pixels: for the size of what the
 /// layer draws over the picture (`crate::overlay`). Asked as a thread that
