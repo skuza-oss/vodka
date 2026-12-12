@@ -294,7 +294,9 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         let (kept, gone): (Vec<Layout>, Vec<Layout>) =
             std::mem::take(&mut s.layouts).into_iter().partition(|l| l.placement == placement && live.contains(&l.range));
         s.layouts = kept;
-        let_go::left_behind(gone.into_iter().flat_map(|l| l.heaps));
+        // Only a reset's: a range the title freed within this placement keeps
+        // its heaps to what is still placed in them, as before.
+        let_go::left_behind(gone.into_iter().filter(|l| l.placement != placement).flat_map(|l| l.heaps));
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
