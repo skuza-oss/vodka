@@ -1,5 +1,6 @@
 export type Values = Record<string, string>
 export type Language =
+  | 'auto'
   | 'en'
   | 'zh-CN'
   | 'zh-TW'
