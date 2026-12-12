@@ -1149,5 +1149,8 @@ export default {
   "{0}/{1} runtimes verified": "已校验 {0}/{1} 项运行库",
   "{0}: {1} PC Setup {2} not applied yet ({3}). Apply them below and try again.": "{0}：「电脑检查」中还有 {1} 项修复{2}尚未应用（{3}）。请在下方应用后重试。",
   "−1 Level": "降低 1 级",
-  "−2 Levels": "降低 2 级"
+  "−2 Levels": "降低 2 级",
+  "Custom Environment Variables": "自定义环境变量",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "每行一个 KEY=VALUE。在启动游戏或准备着色器时生效。",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

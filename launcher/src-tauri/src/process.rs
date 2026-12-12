@@ -337,6 +337,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     child.env("LARP_SHADER_REPLACE", dir);
     if kind == Kind::Shaders {
+        apply_custom_env(&mut child, &config.launch.custom_env)?;
         return Ok(child);
     }
 
@@ -510,6 +511,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
+    apply_custom_env(&mut child, &launch.custom_env)?;
 
     child
         .arg("run")
@@ -529,6 +531,13 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.arg("-skipToIIS");
     }
     Ok(child)
+}
+
+fn apply_custom_env(child: &mut Command, raw: &str) -> Result<()> {
+    for (key, value) in config::parse_custom_env(raw)? {
+        child.env(key, value);
+    }
+    Ok(())
 }
 
 fn progress(text: &str) -> Option<(u64, u64)> {
@@ -1472,5 +1481,44 @@ mod tests {
         // (a managed key matches whatever case the variable was set in)
         assert!(is_managed_larp_env("LARP_RESOLUTION"));
         assert!(is_managed_larp_env("LARP_CACHE_DIR"));
+    }
+
+    #[test]
+    fn custom_env_vars_apply_and_override_defaults_for_play_and_shaders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        config.launch.custom_env =
+            "# custom overrides\nLARP_LOG=debug\nLARP_HITCH_MS=75\nCUSTOM_FLAG=hello=world\n"
+                .into();
+
+        for kind in [Kind::Play, Kind::Shaders] {
+            let child = prepare_command(&config, &root, kind).unwrap();
+            let envs: std::collections::HashMap<String, Option<String>> = child
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|s| s.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect();
+            assert_eq!(envs.get("LARP_LOG"), Some(&Some("debug".into())));
+            assert_eq!(envs.get("LARP_HITCH_MS"), Some(&Some("75".into())));
+            assert_eq!(envs.get("CUSTOM_FLAG"), Some(&Some("hello=world".into())));
+        }
     }
 }

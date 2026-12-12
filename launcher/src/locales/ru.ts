@@ -1209,5 +1209,8 @@ export default {
   "{0}/{1} Verified": "Проверено {0}/{1}",
   "{0}/{1} runtimes verified": "Проверено компонентов: {0}/{1}",
   "−1 Level": "−1 уровень",
-  "−2 Levels": "−2 уровня"
+  "−2 Levels": "−2 уровня",
+  "Custom Environment Variables": "Пользовательские переменные среды",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "По одной паре KEY=VALUE на строку. Применяется при запуске игры и подготовке шейдеров.",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

@@ -895,5 +895,8 @@ export default {
   "{0}/{1} Verified": "{0}/{1} doğrulandı",
   "{0}/{1} runtimes verified": "{0}/{1} bileşen doğrulandı",
   "−1 Level": "−1 seviye",
-  "−2 Levels": "−2 seviye"
+  "−2 Levels": "−2 seviye",
+  "Custom Environment Variables": "Özel Ortam Değişkenleri",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "Her satıra bir KEY=VALUE yazın. Oyun başlatılırken veya gölgelendiriciler hazırlanırken uygulanır.",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

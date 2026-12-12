@@ -895,5 +895,8 @@ export default {
   "{0}/{1} Verified": "تم التحقق من {0}/{1}",
   "{0}/{1} runtimes verified": "مكونات التشغيل التي تم التحقق منها: {0}/{1}",
   "−1 Level": "خفض مستوى واحد",
-  "−2 Levels": "خفض مستويين"
+  "−2 Levels": "خفض مستويين",
+  "Custom Environment Variables": "متغيرات البيئة المخصصة",
+  "One KEY=VALUE per line. Applied when launching the game or preparing shaders.": "سطر واحد بصيغة KEY=VALUE لكل متغير. تُطبّق عند تشغيل اللعبة أو تجهيز المظللات.",
+  "LARP_HITCH_MS=100\nLARP_LOG=debug": "LARP_HITCH_MS=100\nLARP_LOG=debug"
 } satisfies Record<string, string>

@@ -54,7 +54,7 @@ export const pathFields: PathFieldMeta[] = [
   },
 ]
 
-export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll'
+export type LaunchControlType = 'segmented' | 'select' | 'toggle' | 'integer' | 'decimal' | 'dll' | 'textarea'
 
 export interface LaunchFieldMeta {
   key: keyof LaunchOptions
@@ -287,6 +287,13 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'dll',
   },
   {
+    key: 'customEnv',
+    label: 'Custom Environment Variables',
+    description: 'One KEY=VALUE per line. Applied when launching the game or preparing shaders.',
+    control: 'textarea',
+    placeholder: 'LARP_HITCH_MS=100\nLARP_LOG=debug',
+  },
+  {
     key: 'ultimateEdition',
     label: 'Ultimate Edition',
     description: 'Enable if you own this edition.',
@@ -478,7 +485,7 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+export const advancedOverrideFields: string[] = ['mfgUnlocker', 'customEnv', 'ultimateEdition', 'viceCityPack']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {
