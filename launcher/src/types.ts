@@ -56,6 +56,7 @@ export interface LaunchOptions {
   asyncCompute: boolean
   weatherFix: boolean
   dsTriggers: boolean
+  dsSdl: boolean
   dsTriggerStrength: string
   dsLightbar: string
   dsHaptics: boolean
