@@ -623,6 +623,22 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Replaces the running launcher and, when the install folder's launcher is
+/// another file, that one too. Returns the launcher to start.
+fn install_launcher(current_exe: &Path, install_dir: &Path, new_launcher: &[u8]) -> Result<PathBuf> {
+    self_replace_executable(current_exe, new_launcher)?;
+    let canonical_launcher = install_dir.join("vodka-launcher.exe");
+    if canonical_launcher != current_exe {
+        // The running launcher is already the new one: start the install
+        // folder's only if it was replaced too, never the old one left there.
+        match write_atomic_file(&canonical_launcher, new_launcher) {
+            Ok(()) => return Ok(canonical_launcher),
+            Err(error) => eprintln!("could not update {}: {error:#}", canonical_launcher.display()),
+        }
+    }
+    Ok(current_exe.to_owned())
+}
+
 /// Extract validated payload entries from `archive_file` into `install_dir`.
 /// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
 /// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
@@ -781,15 +797,10 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
         }
     }
 
-    let mut relaunch_target = current_exe.clone();
-    if let Some(new_launcher) = launcher_bytes {
-        self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
-        if canonical_launcher != current_exe {
-            let _ = write_atomic_file(&canonical_launcher, &new_launcher);
-            relaunch_target = canonical_launcher;
-        }
-    }
+    let relaunch_target = match launcher_bytes {
+        Some(new_launcher) => install_launcher(&current_exe, &install_dir, &new_launcher)?,
+        None => current_exe.clone(),
+    };
 
     emit_progress(
         app,
@@ -1029,6 +1040,30 @@ mod tests {
         assert!(write_atomic_file(&folder, b"new").is_err());
         assert_eq!(fs::read(folder.join("kept.lua")).unwrap(), b"kept");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_launcher_that_could_not_be_written_is_not_the_one_relaunched() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = dir.path().join("elsewhere").join("launcher.exe");
+        let install = dir.path().join("install");
+        fs::create_dir_all(running.parent().unwrap()).unwrap();
+        fs::create_dir_all(&install).unwrap();
+
+        fs::write(&running, b"old").unwrap();
+        let target = install_launcher(&running, &install, b"new").unwrap();
+        assert_eq!(target, install.join("vodka-launcher.exe"));
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&running).unwrap(), b"new");
+
+        // The install folder's launcher cannot be replaced: the old one must
+        // not be started in place of the new one.
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(&running, b"old").unwrap();
+        let target = install_launcher(&running, &install, b"newer").unwrap();
+        assert_eq!(target, running);
+        assert_eq!(fs::read(&running).unwrap(), b"newer");
     }
 
     #[test]
