@@ -359,6 +359,8 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
       { key: 'AircraftYawLeft', label: 'Aircraft Yaw Left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
+      { key: 'AircraftPitchForward', label: 'Aircraft Pitch Forward', pad: 'Air LS Up', description: 'Bind two unused pitch keys to use forward and back (W/S by default) for aircraft throttle. Try Num8.' },
+      { key: 'AircraftPitchBack', label: 'Aircraft Pitch Back', pad: 'Air LS Down', description: 'Try Num2 to pitch back. Clear either pitch binding to restore the original flight controls.' },
     ],
   },
   {

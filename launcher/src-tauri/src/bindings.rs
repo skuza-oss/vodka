@@ -39,6 +39,8 @@ pub const ACTION_KEYS: &[&str] = &[
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
+    "AircraftPitchForward",
+    "AircraftPitchBack",
     "Focus",
     "RightStickMouse",
     "LookUp",
@@ -58,6 +60,8 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
+    "AircraftPitchForward",
+    "AircraftPitchBack",
     "Focus",
     "RightStickMouse",
 ];
@@ -122,6 +126,8 @@ impl Default for Bindings {
             ("Handbrake", &["Space"][..]),
             ("AircraftYawLeft", &["Q"][..]),
             ("AircraftYawRight", &["E"][..]),
+            ("AircraftPitchForward", &[][..]),
+            ("AircraftPitchBack", &[][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
             ("RightStickMouse", &["Alt"][..]),
             ("LookUp", &["I"][..]),
@@ -494,6 +500,8 @@ pub fn format_ini(b: &Bindings) -> String {
         "Handbrake",
         "AircraftYawLeft",
         "AircraftYawRight",
+        "AircraftPitchForward",
+        "AircraftPitchBack",
         "Focus",
         "RightStickMouse",
     ] {
@@ -576,6 +584,14 @@ mod tests {
         assert!(text.contains("A = Shift, Enter"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
+    }
+
+    #[test]
+    fn aircraft_pitch_keys_roundtrip_without_changing_existing_bindings() {
+        let mut b = Bindings::default();
+        b.keys.insert("AircraftPitchForward".into(), vec!["Num8".into()]);
+        b.keys.insert("AircraftPitchBack".into(), vec!["Num2".into()]);
+        assert_eq!(parse(&format_ini(&b)).unwrap(), b);
     }
 
     #[test]

@@ -113,10 +113,11 @@ const BUTTONS: &[(&str, u32)] = &[
     ("DpadLeft", LEFT),
     ("DpadRight", RIGHT),
 ];
-/// The triggers, the left stick's four ways and the right stick's (look,
-/// beside the mouse).
-const AXES: [&str; 10] =
-    ["LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp"];
+/// The triggers, movement, look and optional aircraft pitch keys.
+const AXES: [&str; 12] = [
+    "LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp",
+    "AircraftPitchForward", "AircraftPitchBack",
+];
 
 /// The wheel as two pseudo virtual keys (0x0E and 0x0F are unassigned).
 const WHEEL_UP: u8 = 0x0E;
@@ -348,6 +349,8 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
+    ControlMeta { key: "AircraftPitchForward", aliases: &[], label: "Aircraft Pitch Forward", about: "Bind both pitch directions to use forward/back for throttle in aircraft. Try Num8.", default_text: "none" },
+    ControlMeta { key: "AircraftPitchBack", aliases: &[], label: "Aircraft Pitch Back", about: "Bind both pitch directions to use forward/back for throttle in aircraft. Try Num2.", default_text: "none" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
     ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
     ControlMeta { key: "SwitchShoulder", aliases: &["switch_shoulder"], label: "Switch Shoulder (Aiming)", about: "Native PC camera shoulder swap while aiming on foot without jumping (requires NativeActions=1).", default_text: "X" },
@@ -381,6 +384,8 @@ VehicleAim = Mouse2
 Handbrake = Space
 AircraftYawLeft = Q
 AircraftYawRight = E
+AircraftPitchForward = none
+AircraftPitchBack = none
 Focus = CapsLock, Mouse4
 RightStickMouse = Alt
 MoveUp = W
@@ -441,7 +446,7 @@ fn is_unbound(input: &str) -> bool {
 struct Bindings {
     enabled: bool,
     buttons: Vec<(u8, u32)>,
-    axes: [Vec<u8>; 10],
+    axes: [Vec<u8>; AXES.len()],
     sensitivity: f32,
     /// Keys that sprint: the left stick clicked as the player starts moving with one held.
     sprint: Vec<u8>,
@@ -1427,6 +1432,20 @@ fn eval_pad(
     let mut right_trigger = rt_base.max(ui_pad.right_trigger);
     let mut left_y = move_up - move_down;
 
+    let pitch_key = |vk: &u8| {
+        !yaw_skip.contains(vk) && *vk != b.right_stick_mouse
+            && !b.axes[..10].iter().any(|keys| keys.contains(vk))
+            && !b.buttons.iter().any(|(key, _)| key == vk)
+            && !b.focus.contains(vk) && !b.sprint.contains(vk)
+            && !(b.axes[10].contains(vk) && b.axes[11].contains(vk))
+    };
+    if piloting && b.axes[10].iter().any(pitch_key) && b.axes[11].iter().any(pitch_key) {
+        right_trigger = right_trigger.max(move_up);
+        left_trigger = left_trigger.max(move_down);
+        let pitch = |keys: &[u8]| u8::from(keys.iter().any(|vk| held(*vk) && pitch_key(vk))) as f32;
+        left_y = pitch(&b.axes[10]) - pitch(&b.axes[11]);
+    }
+
     if driving {
         // W / S are gas / brake, Shift / Ctrl lean (left stick Y), and Handbrake
         // sends A (land vehicles only). In normal driving, LMB fires RB without
@@ -2004,6 +2023,31 @@ mod tests {
         let pad = eval_pad(&b, held, &keys, Seat::BoatDriver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
         assert_eq!(pad.right_trigger, 1.0);
         assert_eq!(pad.buttons, X, "Boats keep Space as X for boat-to-boat jump");
+    }
+
+    #[test]
+    fn aircraft_throttle_needs_a_complete_pitch_binding() {
+        let pilot = |b: &Bindings, keys: &[KeyState], seat| {
+            eval_pad(b, |vk| key_held(keys, vk), keys, seat, false, false, UiMode::None, PadState::default(), 0, [0.0; 2])
+        };
+        let partial = parse("MoveUp = W\nAircraftPitchForward = Num8").unwrap();
+        let old = pilot(&partial, &[ks(b'W')], Seat::AircraftPilot);
+        assert_eq!((old.right_trigger, old.left_y), (0.0, 1.0));
+        for (forward, back) in [("Q", "E"), ("Num8", "Num8"), ("I", "K"), ("W", "S")] {
+            let b = parse(&format!(
+                "MoveUp = W\nMoveDown = S\nLookUp = I\nLookDown = K\nAircraftPitchForward = {forward}\nAircraftPitchBack = {back}"
+            )).unwrap();
+            let pad = pilot(&b, &[ks(b'W')], Seat::AircraftPilot);
+            assert_eq!((pad.right_trigger, pad.left_y), (0.0, 1.0));
+        }
+        let b = parse("MoveUp = W\nMoveDown = S\nAircraftPitchForward = Num8\nAircraftPitchBack = Num2\nRT = Mouse1").unwrap();
+        let up = pilot(&b, &[ks(b'W'), ks(0x62)], Seat::AircraftPilot);
+        assert_eq!((up.right_trigger, up.left_y), (1.0, -1.0));
+        let down = pilot(&b, &[ks(b'S'), ks(0x68)], Seat::AircraftPilot);
+        assert_eq!((down.left_trigger, down.left_y), (1.0, 1.0));
+        assert_eq!(pilot(&b, &[ks(1)], Seat::AircraftPilot).right_trigger, 1.0);
+        let foot = pilot(&b, &[ks(b'W')], Seat::None);
+        assert_eq!((foot.right_trigger, foot.left_y), (0.0, 1.0));
     }
 
     #[test]
