@@ -96,11 +96,11 @@ impl Recovery {
     }
 }
 
-pub(crate) fn finite_motion(scale: [f32; 2], jitter: [f32; 2]) -> bool {
+fn finite_motion(scale: [f32; 2], jitter: [f32; 2]) -> bool {
     scale.into_iter().chain(jitter).all(f32::is_finite)
 }
 
-pub(crate) fn ngx_motion(scale: [f32; 2], jitter: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+fn ngx_motion(scale: [f32; 2], jitter: [f32; 2]) -> ([f32; 2], [f32; 2]) {
     let scale = scale.map(|v| if v.is_finite() && v != 0.0 { v } else { 1.0 });
     let jitter = jitter.map(|v| if v.is_finite() { v } else { 0.0 });
     (scale, jitter)
@@ -116,16 +116,68 @@ pub(super) fn motion(scale: [f32; 2], size: [u32; 2], jitter: [f32; 2]) -> Optio
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct History {
-    pub axes: Option<[[f32; 3]; 4]>,
+    axes: Option<[[f32; 3]; 4]>,
+    negative: Option<[bool; 2]>,
     pub invalid_motion: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Motion {
+    pub scale: [f32; 2],
+    pub jitter: [f32; 2],
+    pub history: History,
+}
+
+impl Motion {
+    pub(crate) fn evaluate(
+        scale: [f32; 2],
+        jitter: [f32; 2],
+        axes: Option<[[f32; 3]; 4]>,
+        guard: bool,
+    ) -> Self {
+        let mut invalid_motion = !finite_motion(scale, jitter);
+        let (scale, mut jitter) = ngx_motion(scale, jitter);
+        if guard {
+            // The title queries a centered Halton sequence. Allow up to a full render pixel.
+            for offset in &mut jitter {
+                if offset.abs() > 1.0 {
+                    *offset = 0.0;
+                    invalid_motion = true;
+                }
+            }
+        }
+        Self {
+            scale,
+            jitter,
+            history: History {
+                axes,
+                negative: guard.then(|| scale.map(f32::is_sign_negative)),
+                invalid_motion,
+            },
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Discontinuity {
+    CameraCut,
+    Motion,
+}
+
 impl History {
-    pub(crate) fn advance(&mut self, next: Self) -> bool {
+    pub(crate) fn advance(&mut self, next: Self) -> Option<Discontinuity> {
         let previous = std::mem::replace(self, next);
-        previous.invalid_motion
-            || next.invalid_motion
-            || previous.axes.zip(next.axes).is_some_and(|(a, b)| cut(a, b))
+        if previous.invalid_motion || next.invalid_motion {
+            return Some(Discontinuity::Motion);
+        }
+        if previous.axes.zip(next.axes).is_some_and(|(a, b)| cut(a, b)) {
+            return Some(Discontinuity::CameraCut);
+        }
+        previous
+            .negative
+            .zip(next.negative)
+            .filter(|(a, b)| a != b)
+            .map(|_| Discontinuity::Motion)
     }
 }
 
@@ -337,6 +389,62 @@ mod tests {
     }
 
     #[test]
+    fn guard_tracks_axis_signs_across_dynamic_resolution_and_jitter_phases() {
+        let mut history = History::default();
+        for (scale, jitter, reset) in [
+            ([-1920.0, 1080.0], [0.25, -0.5], false),
+            ([-1280.0, 720.0], [-0.5, 0.375], false),
+            ([1280.0, 720.0], [0.0, 0.25], true),
+            ([1920.0, 1080.0], [-0.25, 0.5], false),
+            ([1920.0, -1080.0], [0.125, -0.25], true),
+            ([1920.0, -1080.0], [-0.375, 0.0], false),
+        ] {
+            let sample = Motion::evaluate(scale, jitter, None, true);
+            assert_eq!(sample.scale, scale);
+            assert_eq!(sample.jitter, jitter);
+            assert!(!sample.history.invalid_motion);
+            assert_eq!(
+                history.advance(sample.history),
+                reset.then_some(Discontinuity::Motion)
+            );
+        }
+    }
+
+    #[test]
+    fn guard_rejects_outliers_and_preserves_the_next_clean_sample() {
+        let good = Motion::evaluate([-0.0, -1080.0], [1.0, -1.0], None, true);
+        assert_eq!(good.scale, [1.0, -1080.0]);
+        assert_eq!(good.jitter, [1.0, -1.0]);
+        assert_eq!(
+            motion(good.scale, [2, 1080], good.jitter),
+            Some([0.5, -1.0])
+        );
+        let mut history = good.history;
+        for offset in [-1.01, 4.0, f32::NAN, f32::INFINITY] {
+            let bad = Motion::evaluate(good.scale, [0.25, offset], None, true);
+            assert_eq!(bad.jitter, [0.25, 0.0]);
+            assert!(bad.history.invalid_motion);
+            assert_eq!(history.advance(bad.history), Some(Discontinuity::Motion));
+            assert_eq!(history.advance(good.history), Some(Discontinuity::Motion));
+            assert_eq!(history.advance(good.history), None);
+        }
+    }
+
+    #[test]
+    fn disabled_guard_keeps_finite_inputs_and_legacy_nonfinite_resets() {
+        let mut history = Motion::evaluate([1.0; 2], [0.0; 2], None, false).history;
+        let sample = Motion::evaluate([-1.0; 2], [2.0, -1.25], None, false);
+        assert_eq!(sample.jitter, [2.0, -1.25]);
+        assert_eq!(history.advance(sample.history), None);
+        let invalid = Motion::evaluate([f32::INFINITY, -1.0], sample.jitter, None, false);
+        assert_eq!(invalid.scale, [1.0, -1.0]);
+        assert_eq!(
+            history.advance(invalid.history),
+            Some(Discontinuity::Motion)
+        );
+    }
+
+    #[test]
     fn history_only_reuses_consecutive_successes() {
         assert!(needs_reset(0, 1, false));
         assert!(needs_reset(0, 7, false));
@@ -352,7 +460,9 @@ mod tests {
             h.advance(History {
                 axes,
                 invalid_motion,
+                ..History::default()
             })
+            .is_some()
         };
         let mut pose = [[0.0; 3]; 4];
         pose[2][2] = 1.0;
