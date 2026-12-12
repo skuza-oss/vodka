@@ -11474,10 +11474,13 @@ impl HostList {
         }
     }
 
+    /// Marks `bits` dirty. `bits` may name more than one: each is set,
+    /// unless all of them already are (one set already must not keep
+    /// another from being set, or what it marks outlives the list's clear).
     #[inline(always)]
-    fn mark_dirty(&self, bit: u16) {
-        if self.dirty.load(Ordering::Relaxed) & bit == 0 {
-            self.dirty.fetch_or(bit, Ordering::Relaxed);
+    fn mark_dirty(&self, bits: u16) {
+        if self.dirty.load(Ordering::Relaxed) & bits != bits {
+            self.dirty.fetch_or(bits, Ordering::Relaxed);
         }
     }
 

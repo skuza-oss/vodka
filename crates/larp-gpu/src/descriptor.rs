@@ -2000,3 +2000,23 @@ mod placed_view_tests {
         assert_ne!(first[1], third[1]);
     }
 }
+
+/// Makes null every host slot, in every shader-visible heap, that still
+/// shows a host copy placed in one of `heaps` (by address,
+/// `crate::poolheap::heap_of`): heaps a frame reset left behind
+/// (`crate::poolheap::let_go`). How many slots.
+pub(crate) fn unmake_placed_in(heaps: &std::collections::HashSet<usize>) -> u32 {
+    if heaps.is_empty() {
+        return 0;
+    }
+    let shader_heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut n = 0;
+    for &(_, _, at) in shader_heaps.iter() {
+        // SAFETY: a heap is in the list until it is dropped, which takes the
+        // lock held here.
+        if let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() {
+            n += host.unmake_placed_in(heaps);
+        }
+    }
+    n
+}
