@@ -12,6 +12,8 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 - Support development: [Ko-fi](https://ko-fi.com/skuza)
 - Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
 
+**Safety:** do not run PowerShell commands or download files from links that strangers post in issue comments, even when they are offered as a fix. Only use releases from this repository or the mirror listed above.
+
 ## Requirements
 
 - **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
