@@ -843,6 +843,25 @@ fn resolve_bindings_path(
     (PathBuf::from("bindings.ini"), false)
 }
 
+fn fallback_base() -> Option<PathBuf> {
+    std::env::var_os("LARP_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+}
+
+fn configured_path() -> (PathBuf, bool) {
+    let env_path = std::env::var_os("LARP_MNK_BINDINGS").map(PathBuf::from);
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_bindings_path(env_path, exe_dir.as_deref(), fallback_base().as_deref())
+}
+
+fn controller_prompts(b: &Bindings) -> PromptMode {
+    match b.prompts {
+        PromptMode::Keys => PromptMode::Auto,
+        other => other,
+    }
+}
+
 fn store() -> Option<&'static Mutex<LiveStore>> {
     static STORE: OnceLock<Option<Mutex<LiveStore>>> = OnceLock::new();
     STORE
@@ -855,16 +874,7 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
                 tracing::info!("mouse and keyboard: off (LARP_MNK=0)");
                 return None;
             }
-            let env_path = std::env::var_os("LARP_MNK_BINDINGS").map(PathBuf::from);
-            let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
-            let fallback_base = std::env::var_os("LARP_DATA_DIR")
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
-            let (mut path, exists) = resolve_bindings_path(
-                env_path,
-                exe_dir.as_deref(),
-                fallback_base.as_deref(),
-            );
+            let (mut path, exists) = configured_path();
             let raw_text = if exists {
                 match std::fs::read_to_string(&path) {
                     Ok(s) => s,
@@ -877,7 +887,7 @@ fn store() -> Option<&'static Mutex<LiveStore>> {
                 // Auto-create default bindings.ini so MnK works out of the box even
                 // without a pre-copied bindings.ini.
                 if let Err(e) = save_atomic(&path, DEFAULT_BINDINGS_INI) {
-                    if let Some(base) = fallback_base.as_deref() {
+                    if let Some(base) = fallback_base() {
                         let fallback = base.join("larp").join("bindings.ini");
                         if save_atomic(&fallback, DEFAULT_BINDINGS_INI).is_ok() {
                             path = fallback;
@@ -975,7 +985,20 @@ pub fn enabled() -> bool {
 }
 
 pub fn prompt_mode() -> PromptMode {
-    load_bindings().map_or(PromptMode::Auto, |b| b.prompts)
+    if let Some(b) = load_bindings() {
+        return b.prompts;
+    }
+    // Controller-only play still uses the saved icon preference. Never create a binding file here.
+    static PAD_PROMPTS: OnceLock<PromptMode> = OnceLock::new();
+    *PAD_PROMPTS.get_or_init(|| {
+        let (path, exists) = configured_path();
+        if !exists {
+            return PromptMode::Auto;
+        }
+        std::fs::read_to_string(path).ok()
+            .and_then(|text| parse(&text).ok())
+            .map_or(PromptMode::Auto, |b| controller_prompts(&b))
+    })
 }
 
 pub(crate) fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
@@ -2034,6 +2057,20 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn controller_prompts_are_independent_of_keyboard_input() {
+        for (style, expected) in [
+            ("xbox", PromptMode::Xbox),
+            ("playstation", PromptMode::PlayStation),
+            ("auto", PromptMode::Auto),
+            ("keys", PromptMode::Auto),
+        ] {
+            let b = parse(&format!("Enabled = 0\nPrompts = {style}")).unwrap();
+            assert_eq!(controller_prompts(&b), expected);
+            assert!(!b.enabled);
+        }
     }
 
     #[test]
