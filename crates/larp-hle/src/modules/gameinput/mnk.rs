@@ -1186,6 +1186,16 @@ pub(crate) fn set_aim_sensitivity(rad: f32) -> Result<PathBuf, String> {
     mutate_key("AimSensitivity", &["MouseSensitivity"], &clamped.to_string())
 }
 
+fn step_aim_sensitivity(factor: f32) -> Result<PathBuf, String> {
+    // Read and scale under the same writer lock as F10. Only publish the
+    // new sensitivity to the camera after the atomic file write succeeds.
+    save_edit(|text| {
+        let current = parse_bindings(text, true)?.aim.sensitivity.unwrap_or_else(crate::mouselook::sensitivity);
+        let next = (current.clamp(0.00005, 0.05) * factor).clamp(0.00005, 0.05);
+        Ok(upsert_ini_key(text, "AimSensitivity", &["MouseSensitivity"], &next.to_string()))
+    })
+}
+
 pub(crate) fn stick_sensitivity() -> f32 {
     load_bindings().map_or(0.135, |b| b.sensitivity)
 }
@@ -2092,15 +2102,12 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
                         let next = crate::vehicle::cycle_auto_center();
                         let _ = set_vehicle_auto_center_mode(next);
                     }
-                    0xDB /* '[' */ if crate::mouselook::captured() => {
-                        let sens = crate::mouselook::adjust_sensitivity(1.0 / 1.15);
-                        let _ = set_aim_sensitivity(sens);
-                        tracing::info!(aim_sensitivity = sens, "mouse and keyboard: AimSensitivity decreased ([)");
-                    }
-                    0xDD /* ']' */ if crate::mouselook::captured() => {
-                        let sens = crate::mouselook::adjust_sensitivity(1.15);
-                        let _ = set_aim_sensitivity(sens);
-                        tracing::info!(aim_sensitivity = sens, "mouse and keyboard: AimSensitivity increased (])");
+                    0xDB | 0xDD if crate::mouselook::captured() => {
+                        let factor = if wparam == 0xDB { 1.0 / 1.15 } else { 1.15 };
+                        match step_aim_sensitivity(factor) {
+                            Ok(_) => tracing::info!(aim_sensitivity = aim_sensitivity(), "mouse and keyboard: AimSensitivity adjusted"),
+                            Err(error) => tracing::warn!(%error, "mouse and keyboard: could not save AimSensitivity"),
+                        }
                     }
                     _ => {}
                 }
@@ -2191,11 +2198,29 @@ mod tests {
         set_aim_sensitivity(0.0014).unwrap();
         assert_eq!(forward(), vec![b'S']);
         assert!(std::fs::read_to_string(&path).unwrap().contains("MoveUp = S"));
+        // A queued editor change is the starting value even before the watcher
+        // publishes it. Neither bracket factor should lose precision on disk.
+        save_atomic(&path, "MoveUp = S\nAimSensitivity = 0.0001\n").unwrap();
+        let mut expected = 0.0001f32;
+        for factor in [1.15, 1.0 / 1.15] {
+            expected *= factor;
+            step_aim_sensitivity(factor).unwrap();
+            let saved = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(saved.aim.sensitivity, Some(expected));
+            assert_eq!(aim_sensitivity(), expected);
+            assert_eq!(crate::mouselook::sensitivity(), expected);
+        }
+        set_aim_sensitivity(0.00005).unwrap();
+        step_aim_sensitivity(1.0 / 1.15).unwrap();
+        assert_eq!(aim_sensitivity(), 0.00005);
+        set_aim_sensitivity(0.0014).unwrap();
+
         // Block the atomic save and check that neither the live hook nor the
         // thread-local cache sees the failed edit.
         let temp = path.with_extension("ini.new");
         std::fs::create_dir(&temp).unwrap();
         let result = set_aim_sensitivity(0.002);
+        assert!(step_aim_sensitivity(1.15).is_err());
         std::fs::remove_dir(temp).unwrap();
         assert!(result.is_err());
         assert_eq!(aim_sensitivity(), 0.0014);

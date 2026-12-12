@@ -439,25 +439,6 @@ pub(crate) fn set_invert_y(on: bool) {
     INVERT_Y.store(on, Ordering::Relaxed);
 }
 
-/// Scales the live 1:1 `AimSensitivity` multiplier by `factor` (clamped to
-/// `0.00005..=0.05` radians/count) and returns the new value.
-pub(crate) fn adjust_sensitivity(factor: f32) -> f32 {
-    let mut cur = SENS_BITS.load(Ordering::Relaxed);
-    loop {
-        let base = if cur == 0 { DEFAULT_SENS } else { f32::from_bits(cur) };
-        let next = (base * factor).clamp(0.00005, 0.05);
-        match SENS_BITS.compare_exchange_weak(
-            cur,
-            next.to_bits(),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return next,
-            Err(observed) => cur = observed,
-        }
-    }
-}
-
 /// Whether the mouse is captured for the look now.
 pub fn captured() -> bool {
     CAPTURED.load(Ordering::Relaxed)
