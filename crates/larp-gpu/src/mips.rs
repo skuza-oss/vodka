@@ -1929,6 +1929,11 @@ impl Stored {
     }
 }
 
+/// An explicit launch limit takes precedence over the target-based ceiling.
+fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
+    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+}
+
 #[derive(Clone, Copy)]
 enum KeptCap {
     Default,
@@ -1952,20 +1957,31 @@ impl KeptCap {
     }
 
     fn limit(self, figures: Option<crate::cardmem::Figures>, kept: u64, previous: u64) -> u64 {
+        self.limit_with_reserve(figures, kept, previous, crate::cardmem::FG_RESERVE.load(Relaxed))
+    }
+
+    fn limit_with_reserve(
+        self,
+        figures: Option<crate::cardmem::Figures>,
+        kept: u64,
+        previous: u64,
+        reserve: u64,
+    ) -> u64 {
         let Some(f) = figures else { return 0 };
-        let base = (f.target() / 24).clamp(128 << 20, 512 << 20);
         let max = match self {
-            Self::Default => return base,
-            Self::Manual(bytes) => return bytes,
+            Self::Default => return kept_limit(f.target(), None),
+            Self::Manual(bytes) => return kept_limit(f.target(), Some(bytes)),
             Self::Auto(_) if f.budget == 0 => return 0,
             Self::Auto(max) => max,
         };
+        let base = kept_limit(f.target(), None);
         // The card already counts kept textures. Limit growth to half the spare
         // space and let trim account for reusable heap space under pressure.
         let spare = f
             .target()
             .saturating_sub(f.used)
-            .saturating_sub(f.reserve());
+            .saturating_sub(f.reserve())
+            .saturating_sub(reserve);
         let ceiling = max.min(f.budget.saturating_sub(8 << 30) / 2);
         let next = ceiling.min(kept.saturating_add(spare / 2)).max(base);
         if spare > 0 && next > base && previous > base && previous.abs_diff(next) < 256 << 20 {
@@ -2129,9 +2145,31 @@ fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool
     }
 }
 
+fn sparse_heap_rank(sparse: &[u64], indexed: bool) -> impl Fn(u64) -> Option<usize> + '_ {
+    let index = (indexed && (16..=COMPACT_HEAPS).contains(&sparse.len())).then(|| {
+        let mut entries = [(0, 0); COMPACT_HEAPS];
+        for (rank, &heap) in sparse.iter().enumerate() {
+            entries[rank] = (heap, rank);
+        }
+        entries[..sparse.len()].sort_unstable();
+        entries
+    });
+    move |heap| {
+        let Some(entries) = &index else {
+            return sparse.iter().position(|&h| h == heap);
+        };
+        let entries = &entries[..sparse.len()];
+        let at = entries.partition_point(|&(h, _)| h < heap);
+        let &(h, rank) = entries.get(at)?;
+        (h == heap).then_some(rank)
+    }
+}
+
 fn compact(m: &mut Mips, sparse: &[u64]) {
     let Some(host) = crate::host::host() else { return };
-    let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
+    static INDEXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let indexed = *INDEXED.get_or_init(|| crate::renderopt::enabled("LARP_MIP_HEAP_INDEX"));
+    let rank = sparse_heap_rank(sparse, indexed);
     // Kept textures there go first: nothing shows them.
     let frame = crate::frame::current();
     let dropped = m.store.drop_where(frame, |s| rank(s.hosted.heap()).is_some());
@@ -3389,7 +3427,9 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod kept_limit_tests {
-    use super::{GOING_FRAMES, KeptCap, PendingDrops, compaction_pressure};
+    use super::{
+        COMPACT_HEAPS, GOING_FRAMES, KeptCap, PendingDrops, compaction_pressure, sparse_heap_rank,
+    };
     use crate::cardmem::Figures;
 
     const GIB: u64 = 1 << 30;
@@ -3420,6 +3460,22 @@ mod kept_limit_tests {
         pending.expire(10, 2 + GOING_FRAMES);
         assert_eq!(pending.bytes, 0);
         assert!(pending.batches.is_empty());
+    }
+
+    #[test]
+    fn sparse_heap_ranks_keep_the_first_match_at_each_size() {
+        for len in [0, 1, 15, 16, COMPACT_HEAPS, COMPACT_HEAPS + 1] {
+            let mut heaps: Vec<_> = (0..len as u64).rev().map(|h| h * 2).collect();
+            if len > 1 {
+                heaps[1] = 0;
+            }
+            let rank = sparse_heap_rank(&heaps, true);
+            let linear = sparse_heap_rank(&heaps, false);
+            for heap in 0..=len as u64 * 2 {
+                assert_eq!(rank(heap), heaps.iter().position(|&h| h == heap));
+                assert_eq!(rank(heap), linear(heap));
+            }
+        }
     }
 
     #[test]
@@ -3467,6 +3523,10 @@ mod kept_limit_tests {
     #[test]
     fn auto_ignores_small_fluctuations_but_stops_growth_at_the_reserve() {
         let auto = KeptCap::Auto(4 * GIB);
+        let mut tight = card(24 * GIB, 0).unwrap();
+        tight.used = tight.target() - tight.reserve() - (200 << 20);
+        assert_eq!(auto.limit_with_reserve(Some(tight), GIB, 0, 256 << 20), GIB);
+        assert_eq!(auto.limit_with_reserve(Some(tight), GIB, 0, 0), GIB + (100 << 20));
         let limit = auto.limit(card(24 * GIB, 16 * GIB), 0, 0);
         assert_eq!(limit, 3200 << 20);
         let drift = card(24 * GIB, 16 * GIB + (128 << 20));
