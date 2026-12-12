@@ -160,6 +160,14 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 .\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
 
+Choose how much work to do before starting the game with `prepare-shaders --prepare-mode`:
+
+- `fast` translates unique shaders into the gameplay cache. This is also the CLI default without either flag.
+- `balanced` adds host pipeline checks for compute shaders and graphics shaders used by previous draws. With no draw history it checks compute only. A matching warm manifest and intact blobs can cover previous draws.
+- `full` requests a host pipeline for every successful translation, like `--pipelines`. Use one flag at a time.
+
+These checks use stub stages where needed. They do not build every in-game pipeline. Shorter preparation can move work to first use. While files are scanned, the launcher receives discovery counts. The exact total appears when discovery ends. The timing line reports elapsed milliseconds after host setup and summed worker times, which overlap. Scan time includes deduplication and excludes time spent submitting jobs. Shader time includes cache access.
+
 ## Diagnosing long frames
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.

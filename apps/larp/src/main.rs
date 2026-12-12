@@ -150,9 +150,12 @@ enum Command {
     /// using the exact same host device limits and cache key as `larp run`.
     PrepareShaders {
         paths: Vec<PathBuf>,
-        /// Also warm host D3D12 pipelines for each translated shader.
-        #[arg(long)]
+        /// Also warm host D3D12 pipelines for each translated shader (alias for full).
+        #[arg(long, conflicts_with = "prepare_mode")]
         pipelines: bool,
+        /// Choose offline preparation. Without either flag, only translate shaders.
+        #[arg(long, value_enum)]
+        prepare_mode: Option<translate::PrepareMode>,
         /// Worker threads (default: every logical core; with --pipelines
         /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
@@ -253,8 +256,13 @@ fn main() -> Result<()> {
         Command::PrepareShaders {
             paths,
             pipelines,
+            prepare_mode,
             jobs,
-        } => translate::prepare_shaders(paths, pipelines, jobs),
+        } => {
+            use translate::PrepareMode;
+            let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
+            translate::prepare_shaders(paths, mode, jobs)
+        }
         Command::Run {
             exe,
             unimplemented,
