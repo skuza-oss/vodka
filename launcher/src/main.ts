@@ -326,6 +326,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   const fgOff = fg === 'default' || fg === 'off'
   const gen = settingValue('frame_generator')
 
+  if (key === 'dsGentleRumble' && !config.launch.dsTriggers) {
+    return { disabled: true, offHint: t('Enable DualSense Adaptive Triggers to use the PS5 rumble curve.') }
+  }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
   }

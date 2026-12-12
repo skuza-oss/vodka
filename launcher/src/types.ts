@@ -61,6 +61,7 @@ export interface LaunchOptions {
   dsTriggerStrength: string
   dsLightbar: string
   dsHaptics: boolean
+  dsGentleRumble: boolean
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
