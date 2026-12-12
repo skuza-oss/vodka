@@ -52,9 +52,11 @@ $env:LARP_FRAME_RATE = '60'
 
 Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
-### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
+The DirectStorage cache (`dstorage` in the cache folder) keeps recently loaded game data, up to 256 GB unless `LARP_DSTORAGE_CACHE_GB` sets another cap. When **DirectStorage Cache Cap** is left on Auto, Play caps the cache so that it stops growing once only 30 GB would be left free on its drive; on a drive with less free already, it keeps what it stored and adds nothing. A cap never removes stored data, and `0` adds nothing more.
 
-On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
+### Native DLSS Frame Generation (Built-in MFG-Unlocker on RTX 20/30/40)
+
+On NVIDIA RTX 20/30/40 GPUs, the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
 
 ```ini
 upscaler = dlss
@@ -63,6 +65,8 @@ frame_generator = dlss
 frame_generation = 2x
 reflex = on
 ```
+
+RTX 50 and RTX PRO Blackwell cards generate up to 4× with DLSS Multi Frame Generation themselves and need only Streamline: the launcher does not load the built-in MFG-Unlocker on them, as it would only add another hook into DLSS Frame Generation. A custom MFG-Unlocker DLL set in the launcher is still loaded. The unlocker is part of the warm pipeline list's identity, so the first start without it re-checks that list once. Without the unlocker, the DLSS INT8 package leaves frame generation to DLSS unless `LARP_DLSS_INT8_FG=1` is set.
 
 Game Default (TAAU) uses the game’s own upscaler. At 1920×1080 it renders at 1280×720. Existing `upscaler = off` settings keep this behavior.
 
@@ -76,7 +80,13 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 
 ### PC Setup
 
-The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
+The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, a laptop's power source and power mode, plus settings for your card's VRAM and rendering threads for your CPU. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
+
+What PC Setup and Play adapt to your PC:
+
+- **Rendering threads:** the CPU row shows the cores the game runs on (the P-cores of hybrid CPUs such as Intel Core Ultra, with background work on the E-cores when there are at least four E-cores and four P-core threads; the cores under the largest L3 cache of CPUs such as the Ryzen 7950X3D, or under one of two equal ones on CPUs such as the Ryzen 7950X) and suggests two fewer rendering threads than those processors, from 5 to 8: 4 P-cores with 8 threads get 6. It only suggests lowering the setting, on its own button that **Apply all recommended** leaves out: compare 5, 6 and 8 with F9 in your own scenes.
+- **Laptops:** the power row warns when the laptop runs on battery, with Energy saver or the Power saver plan on, or in the Best Power Efficiency power mode, and suggests Best Performance on Windows 11.
+- **Two GPUs:** on PCs with an NVIDIA GPU and an integrated GPU, such as laptops with Optimus, Play and Prepare Shaders set Windows' graphics preference for `vodka.exe` to High performance when it has none, so the game cannot start on the integrated GPU. A preference you chose in Windows, including Let Windows decide and Power saving, is kept. Settings → System → Display → Graphics changes it, and uninstalling VODKA removes it.
 
 ### Mods
 

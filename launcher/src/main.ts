@@ -129,6 +129,7 @@ let boot: Bootstrap
 let config: Config
 let tab: Tab = 'Play'
 let hardware: Hardware | undefined
+let hardwareCheckedAt = 0
 let values: Values = {}
 let definitions = new Map<string, Definition>()
 let process: ProcessStatus | undefined
@@ -255,6 +256,46 @@ function isIntelGpu(): boolean {
   return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
 }
 
+/** The GPU generates up to 4× with DLSS itself (RTX 50, RTX PRO Blackwell): the launcher leaves the built-in MFG-Unlocker out (hardware.rs, process.rs). */
+function hasNativeMultiFrameGen(): boolean {
+  return hardware?.nativeMfg === true
+}
+
+/** Runtime packages this PC uses: not the MFG-Unlocker where the GPU has DLSS Multi Frame Generation built in. */
+function neededPackages(): Package[] {
+  return hasNativeMultiFrameGen() ? packages.filter(p => p.id !== 'mfg') : packages
+}
+
+/**
+ * The package's files are missing or differ, and this PC never loads them: the
+ * MFG-Unlocker on a GPU with DLSS Multi Frame Generation built in.
+ */
+function packageNotNeeded(id: string, status: string): boolean {
+  return id === 'mfg' && (status === 'Missing' || status === 'Installed') && hasNativeMultiFrameGen()
+}
+
+/** What the DLSS frame generation install button installs here, by name ("DLSS + Streamline"). */
+function dlssFgInstallNames(missingIds: string[]): string {
+  const names: Record<string, string> = { dlss: 'DLSS', streamline: 'Streamline', mfg: 'MFG-Unlocker' }
+  return (missingIds.length ? missingIds : ['streamline']).map(id => names[id] ?? id).join(' + ')
+}
+
+/** DLSS frame generation is chosen in the game's settings. */
+function usingDlssFrameGen(): boolean {
+  const fg = settingValue('frame_generation')
+  const gen = settingValue('frame_generator')
+  return fg !== 'default' && fg !== 'off' && gen !== 'fsr' && gen !== 'xess'
+}
+
+/** The CPU's cores, short: "4P + 4E" on hybrid CPUs, "6C/12T" on others. */
+function cpuSummary(): string {
+  const cpu = hardware?.cpu
+  if (!cpu) return ''
+  return cpu.efficiencyCores > 0
+    ? `${cpu.performanceCores}P + ${cpu.efficiencyCores}E`
+    : `${cpu.performanceCores}C/${cpu.performanceThreads}T`
+}
+
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
   const xessNonIntel = gen === 'xess' && !isIntelGpu()
@@ -311,7 +352,7 @@ function dlssFgStackState(): {
   }
   const dlssReady = ok('dlss')
   const streamlineReady = ok('streamline')
-  const mfgReady = ok('mfg')
+  const mfgReady = hasNativeMultiFrameGen() || ok('mfg')
   const missingIds: string[] = []
   if (!dlssReady) missingIds.push('dlss')
   if (!streamlineReady) missingIds.push('streamline')
@@ -346,6 +387,11 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (key === 'frame_generator') {
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to choose DLSS, FSR, or XeSS.') }
   }
+  // The built-in unlocker is left out on this GPU; a custom DLL set under
+  // Advanced → Overrides & Entitlements still loads.
+  if (key === 'useMfgUnlocker' && hasNativeMultiFrameGen() && !config.launch.mfgUnlocker) {
+    return { disabled: true, offHint: t('Not needed: this GPU has DLSS Multi Frame Generation (up to 4×) built in.') }
+  }
   if (key === 'useMfgUnlocker') {
     if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
     if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
@@ -372,7 +418,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
     return { text: raw, actions: [{ label: 'Open Logs Folder', action: 'open-logs' }] }
   }
   const missingFixes = setupChecks.filter(isBulkSetupFix)
-  const warnings = setupChecks.filter(c => (c.status === 'bad' || c.status === 'warn') && !c.fix)
+  const warnings = setupChecks.filter(c => (c.status === 'bad' || c.status === 'warn') && !c.fix && c.id !== 'power' && c.id !== 'cpu')
 
   const actions: NoticeAction[] = []
   if (missingFixes.length > 0) {
@@ -674,9 +720,10 @@ function getTopbarSubtitle(): string {
     case 'Settings':
       return t('Saves automatically. Restart the game to apply changes.')
     case 'Runtimes': {
-      const verified = packages.filter(p => p.status === 'Verified').length
+      const needed = neededPackages()
+      const verified = needed.filter(p => p.status === 'Verified').length
       return runtimesChecked
-        ? t('{0} / {1} verified · SHA-256', verified, packages.length)
+        ? t('{0} / {1} verified · SHA-256', verified, needed.length)
         : t('Signed runtimes & MFG-Unlocker')
     }
     case 'Console':
@@ -733,7 +780,8 @@ function updatePaletteTrigger(): void {
 }
 
 function updateChrome(): void {
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+  // (The rail's tabs only: facts-bar chips that open a tab stay in the Tab order.)
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[role="tab"][data-tab]')) {
     const selected = btn.dataset.tab === tab
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
@@ -741,7 +789,7 @@ function updateChrome(): void {
 
   const runtimesBadge = el('nav-badge-runtimes')
   if (runtimesBadge) {
-    const missing = packages.filter(p => p.status !== 'Verified').length
+    const missing = neededPackages().filter(p => p.status !== 'Verified').length
     if (!runtimesChecked || packages.length === 0 || missing === 0) {
       runtimesBadge.hidden = true
     } else {
@@ -1099,6 +1147,31 @@ function renderMfgBannerOnPlay(): string {
 
   if (!stack.checked) return ''
 
+  if (hasNativeMultiFrameGen()) {
+    // DLSS generates up to 4× here without the unlocker: only DLSS and Streamline are needed.
+    const ready = stack.dlssReady && stack.streamlineReady
+    if (ready && usingDlssFg) return ''
+    return `
+    <div class="mfg-inline-bar${ready ? '' : ' is-missing'}">
+      <div class="mfg-inline-info">
+        <span class="dot ${ready ? 'ok' : 'warn'}"></span>
+        <span>
+          <strong>NVIDIA ${esc(ready ? 'Streamline' : dlssFgInstallNames(stack.missingIds))}</strong>
+          <span class="mfg-inline-sub">${tx('DLSS frame generation and NVIDIA Reflex.')}</span>
+        </span>
+      </div>
+      <div class="mfg-inline-actions">
+        ${
+          ready
+            ? `<button type="button" class="btn sm" data-action="apply-best-preset">${tx('Enable DLSS FG 2×')}</button>`
+            : `<button type="button" class="btn sm primary" data-action="install-dlss-fg">
+                ${icons.download}<span>${tx('Install {0}', dlssFgInstallNames(stack.missingIds))}</span>
+              </button>`
+        }
+      </div>
+    </div>`
+  }
+
   if (stack.streamlineReady && stack.mfgReady) {
     const enabled = config.launch.useMfgUnlocker
     return `
@@ -1241,8 +1314,9 @@ function renderFactsBarInner(): string {
   const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
   const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
-  const totalCount = packages.length || 9
+  const needed = neededPackages()
+  const verifiedCount = needed.filter(p => p.status === 'Verified').length
+  const totalCount = needed.length || 9
   const rtOk = runtimesChecked && verifiedCount === totalCount
   const rtLabel = !runtimesChecked
     ? t('Checking runtimes…')
@@ -1250,11 +1324,20 @@ function renderFactsBarInner(): string {
       ? t('{0}/{1} runtimes verified', verifiedCount, totalCount)
       : t('Missing runtimes: {0}', totalCount - verifiedCount)
 
+  const cpu = hardware?.cpu
+  const cpuItem = cpu
+    ? `<button type="button" class="fact-item clickable" data-tab="Setup"
+        title="${tx('The game runs on {0} CPU threads. Recommended rendering threads: {1}.', cpu.gameThreads, hardware?.renderThreads ?? '')}">
+        <span>CPU ${esc(cpuSummary())}</span>
+      </button>`
+    : ''
+
   return `
     <span class="fact-item" title="${esc(hardware?.gpu ?? '')}">
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
+    ${cpuItem}
     <button type="button" class="fact-item clickable" data-jump-settings="game" title="${esc(config.paths.gameDir)}">
       ${icons.folder}
       <span>${esc(gameName)}</span>
@@ -1425,6 +1508,10 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   let desc = dim.disabled && dim.offHint ? dim.offHint : field.description
   let extraAction = ''
 
+  if (field.key === 'subrenderWorkers' && hardware?.renderThreads) {
+    desc = t('CPU threads used for rendering. Recommended for this PC: {0}.', hardware.renderThreads)
+  }
+
   if (field.key === 'useMfgUnlocker' && !dim.disabled) {
     const stack = dlssFgStackState()
     if (stack.checked) {
@@ -1437,6 +1524,10 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
 
   if (field.control === 'dll') {
     const strVal = String(val ?? '')
+    // Left empty on a GPU with its own Multi Frame Generation, no unlocker is loaded.
+    const native = field.key === 'mfgUnlocker' && hasNativeMultiFrameGen()
+    if (native) desc = t('Not needed: this GPU has DLSS Multi Frame Generation (up to 4×) built in.')
+    const placeholder = native ? t('Not set') : t('Auto · uses built-in mfg/MFGUnlocker.dll')
     return `
       <div class="setting-row is-path-row ${modified ? 'is-modified' : ''}" data-row-key="${esc(field.key)}">
         <div class="setting-path-head">
@@ -1453,7 +1544,7 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         </div>
         <div class="path-input-group">
           <input class="input" id="${id}" data-path="mfgUnlocker" spellcheck="false"
-            value="${esc(strVal)}" placeholder="${tx('Auto · uses built-in mfg/MFGUnlocker.dll')}" title="${esc(strVal)}">
+            value="${esc(strVal)}" placeholder="${esc(placeholder)}" title="${esc(strVal)}">
           ${strVal ? `<button type="button" class="btn sm icon-only ghost" data-clear-path="mfgUnlocker" title="${tx('Clear override')}" aria-label="${tx('Clear override')}">${icons.close}</button>` : ''}
           <button type="button" class="btn sm" data-pick="mfgUnlocker">${icons.folder}<span>${tx('Browse')}</span></button>
         </div>
@@ -1481,10 +1572,13 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
         <span class="select-chevron">${icons.chevron}</span>
       </div>`
   } else if (field.control === 'toggle') {
+    // (The built-in unlocker is not loaded on this GPU: its switch shows off.)
+    const leftOut = field.key === 'useMfgUnlocker' && hasNativeMultiFrameGen() && !config.launch.mfgUnlocker
+    const shownOn = Boolean(val) && !leftOut
     controlHtml = `
       ${extraAction}
       <label class="switch">
-        <input id="${id}" type="checkbox" data-option="${esc(field.key)}"${val ? ' checked' : ''}${dim.disabled ? ' disabled' : ''}>
+        <input id="${id}" type="checkbox" data-option="${esc(field.key)}"${shownOn ? ' checked' : ''}${dim.disabled ? ' disabled' : ''}>
         <span class="switch-track"></span>
       </label>`
   } else {
@@ -1578,7 +1672,9 @@ function renderUpscalingCallout(): string {
       </div>`
   }
 
-  const needsInstall = stack.checked && (!stack.streamlineReady || !stack.mfgReady)
+  const native = hasNativeMultiFrameGen()
+  const needsInstall = stack.checked && (native ? !stack.dlssReady || !stack.streamlineReady : !stack.streamlineReady || !stack.mfgReady)
+  const installLabel = native ? tx('Install {0}', dlssFgInstallNames(stack.missingIds)) : tx('Install DLSS FG + MFG')
   return `
     <div class="callout" role="note">
       <div class="callout-body">
@@ -1590,7 +1686,7 @@ function renderUpscalingCallout(): string {
       <div class="callout-actions">
         ${
           needsInstall
-            ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>${tx('Install DLSS FG + MFG')}</span></button>`
+            ? `<button type="button" class="btn sm primary" data-action="install-dlss-fg">${icons.download}<span>${installLabel}</span></button>`
             : ''
         }
         <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply RTX preset')}</button>
@@ -2410,7 +2506,10 @@ function runtimeFolderFor(pkg: Package): string {
   return pkg.folder ? `${root}\\${pkg.folder}` : root
 }
 
-function renderRuntimeBadgeHtml(status: string): string {
+function renderRuntimeBadgeHtml(status: string, pkgId = ''): string {
+  if (packageNotNeeded(pkgId, status)) {
+    return `<span class="dot hollow"></span><span>${tx('Not needed on this GPU')}</span>`
+  }
   if (status === 'Verified') return `${icons.shieldCheck}<span>${tx('SHA-256 Verified')}</span>`
   if (status === 'Downloading') return `<span class="dot live"></span><span>${tx('Downloading')}</span>`
   if (status === 'Installed') return `<span class="dot warn"></span><span>${tx('Hash Mismatch')}</span>`
@@ -2419,8 +2518,9 @@ function renderRuntimeBadgeHtml(status: string): string {
 
 function renderRuntimes(): string {
   const root = larpRootDir()
-  const missingCount = packages.filter(p => p.status === 'Missing').length
-  const verifiedCount = packages.filter(p => p.status === 'Verified').length
+  const needed = neededPackages()
+  const missingCount = needed.filter(p => p.status === 'Missing').length
+  const verifiedCount = needed.filter(p => p.status === 'Verified').length
   const canInstallAll = missingCount > 0 && !!config.paths.larpExe
 
   const listHtml = packages.length
@@ -2431,16 +2531,18 @@ function renderRuntimes(): string {
           const installLabel = pkg.status === 'Installed' ? t('Repair') : t('Install')
           const highlight = runtimeHighlights[pkg.id]
           const folderDisp = pkg.folder ? `${pkg.folder}\\` : '.\\'
+          // (This GPU generates its frames without the unlocker, which is never loaded here.)
+          const notNeeded = packageNotNeeded(pkg.id, pkg.status)
           const dotCls =
             status === 'Verified'
               ? 'ok'
               : status === 'Downloading'
                 ? 'live'
-                : status === 'Installed'
+                : status === 'Installed' && !notNeeded
                   ? 'warn'
                   : 'hollow'
-          const missingNote = pkg.missing.length ? t('Missing: {0}', pkg.missing.join(', ')) : ''
-          const mismatchNote = pkg.mismatched.length ? t('SHA-256 differs: {0}', pkg.mismatched.join(', ')) : ''
+          const missingNote = pkg.missing.length && !notNeeded ? t('Missing: {0}', pkg.missing.join(', ')) : ''
+          const mismatchNote = pkg.mismatched.length && !notNeeded ? t('SHA-256 differs: {0}', pkg.mismatched.join(', ')) : ''
 
           return `
             <article class="runtime-row">
@@ -2456,15 +2558,19 @@ function renderRuntimes(): string {
                 ${mismatchNote ? `<p class="runtime-files-note">${esc(mismatchNote)}</p>` : ''}
               </div>
               <div class="runtime-actions">
-                <span class="verify-badge" id="badge-${esc(pkg.id)}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status)}</span>
+                <span class="verify-badge" id="badge-${esc(pkg.id)}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status, pkg.id)}</span>
                 ${
-                  pkg.status !== 'Verified'
+                  pkg.status !== 'Verified' && !notNeeded
                     ? `<button type="button" class="btn sm primary" data-runtime="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}">${icons.download}<span>${installLabel}</span></button>`
                     : ''
                 }
-                <button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}" title="${tx('Import local verified files')}">
+                ${
+                  notNeeded
+                    ? ''
+                    : `<button type="button" class="btn sm" data-runtime="import" data-package="${esc(pkg.id)}" data-unavailable="${!config.paths.larpExe}" title="${tx('Import local verified files')}">
                   ${icons.upload}<span>${tx('Import')}</span>
-                </button>
+                </button>`
+                }
                 <button type="button" class="btn sm ghost" data-open-runtime-folder="${esc(pkg.id)}" ${!root ? 'disabled' : ''} title="${tx('Open {0}', runtimeFolderFor(pkg) || t('runtime folder'))}">
                   ${icons.folder}<span>${tx('Folder')}</span>
                 </button>
@@ -2490,8 +2596,8 @@ function renderRuntimes(): string {
           <div class="runtimes-summary-top">
             <span class="card-title">${tx('Verified Runtimes & MFG-Unlocker')}</span>
             <span class="readiness-pill">
-              <span class="dot ${verifiedCount === packages.length && packages.length > 0 ? 'ok' : 'warn'}"></span>
-              <span>${tx('{0}/{1} Verified', verifiedCount, packages.length || 8)}</span>
+              <span class="dot ${verifiedCount === needed.length && needed.length > 0 ? 'ok' : 'warn'}"></span>
+              <span>${tx('{0}/{1} Verified', verifiedCount, needed.length || 8)}</span>
             </span>
           </div>
           <div class="runtimes-dir">
@@ -2555,9 +2661,9 @@ function drawRuntimeProgress(): void {
     } else {
       slot.hidden = true
       badge.dataset.status = pkg.status
-      badge.innerHTML = renderRuntimeBadgeHtml(pkg.status)
+      badge.innerHTML = renderRuntimeBadgeHtml(pkg.status, pkg.id)
       if (dot) {
-        dot.className = 'dot ' + (pkg.status === 'Verified' ? 'ok' : pkg.status === 'Installed' ? 'warn' : 'hollow')
+        dot.className = 'dot ' + (pkg.status === 'Verified' ? 'ok' : pkg.status === 'Installed' && !packageNotNeeded(pkg.id, pkg.status) ? 'warn' : 'hollow')
       }
     }
   }
@@ -3071,8 +3177,9 @@ async function refreshRuntimes(rerender = true): Promise<void> {
   }
 }
 
-async function installRuntimeIds(ids: string[]): Promise<void> {
-  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return
+/** Installs `ids` in turn; true when all of them are installed and verified. */
+async function installRuntimeIds(ids: string[]): Promise<boolean> {
+  if (runtimeBusy || isBusyProcess() || !config.paths.larpExe || !ids.length) return false
   runtimeBusy = true
   runtimeRequest++
   runtimeLoading = false
@@ -3088,10 +3195,16 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
       packages = await invoke<Package[]>('install_runtimes', { larpExe, id })
     }
     runtimesChecked = true
-    setNotice(t('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.'))
+    setNotice(
+      ids.includes('mfg')
+        ? t('Installed and verified DLSS Frame Gen + MFG-Unlocker runtimes.')
+        : t('Installed and verified the DLSS Frame Gen runtimes.'),
+    )
+    return true
   } catch (error) {
     setNotice(error, true)
     await refreshRuntimes(false)
+    return false
   } finally {
     runtimeBusy = false
     runtimeProgress = undefined
@@ -3136,10 +3249,31 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
 
   try {
     const larpExe = config.paths.larpExe
-    packages =
-      act === 'import'
-        ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
-        : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    if (act === 'all' && hasNativeMultiFrameGen()) {
+      // The MFG-Unlocker is not loaded on this GPU: install the others, each on its
+      // own, and go on past a failed one as install_runtimes(null) does.
+      const missing = neededPackages().filter(p => p.status === 'Missing')
+      const failures: [string, string][] = []
+      for (const pkg of missing) {
+        runtimeProgress = { id: pkg.id, message: 'Preparing…', bytes: 0, total: null }
+        drawRuntimeProgress()
+        try {
+          packages = await invoke<Package[]>('install_runtimes', { larpExe, id: pkg.id })
+        } catch (error) {
+          failures.push([pkg.title, String(error)])
+        }
+      }
+      // (One error for every package is not about them, e.g. vodka.exe gone: say it once.)
+      if (failures.length === missing.length && new Set(failures.map(([, error]) => error)).size === 1) {
+        throw failures[0][1]
+      }
+      if (failures.length) throw failures.map(([title, error]) => `${title}: ${error}`).join('\n')
+    } else {
+      packages =
+        act === 'import'
+          ? await invoke<Package[]>('import_runtime', { larpExe, id, files })
+          : await invoke<Package[]>('install_runtimes', { larpExe, id: act === 'all' ? null : act })
+    }
     runtimesChecked = true
     setNotice(act === 'import' ? t('Verified and imported runtime files.') : t('Runtime installation complete.'))
   } catch (error) {
@@ -3219,8 +3353,11 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
   if (nvidia) {
-    config.launch.useMfgUnlocker = true
-    void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
+    // RTX 50 generates its frames without the unlocker, which is left out there.
+    if (!hasNativeMultiFrameGen()) {
+      config.launch.useMfgUnlocker = true
+      void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
+    }
     pendingSettingWrites.upscaler = 'dlss'
     pendingSettingWrites.upscaler_mode = 'quality'
     pendingSettingWrites.frame_generation = '2x'
@@ -3324,6 +3461,10 @@ async function resetActiveSettingsTab(): Promise<void> {
 
 let setupChecks: SetupCheck[] = []
 let setupLoading = false
+let setupRun: Promise<void> | undefined
+let setupRerun: Promise<void> | undefined
+/** A fix sent the user to Windows Settings: check again when the launcher gets focus. */
+let setupRecheckOnFocus = false
 let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
@@ -3338,10 +3479,32 @@ function recommendedPreset(): { console: string; texture: string } | null {
   return null
 }
 
-async function refreshSetup(): Promise<void> {
-  if (setupLoading) return
-  setupLoading = true
-  if (tab === 'Setup') renderPane()
+/**
+ * Runs PC Setup's checks. Asked for while they run (a fix applied, a folder
+ * picked), it checks again once they end and resolves after that run.
+ */
+function refreshSetup(quiet = false): Promise<void> {
+  if (setupRun) {
+    // (A background re-check needs no second run.)
+    if (quiet) return setupRun
+    setupRerun ??= setupRun.catch(() => undefined).then(() => {
+      setupRerun = undefined
+      return refreshSetup()
+    })
+    return setupRerun
+  }
+  setupRun = checkSetup(quiet).finally(() => {
+    setupRun = undefined
+  })
+  return setupRun
+}
+
+/** `quiet`: in the background, with the current list on screen until the new one is ready. */
+async function checkSetup(quiet: boolean): Promise<void> {
+  if (!quiet) {
+    setupLoading = true
+    if (tab === 'Setup') renderPane()
+  }
   try {
     const [checks, saves] = await Promise.all([
       invoke<SetupCheck[]>('pc_checks', {
@@ -3358,8 +3521,8 @@ async function refreshSetup(): Promise<void> {
   } catch (error) {
     setNotice(error, true)
   } finally {
-    setupLoading = false
-    if (tab === 'Setup') renderPane()
+    if (!quiet) setupLoading = false
+    if (tab === 'Setup') keepingFocus(renderPane, el('pane'))
     updateSetupBadge()
   }
 }
@@ -3377,22 +3540,41 @@ async function applySetupFix(id: string): Promise<boolean> {
   if (tab === 'Setup') renderPane()
   try {
     if (id === 'preset') {
+      // (PC Setup can run before the launcher has read the GPU.)
+      if (!hardware) applyHardware(await invoke<Hardware>('hardware_info'))
       const preset = recommendedPreset()
-      if (preset) {
-        if (config.launch.console !== preset.console) {
-          config.launch.console = preset.console
-          await saveConfig(t('Console: Series S'))
-        }
-        if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
-          saveTitleSetting('texture_detail', preset.texture, t('Texture Detail'))
-          await flushSettingWrites(t('Recommended settings'))
-        }
+      if (!preset) {
+        setupResults[id] = t('Could not be checked.')
+        return false
+      }
+      if (config.launch.console !== preset.console) {
+        config.launch.console = preset.console
+        await saveConfig(t('Console: Series S'))
+      }
+      if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
+        saveTitleSetting('texture_detail', preset.texture, t('Texture Detail'))
+        await flushSettingWrites(t('Recommended settings'))
+      }
+      setupResults[id] = t('Recommended settings applied.')
+    } else if (id === 'cpu') {
+      if (!hardware) applyHardware(await invoke<Hardware>('hardware_info'))
+      const threads = hardware?.renderThreads
+      if (!threads) {
+        setupResults[id] = t('Could not be checked.')
+        return false
+      }
+      if (config.launch.subrenderWorkers !== threads) {
+        config.launch.subrenderWorkers = threads
+        await saveConfig(t('Rendering threads'))
       }
       setupResults[id] = t('Recommended settings applied.')
     } else if (id === 'gpu') {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
       await invoke<void>('open_link', { name: 'nvidia-driver' })
+    } else if (id === 'power') {
+      await invoke<void>('open_link', { name: 'power-settings' })
+      setupRecheckOnFocus = true
     } else {
       setupResults[id] = await invoke<string>('pc_fix', { config, id })
     }
@@ -3405,9 +3587,10 @@ async function applySetupFix(id: string): Promise<boolean> {
   }
 }
 
-// Opening links and removing files require an explicit click on their own row.
+// Opening links, removing files and the rendering-threads suggestion (a preference,
+// not a fix) take an explicit click on their own row.
 function isBulkSetupFix(check: SetupCheck): boolean {
-  return Boolean(check.fix) && !['gpu', 'driver', 'shaders'].includes(check.id)
+  return Boolean(check.fix) && !['gpu', 'driver', 'shaders', 'cpu', 'power'].includes(check.id)
 }
 
 async function applyAllSetupFixes(): Promise<void> {
@@ -3625,10 +3808,17 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()
-      const toInstall = stack.missingIds.length ? stack.missingIds : ['streamline', 'mfg']
-      await installRuntimeIds(toInstall)
-      if (isNvidiaGpu()) {
-        applyBestPreset()
+      const toInstall = stack.missingIds.length
+        ? stack.missingIds
+        : hasNativeMultiFrameGen() ? ['streamline'] : ['streamline', 'mfg']
+      const installed = await installRuntimeIds(toInstall)
+      if (installed && isNvidiaGpu()) {
+        // Keep a DLSS FG choice already made (3×, 4×, another upscaler mode).
+        if (!usingDlssFrameGen()) {
+          applyBestPreset()
+        } else if (!hasNativeMultiFrameGen() && !config.launch.useMfgUnlocker) {
+          setLaunchOptionValue('useMfgUnlocker', true)
+        }
       }
       break
     }
@@ -4233,6 +4423,7 @@ function wireEvents(): void {
 
   window.addEventListener('focus', () => {
     void refreshSettings()
+    refreshHardware()
   })
 
   window.setInterval(() => {
@@ -4548,18 +4739,75 @@ async function main(): Promise<void> {
   else void refreshSetup()
 
   void invoke<Hardware>('hardware_info')
-    .then(result => {
-      hardware = result
-      if (tab === 'Play') {
-        updateFactsBar()
-        updateQuickGraphics()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
-        drawSettingsTabContent()
-      }
-      const meta = el('topbar-meta')
-      if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()
-    })
+    .then(applyHardware)
     .catch(error => setNotice(error, true))
+}
+
+/** Takes in what hardware_info reported and redraws what depends on it when it changed. */
+function applyHardware(result: Hardware): void {
+  hardwareCheckedAt = performance.now()
+  if (hardware && JSON.stringify(hardware) === JSON.stringify(result)) return
+  hardware = result
+  if (tab === 'Play') {
+    keepingFocus(() => {
+      updateFactsBar()
+      updateQuickGraphics()
+    }, el('pane'))
+    const meta = el('topbar-meta')
+    if (meta) meta.textContent = getTopbarSubtitle()
+  } else if (tab === 'Settings') {
+    refreshSettingsViewPreservingFocus()
+  } else if (tab === 'Runtimes') {
+    keepingFocus(renderPane, el('pane'))
+  }
+  updateChrome()
+}
+
+/**
+ * Runs `redraw`, which replaces what `root` holds, then puts the keyboard
+ * focus back on the element in `root` that replaced the focused one (same id,
+ * or the same action and target).
+ */
+function keepingFocus(redraw: () => void, root: HTMLElement | null): void {
+  const active = document.activeElement
+  let selector = ''
+  if (root && active instanceof HTMLElement && root.contains(active)) {
+    if (active.id) {
+      selector = '#' + CSS.escape(active.id)
+    } else {
+      const keys = ['action', 'runtime', 'package', 'openRuntimeFolder', 'tab', 'jumpSettings', 'segKey', 'segValue', 'option', 'fix', 'link']
+      selector = keys
+        .filter(key => active.dataset[key] !== undefined)
+        .map(key => `[data-${key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${CSS.escape(active.dataset[key] ?? '')}"]`)
+        .join('')
+      if (selector) selector = active.tagName.toLowerCase() + selector
+    }
+  }
+  redraw()
+  if (!selector || !root || active?.isConnected) return
+  root.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
+}
+
+/**
+ * Reads the hardware again when the window gets focus: the GPU can change while
+ * the launcher is open (a laptop's GPU mode, a driver update), and so can what
+ * PC Setup shows (the power source, settings changed in Windows).
+ */
+function refreshHardware(): void {
+  const due = performance.now() - hardwareCheckedAt >= 10_000
+  if (due) {
+    hardwareCheckedAt = performance.now()
+    void invoke<Hardware>('hardware_info')
+      .then(applyHardware)
+      .catch(() => undefined)
+  }
+  // Not while the game runs (the checks start vodka.exe nvprofile and other tools).
+  if (isBusyProcess()) return
+  const powerWarning = setupChecks.some(c => c.id === 'power' && (c.status === 'warn' || c.status === 'bad'))
+  if (setupRecheckOnFocus || (due && (tab === 'Setup' || powerWarning))) {
+    setupRecheckOnFocus = false
+    void refreshSetup(true)
+  }
 }
 
 void main().catch(error => {

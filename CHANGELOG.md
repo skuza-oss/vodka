@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased - Launcher tuned to your CPU, GPU and laptop
+
+- RTX 50 and RTX PRO Blackwell cards use their own DLSS Multi Frame Generation (up to 4×): the launcher no longer loads the built-in MFG-Unlocker on them or counts it as a missing runtime. A custom unlocker DLL is still loaded. The first start without the unlocker re-checks the warm pipeline list once.
+- PC Setup shows which cores the game runs on (the P-cores of hybrid CPUs; on CPUs with several L3 caches, the cores under the largest, or under one of equal ones) and suggests rendering threads for them. The suggestion only lowers the setting and has its own button.
+- Laptops: a power row warns about running on battery, Energy saver, the Power saver plan and the Best Power Efficiency mode. On PCs with an NVIDIA GPU and an integrated GPU, Play and Prepare Shaders set the Windows graphics preference for `vodka.exe` to High performance when none is set. Uninstalling VODKA removes it.
+- With the DirectStorage cache cap on Auto, the cache stops growing once only 30 GB would be left free on its drive.
+- Crash advice mentions the MFG-Unlocker only when the launcher passed it to the game. The launcher reads the GPU again when its window gets focus.
+
 ## 0.6.3 - First menu input and reflections
 
 - Fixed the first menu ignoring keyboard, mouse and controller input during startup compilation on supported builds. Thanks to the players who reported this in #756 and #781.

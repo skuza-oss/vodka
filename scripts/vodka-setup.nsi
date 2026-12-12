@@ -110,4 +110,6 @@ Section "Uninstall"
   ; Clean registry entries
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${APP_KEY}"
+  ; The launcher sets vodka.exe's GPU preference (Settings > Display > Graphics)
+  DeleteRegValue HKCU "Software\Microsoft\DirectX\UserGpuPreferences" "$INSTDIR\vodka.exe"
 SectionEnd

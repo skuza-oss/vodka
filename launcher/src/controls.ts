@@ -274,10 +274,10 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'dstorageCacheGb',
     label: 'DirectStorage Cache Cap',
-    description: 'Disk space for recently loaded game data.',
+    description: 'Disk space for recently loaded game data. Auto lets it grow until 30 GB are left free on its drive (at most 256 GB).',
     control: 'integer',
     min: 0,
-    placeholder: '256',
+    placeholder: 'Auto',
     unit: 'GB',
   },
   {

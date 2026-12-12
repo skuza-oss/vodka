@@ -35,6 +35,16 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^SHA-256 mismatch for (.+)\. Expected (.+), received (.+)$/, "SHA-256 mismatch for {0}. Expected {1}, received {2}"],
   [/^Select an existing \.(ini|dll) file$/, 'Select an existing .{0} file'],
   [/^Imported (\d+) save files\./, 'Imported {0} save files.'],
+  // PC Setup's CPU row (pcsetup.rs check_cpu): the layout, then the rendering threads.
+  [/^(\d+) P-cores \((\d+) threads\) and (\d+) E-cores: the game runs on the P-cores, background work on the E-cores\./, '{0} P-cores ({1} threads) and {2} E-cores: the game runs on the P-cores, background work on the E-cores.'],
+  [/^(\d+) P-cores \((\d+) threads\) and (\d+) E-cores: the game runs on the P-cores\./, '{0} P-cores ({1} threads) and {2} E-cores: the game runs on the P-cores.'],
+  [/^(\d+) P-cores \((\d+) threads\) and (\d+) E-cores: the game runs on all of them\./, '{0} P-cores ({1} threads) and {2} E-cores: the game runs on all of them.'],
+  [/^(\d+) cores \((\d+) threads\): the game runs on the (\d+) threads under the largest L3 cache\./, '{0} cores ({1} threads): the game runs on the {2} threads under the largest L3 cache.'],
+  [/^(\d+) cores \((\d+) threads\): the game runs on the (\d+) threads under one of its L3 caches\./, '{0} cores ({1} threads): the game runs on the {2} threads under one of its L3 caches.'],
+  [/^(\d+) cores \((\d+) threads\)\./, '{0} cores ({1} threads).'],
+  [/Recommended: (\d+) rendering threads \(now (\d+)\)\.$/, 'Recommended: {0} rendering threads (now {1}).'],
+  [/\b(\d+) rendering threads, as recommended\.$/, '{0} rendering threads, as recommended.'],
+  [/\b(\d+) rendering threads\.$/, '{0} rendering threads.'],
   [/ Your previous VODKA saves were kept in (.+)\.$/, ' Your previous VODKA saves were kept in {0}.'],
 ]
 

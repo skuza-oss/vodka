@@ -123,9 +123,9 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 /// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
-    let is_nvidia = crate::hardware::detect()
-        .gpu
-        .is_some_and(|gpu| gpu.to_ascii_lowercase().contains("nvidia"));
+    let is_nvidia = crate::hardware::adapters(crate::hardware::GpuOrder::HighPerformance)
+        .and_then(|adapters| adapters.into_iter().next())
+        .is_some_and(|gpu| gpu.vendor == crate::hardware::NVIDIA);
     if !is_nvidia || !exe.is_file() {
         return;
     }
@@ -143,6 +143,42 @@ fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
     }
 }
 
+/// Before Play and Prepare Shaders on an NVIDIA PC with an integrated GPU:
+/// vodka.exe set to run on the High performance GPU where Windows has no
+/// choice for it ([`crate::pcsetup::ensure_gpu_preference`]).
+fn ensure_gpu_preference(exe: &Path, output: &mut Output) {
+    use crate::pcsetup::GpuPreference;
+    match crate::pcsetup::ensure_gpu_preference(exe) {
+        GpuPreference::Set => output.note(
+            "This PC also has an integrated GPU: Windows' graphics preference for vodka.exe is now High performance, so the game runs on the NVIDIA GPU (Settings -> System -> Display -> Graphics changes it).",
+        ),
+        GpuPreference::Chosen(value) => output.note(chosen_gpu_note(&value)),
+        GpuPreference::Failed(error) => {
+            output.note(format!("Could not set Windows' graphics preference for vodka.exe ({error}); continuing."))
+        }
+        GpuPreference::NotNeeded | GpuPreference::AlreadyHigh => {}
+    }
+}
+
+/// The console note for a GPU choice made for vodka.exe in Windows'
+/// graphics settings (its `GpuPreference` value), which Play keeps.
+fn chosen_gpu_note(value: &str) -> String {
+    match value {
+        "1" => "Windows' graphics settings run vodka.exe on the power-saving GPU, as chosen there: the game may fail or run very slowly. PC Setup -> Use High performance GPU changes it.".into(),
+        "0" => "Windows' graphics settings let Windows decide the GPU for vodka.exe, as chosen there: the game may run on the integrated GPU (very slow, or 0xC0000409 crashes). PC Setup -> Use High performance GPU changes it.".into(),
+        other => format!("Windows' graphics settings choose a GPU for vodka.exe (GpuPreference={other}); kept as chosen there."),
+    }
+}
+
+/// Notes before Play what holds this PC back now.
+fn note_power(output: &mut Output) {
+    if crate::pcsetup::on_battery() {
+        output.note(
+            "On battery: Windows and the graphics driver hold the CPU and GPU back. Plug in the charger for full speed.",
+        );
+    }
+}
+
 pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
     config::validate_path("larpExe", exe)?;
     Ok(exe
@@ -157,25 +193,117 @@ fn resolve_runtime_dir(root: &Path, game_dir: &Path, subdir: &str, marker: &str)
         .find(|dir| dir.join(marker).is_file())
 }
 
+/// Which MFG Unlocker a launch loads.
+#[derive(Debug, PartialEq)]
+enum Unlocker {
+    Load(PathBuf),
+    /// None: the option is off, Streamline or the DLL is missing.
+    None,
+    /// The built-in one is left out on a card with DLSS Multi Frame
+    /// Generation of its own.
+    Skipped,
+}
+
+/// The MFG Unlocker to load: none without Streamline or with the option
+/// off; a custom DLL wherever one is set; else the built-in one, except on
+/// cards with DLSS Multi Frame Generation of their own (`native_mfg`: RTX 50,
+/// RTX PRO Blackwell), where Streamline already reports up to 4x and the
+/// unlocker adds only another hook into DLSS-G. (Left out, it also leaves
+/// the DLSS INT8 package's frame generation off, which follows
+/// `LARP_MFG_UNLOCKER` unless `LARP_DLSS_INT8_FG` is set:
+/// `crates/larp-gpu/src/streamline.rs`, `dlss_int8_fg`. DLSS-G generates the
+/// frames then.)
 fn resolve_mfg_unlocker(
     root: &Path,
     game_dir: &Path,
     launch: &config::LaunchOptions,
     streamline_present: bool,
-) -> Result<Option<PathBuf>> {
+    native_mfg: bool,
+) -> Result<Unlocker> {
     if !launch.use_mfg_unlocker || !streamline_present {
-        return Ok(None);
+        return Ok(Unlocker::None);
     }
     if !launch.mfg_unlocker.as_os_str().is_empty() {
         config::validate_path("mfgUnlocker", &launch.mfg_unlocker)?;
-        return Ok(Some(launch.mfg_unlocker.clone()));
+        return Ok(Unlocker::Load(launch.mfg_unlocker.clone()));
     }
-    Ok([
+    let built_in = [
         root.join("mfg").join("MFGUnlocker.dll"),
         game_dir.join("bin").join("mfg").join("MFGUnlocker.dll"),
     ]
     .into_iter()
-    .find(|file| file.is_file()))
+    .find(|file| file.is_file());
+    Ok(match built_in {
+        Some(_) if native_mfg => Unlocker::Skipped,
+        Some(file) => Unlocker::Load(file),
+        None => Unlocker::None,
+    })
+}
+
+/// The DirectStorage store's size cap where the user set none: what keeps
+/// [`DSTORAGE_RESERVE`] free on the cache drive, given the bytes `free` there
+/// and the store's `stored` bytes; `None` where that is the runtime's own
+/// cap (256 GB) or more. The store only stops taking entries at its cap and
+/// deletes nothing (`crates/larp-hle/src/modules/dstorage/store.rs`), and as
+/// it grows the drive's free space shrinks by as much, so the cap holds.
+fn auto_dstorage_cap_gb(free: u64, stored: u64) -> Option<u64> {
+    const RUNTIME_CAP_GB: u64 = 256;
+    let cap = stored.saturating_add(free.saturating_sub(DSTORAGE_RESERVE)) >> 30;
+    (cap < RUNTIME_CAP_GB).then_some(cap)
+}
+
+/// Space the DirectStorage store leaves free on the cache drive.
+const DSTORAGE_RESERVE: u64 = 30 << 30;
+
+/// What `Runner::start` measured of this PC for a Play launch, so that
+/// [`prepare_command`] decides the same on any PC its tests run on.
+#[derive(Clone, Copy, Debug, Default)]
+struct Host {
+    /// Every NVIDIA card here has DLSS Multi Frame Generation of its own
+    /// ([`crate::hardware::native_mfg`]).
+    native_mfg: bool,
+    /// The DirectStorage cap where the user set none and the cache drive is
+    /// short of space ([`auto_dstorage_cap_gb`]).
+    dstorage_cap_gb: Option<u64>,
+    /// The cache drive has less than [`DSTORAGE_RESERVE`] free already, so
+    /// that cap keeps what is stored and adds nothing.
+    dstorage_drive_full: bool,
+}
+
+impl Host {
+    /// Measured for `kind` (Play only), where `config` leaves it to the launcher.
+    /// (`prepare_command` sets neither for Prepare Shaders or the NVIDIA profile.)
+    fn probe(config: &Config, kind: Kind) -> Self {
+        if kind != Kind::Play {
+            return Self::default();
+        }
+        let launch = &config.launch;
+        let cache = &config.paths.cache_dir;
+        let free = launch.dstorage_cache_gb.is_none().then(|| crate::hardware::free_bytes(cache)).flatten();
+        let dstorage_cap_gb = free.and_then(|free| {
+            let stored = fs::metadata(cache.join("dstorage").join("data.bin")).map_or(0, |file| file.len());
+            auto_dstorage_cap_gb(free, stored)
+        });
+        Self {
+            native_mfg: launch.use_mfg_unlocker
+                && crate::hardware::native_mfg(
+                    &crate::hardware::adapters(crate::hardware::GpuOrder::HighPerformance).unwrap_or_default(),
+                ),
+            dstorage_cap_gb,
+            dstorage_drive_full: dstorage_cap_gb.is_some() && free.is_some_and(|free| free < DSTORAGE_RESERVE),
+        }
+    }
+}
+
+/// A launch's command, and the console notes on what it adapted to this PC.
+struct Prepared {
+    command: Command,
+    notes: Vec<String>,
+    /// It passes an MFG Unlocker to the game (`LARP_MFG_UNLOCKER`), which crash
+    /// advice then names. (With DLSS INT8 on, the runtime leaves the DLL out
+    /// for the INT8 package's frame generation, which the same switch turns
+    /// off, so the advice still applies.)
+    mfg_unlocker: bool,
 }
 
 /// The MFG Unlocker's overlay settings, beside the working directory.
@@ -281,8 +409,9 @@ fn is_managed_larp_env(upper_name: &str) -> bool {
             .any(|key| key.eq_ignore_ascii_case(upper_name))
 }
 
-fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> {
+fn prepare_command(config: &Config, root: &Path, kind: Kind, host: Host) -> Result<Prepared> {
     let paths = &config.paths;
+    let (mut notes, mut mfg_unlocker) = (Vec::new(), false);
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
         "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
@@ -304,7 +433,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     child.env("LARP_LOG", "info").env("NO_COLOR", "1");
     if kind == Kind::Profile {
-        return Ok(child);
+        return Ok(Prepared { command: child, notes, mfg_unlocker: false });
     }
 
     config::validate_path("gameDir", &paths.game_dir)?;
@@ -337,7 +466,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     child.env("LARP_SHADER_REPLACE", dir);
     if kind == Kind::Shaders {
-        return Ok(child);
+        return Ok(Prepared { command: child, notes, mfg_unlocker: false });
     }
 
     // A moved game folder can leave a stale, automatically saved path (#311).
@@ -414,12 +543,20 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     } else {
         None
     };
+    let unlocker = if xess_fg_mult.is_some() {
+        Unlocker::None
+    } else {
+        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some(), host.native_mfg)?
+    };
     if let Some(mult) = xess_fg_mult {
         child.env("LARP_XESS_FG", mult);
-    } else if let Some(mfg) =
-        resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
-    {
+    } else if unlocker == Unlocker::Skipped {
+        notes.push(
+            "This GPU has DLSS Multi Frame Generation (up to 4x) built in, so the built-in MFG-Unlocker is not loaded. A custom unlocker DLL set in Settings is still used.".into(),
+        );
+    } else if let Unlocker::Load(mfg) = unlocker {
         child.env("LARP_MFG_UNLOCKER", mfg);
+        mfg_unlocker = true;
         // VODKA already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
         let text = fs::read_to_string(&ini).unwrap_or_default();
@@ -509,6 +646,17 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(cap) = launch.dstorage_cache_gb {
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
+    } else if let Some(cap) = host.dstorage_cap_gb {
+        child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
+        notes.push(if host.dstorage_drive_full {
+            format!(
+                "The cache drive has less than 30 GB free: the DirectStorage cache keeps what it stored ({cap} GB) and stores nothing more (free up space, or set your own cap in Settings)."
+            )
+        } else {
+            format!(
+                "DirectStorage cache limited to {cap} GB, so the cache drive keeps 30 GB free (set your own cap in Settings to change it)."
+            )
+        });
     }
 
     child
@@ -528,7 +676,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if launch.skip_intro {
         child.arg("-skipToIIS");
     }
-    Ok(child)
+    Ok(Prepared { command: child, notes, mfg_unlocker })
 }
 
 fn progress(text: &str) -> Option<(u64, u64)> {
@@ -644,7 +792,8 @@ impl Runner {
         ensure!(active.kind.is_none(), "An operation is already running");
         config.validate()?;
         let root = runtime_dir(&config.paths.larp_exe)?;
-        let first = prepare_command(&config, &root, kind)?;
+        let Prepared { command: first, notes, mfg_unlocker } =
+            prepare_command(&config, &root, kind, Host::probe(&config, kind))?;
         if kind == Kind::Play {
             settings::save(&config.paths.data_dir, &changes)?;
         }
@@ -680,6 +829,9 @@ impl Runner {
                 kind.label(),
                 config.paths.larp_exe.display()
             ));
+            for note in notes {
+                output.note(note);
+            }
             let result = runner.run(first, &config, &root, &mut output);
             if kind == Kind::Play && config.launch.auto_minimize {
                 if let Some(window) = output.app.get_webview_window("main") {
@@ -709,7 +861,8 @@ impl Runner {
                         if kind == Kind::Profile && report.exit.code() == Some(2) {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
-                            diagnose_exit(kind, &report, &root, &config.paths.data_dir)
+                            let message = diagnose_exit(kind, &report, &root, &config.paths.data_dir);
+                            if mfg_unlocker { message } else { without_unlocker_advice(message) }
                         }
                     }
                     Err(error) => {
@@ -743,10 +896,13 @@ impl Runner {
                     ));
                 }
                 warn_foreign_shaders(config, root, output);
+                ensure_gpu_preference(&config.paths.larp_exe, output);
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
+                note_power(output);
             }
             Kind::Shaders => {
                 warn_foreign_shaders(config, root, output);
+                ensure_gpu_preference(&config.paths.larp_exe, output);
                 first
                     .arg("prepare-shaders")
                     .arg(&config.paths.game_dir)
@@ -763,7 +919,7 @@ impl Runner {
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
             if run_nvprofile_elevated(&config.paths.larp_exe, root) {
-                let mut recheck = prepare_command(config, root, kind)?;
+                let mut recheck = prepare_command(config, root, kind, Host::default())?.command;
                 recheck.arg("nvprofile");
                 return self.execute(recheck, output, false);
             }
@@ -777,7 +933,7 @@ impl Runner {
             output.status.total = None;
             output.message("Translating shaders in compatibility mode");
             output.note("This LARP build uses translate --pipelines. Compatibility mode reports shader and pipeline results, and may leave the gameplay cache unchanged.");
-            let mut fallback = prepare_command(config, root, kind)?;
+            let mut fallback = prepare_command(config, root, kind, Host::default())?.command;
             fallback
                 .arg("translate")
                 .arg(&config.paths.game_dir)
@@ -945,6 +1101,16 @@ fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -
     diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &tail)
 }
 
+/// Crash advice for a run the launcher passed no MFG Unlocker (switched off,
+/// or left out on a card with DLSS Multi Frame Generation of its own):
+/// turning off frame generation alone.
+fn without_unlocker_advice(message: String) -> String {
+    message
+        .replace("disabling Built-in MFG-Unlocker in Settings", "turning off Frame Generation in Settings")
+        .replace("Built-in MFG-Unlocker or Frame Generation", "Frame Generation")
+        .replace("Frame Generation and Built-in MFG-Unlocker off", "Frame Generation off")
+}
+
 /// VODKA stopped on an internal error of its own (a Rust panic). Those also
 /// end with 0xC0000409 (a panic on a thread that cannot unwind) or exit code
 /// 101, which must not be reported as a VRAM, pagefile or GPU problem.
@@ -1105,6 +1271,11 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
         "It came from DLSS / Frame Generation: turn off Built-in MFG-Unlocker or Frame Generation and update your NVIDIA driver."
+    } else if kind == Kind::Shaders {
+        // (Shader preparation presents no frames: frame generation plays no part.)
+        "Update your GPU driver and click Prepare Shaders again: finished shaders are kept. If it keeps happening, report it on GitHub with your logs (Console -> Open Logs Folder)."
+    } else if kind == Kind::Profile {
+        "Update your NVIDIA driver and run Apply NVIDIA Profile again. If it keeps happening, report it on GitHub with your logs (Console -> Open Logs Folder)."
     } else {
         "Update your GPU driver, try with Frame Generation and Built-in MFG-Unlocker off, and click Play again. If it keeps happening, report it on GitHub with your logs (Console -> Open Logs Folder)."
     };
@@ -1266,7 +1437,7 @@ mod tests {
             ..Default::default()
         };
         let selected = |cfg: &Config| {
-            let child = prepare_command(cfg, root, Kind::Play).unwrap();
+            let child = prepare_command(cfg, root, Kind::Play, Host::default()).unwrap().command;
             child
                 .get_envs()
                 .find(|(k, _)| *k == "LARP_MNK_BINDINGS")
@@ -1283,7 +1454,7 @@ mod tests {
         fs::write(&config.paths.bindings, b"custom").unwrap();
         assert_eq!(selected(&config), config.paths.bindings);
         config.paths.bindings = game.join(GAME_EXE);
-        let err = prepare_command(&config, root, Kind::Play).unwrap_err();
+        let err = prepare_command(&config, root, Kind::Play, Host::default()).err().unwrap();
         assert!(format!("{err:#}").contains("Key bindings file"));
     }
 
@@ -1307,13 +1478,13 @@ mod tests {
             ..Default::default()
         };
 
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, Host::default()).unwrap().command;
         assert!(child.get_envs().all(|(key, value)| {
             !key.to_string_lossy().starts_with("LARP_DLSS_INT8") || value.is_none()
         }));
 
         config.launch.dlss_int8 = "m-int8".into();
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, Host::default()).unwrap().command;
         let env: std::collections::HashMap<_, _> = child.get_envs().collect();
         assert_eq!(
             env[std::ffi::OsStr::new("LARP_DLSS_INT8")],
@@ -1351,23 +1522,122 @@ mod tests {
         let mfg = root.join("mfg").join("MFGUnlocker.dll");
         fs::create_dir_all(mfg.parent().unwrap()).unwrap();
         fs::write(&mfg, b"dll").unwrap();
+        let custom = temp.path().join("custom").join("MFGUnlocker.dll");
+        fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        fs::write(&custom, b"dll").unwrap();
 
         let mut launch = config::LaunchOptions::default();
         assert!(launch.use_mfg_unlocker);
-        assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, false).unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
-            Some(mfg.clone())
-        );
+        let resolve = |launch: &config::LaunchOptions, streamline: bool, native: bool| {
+            resolve_mfg_unlocker(&root, &game, launch, streamline, native).unwrap()
+        };
+        assert_eq!(resolve(&launch, false, false), Unlocker::None);
+        assert_eq!(resolve(&launch, true, false), Unlocker::Load(mfg.clone()));
+        // RTX 50: DLSS generates up to 4x by itself, the built-in unlocker is left out...
+        assert_eq!(resolve(&launch, true, true), Unlocker::Skipped);
+        assert_eq!(resolve(&launch, false, true), Unlocker::None);
+        // ...but a custom one is the user's and loads on any card.
+        launch.mfg_unlocker = custom.clone();
+        assert_eq!(resolve(&launch, true, true), Unlocker::Load(custom.clone()));
+        assert_eq!(resolve(&launch, true, false), Unlocker::Load(custom));
 
         launch.use_mfg_unlocker = false;
-        assert_eq!(
-            resolve_mfg_unlocker(&root, &game, &launch, true).unwrap(),
-            None
-        );
+        assert_eq!(resolve(&launch, true, false), Unlocker::None);
+        assert_eq!(resolve(&launch, true, true), Unlocker::None);
+        // No built-in DLL: nothing to leave out.
+        fs::remove_file(&mfg).unwrap();
+        assert_eq!(resolve(&config::LaunchOptions::default(), true, true), Unlocker::None);
+    }
+
+    #[test]
+    fn prepare_shaders_cpp_exceptions_advise_preparing_again() {
+        let message = diagnose_run(Kind::Shaders, Some(0xE06D_7363_u32 as i32), None, "");
+        assert!(message.contains("click Prepare Shaders again") && !message.contains("Frame Generation"), "{message}");
+        let message = diagnose_run(Kind::Profile, Some(0xE06D_7363_u32 as i32), None, "");
+        assert!(message.contains("Apply NVIDIA Profile again") && !message.contains("Play"), "{message}");
+    }
+
+    #[test]
+    fn crash_advice_names_the_unlocker_only_where_it_was_loaded() {
+        let access = |tail: &str| diagnose_run(Kind::Play, Some(0xC000_0005_u32 as i32), None, tail);
+        let cpp = |tail: &str| diagnose_run(Kind::Play, Some(0xE06D_7363_u32 as i32), None, tail);
+        for message in [
+            access("unhandled exception 0xc0000005 at nvwgf2umx.dll+0x1234"),
+            access(""),
+            cpp("larp: unhandled exception 0xe06d7363 (C++ class std::runtime_error thrown)\nsl.interposer.dll"),
+            cpp(""),
+        ] {
+            assert!(message.contains("MFG-Unlocker"), "{message}");
+            let without = without_unlocker_advice(message.clone());
+            assert!(!without.contains("MFG-Unlocker") && without.contains("Frame Generation"), "{without}");
+        }
+    }
+
+    #[test]
+    fn dstorage_cap_keeps_thirty_gb_free_and_only_lowers_the_runtimes() {
+        const GB: u64 = 1 << 30;
+        // This PC: 45.6 GB free, 1.72 GB stored.
+        assert_eq!(auto_dstorage_cap_gb(GB * 456 / 10, GB * 172 / 100), Some(17));
+        assert_eq!(auto_dstorage_cap_gb(300 * GB, 0), None);
+        assert_eq!(auto_dstorage_cap_gb(286 * GB, 0), None);
+        assert_eq!(auto_dstorage_cap_gb(285 * GB, 0), Some(255));
+        // Below the reserve: what is stored stays, nothing more is added.
+        assert_eq!(auto_dstorage_cap_gb(10 * GB, 5 * GB), Some(5));
+        assert_eq!(auto_dstorage_cap_gb(0, 0), Some(0));
+        assert_eq!(auto_dstorage_cap_gb(u64::MAX, u64::MAX), None);
+    }
+
+    #[test]
+    fn play_applies_what_the_launcher_measured() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::create_dir_all(root.join("mfg")).unwrap();
+        fs::write(root.join("mfg").join("MFGUnlocker.dll"), b"dll").unwrap();
+        fs::create_dir_all(root.join("streamline")).unwrap();
+        fs::write(root.join("streamline").join("sl.interposer.dll"), b"dll").unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let env = |config: &Config, host: Host| {
+            let prepared = prepare_command(config, &root, Kind::Play, host).unwrap();
+            let env: std::collections::HashMap<String, Option<String>> = prepared
+                .command
+                .get_envs()
+                .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|v| v.to_string_lossy().into_owned())))
+                .collect();
+            (env, prepared.notes)
+        };
+        let (set, notes) = env(&config, Host::default());
+        assert!(set.get("LARP_MFG_UNLOCKER").is_some_and(Option::is_some));
+        assert!(set.get("LARP_DSTORAGE_CACHE_GB").is_none_or(Option::is_none));
+        assert!(notes.is_empty());
+
+        let (set, notes) = env(&config, Host { native_mfg: true, dstorage_cap_gb: Some(17), ..Host::default() });
+        assert!(set.get("LARP_MFG_UNLOCKER").is_none_or(Option::is_none));
+        assert_eq!(set["LARP_DSTORAGE_CACHE_GB"].as_deref(), Some("17"));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[1].contains("keeps 30 GB free"), "{notes:?}");
+        // A drive with less than 30 GB free: the cap keeps what is stored, and says so.
+        let (set, notes) = env(&config, Host { dstorage_cap_gb: Some(3), dstorage_drive_full: true, ..Host::default() });
+        assert_eq!(set["LARP_DSTORAGE_CACHE_GB"].as_deref(), Some("3"));
+        assert!(notes[0].starts_with("The cache drive has less than 30 GB free"), "{notes:?}");
+
+        // The user's own cap wins over the measured one.
+        config.launch.dstorage_cache_gb = Some(0);
+        let (set, notes) = env(&config, Host { dstorage_cap_gb: Some(17), ..Host::default() });
+        assert_eq!(set["LARP_DSTORAGE_CACHE_GB"].as_deref(), Some("0"));
+        assert!(notes.is_empty());
     }
 
     /// Every `"LARP_*"` key literal in `prepare_command`'s source, so a key added there later
@@ -1442,7 +1712,7 @@ mod tests {
         launch.mip_bias = Some(-0.5);
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
-        let child = prepare_command(&config, &root, Kind::Play).unwrap();
+        let child = prepare_command(&config, &root, Kind::Play, Host::default()).unwrap().command;
         let set: Vec<String> = child
             .get_envs()
             .filter(|(_, value)| value.is_some())

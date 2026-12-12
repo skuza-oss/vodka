@@ -1,11 +1,15 @@
 //! PC Setup: checks of the PC that the usual crashes and slowdowns come from
 //! (pagefile, NVIDIA shader heap profile, GPU choice, hardware scheduling,
-//! driver, game files, remappers and overlays, RAM and disk), each with its
-//! fix where one can be applied from here, and the import of saves from a
-//! LarpCity install.
+//! driver, game files, remappers and overlays, RAM and disk, rendering
+//! threads for the CPU, a laptop's power source and power mode), each with
+//! its fix where one can be applied from here, and the import of saves from
+//! a LarpCity install.
 //!
-//! The graphics preset by VRAM is decided here ([`recommended_preset`]) but
-//! applied by the frontend, which owns the launcher config and settings.ini.
+//! The graphics preset by VRAM ([`recommended_preset`]) and the rendering
+//! threads for the CPU ([`hardware::render_threads`]) are decided here but
+//! applied by the frontend, which owns the launcher config and settings.ini;
+//! the power row's fix, like the GPU and driver rows', is a link the frontend
+//! opens.
 
 use std::{
     fs,
@@ -15,7 +19,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::{config::Config, process::command};
+use crate::{
+    config::Config,
+    hardware::{self, Adapter, CpuLayout, GpuOrder, NVIDIA},
+    process::command,
+};
 
 include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
@@ -135,67 +143,44 @@ struct Facts {
     vram_gb: f64,
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     nvidia_driver: Option<(u32, u32)>,
-    /// Hardware (non-software) adapters.
+    /// GPUs a game can run on ([`hardware::adapters`]).
     adapters: usize,
     ram_gb: f64,
+    /// The CPU's cores by class.
+    cpu: Option<CpuLayout>,
 }
 
-#[cfg(windows)]
 fn facts() -> Facts {
-    use windows::Win32::{
-        Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE},
-        System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-    };
-    use windows::core::Interface;
     let mut facts = Facts::default();
-    // SAFETY: plain DXGI queries; the descriptors are filled by DXGI.
-    unsafe {
-        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
-            let mut adapters: Vec<IDXGIAdapter1> = Vec::new();
-            if let Ok(f6) = factory.cast::<IDXGIFactory6>() {
-                let mut i = 0;
-                while let Ok(a) = f6.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            } else {
-                let mut i = 0;
-                while let Ok(a) = factory.EnumAdapters1(i) {
-                    adapters.push(a);
-                    i += 1;
-                }
-            }
-            let hardware: Vec<_> = adapters
-                .into_iter()
-                .filter_map(|a| a.GetDesc1().ok().map(|d| (a, d)))
-                .filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
-                // Real GPUs only: virtual display adapters (Parsec, remote
-                // desktop) have no video memory and are no choice for a game.
-                .filter(|(_, d)| d.DedicatedVideoMemory > 0 || matches!(d.VendorId, 0x10de | 0x1002 | 0x8086))
-                .collect();
-            facts.adapters = hardware.len();
-            if let Some((adapter, desc)) = hardware.first() {
-                facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
-                facts.vendor = desc.VendorId;
-                facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
-                if desc.VendorId == 0x10de {
-                    if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
-                        facts.nvidia_driver = Some(nvidia_version(umd as u64));
-                    }
-                }
-            }
-        }
-        let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-        if GlobalMemoryStatusEx(&mut memory).is_ok() {
-            facts.ram_gb = memory.ullTotalPhys as f64 / (1u64 << 30) as f64;
-        }
+    let adapters = hardware::adapters(GpuOrder::HighPerformance).unwrap_or_default();
+    facts.adapters = adapters.len();
+    if let Some(gpu) = adapters.first() {
+        facts.gpu = gpu.name.clone();
+        facts.vendor = gpu.vendor;
+        facts.vram_gb = gpu.dedicated_memory as f64 / (1u64 << 30) as f64;
+        facts.nvidia_driver = gpu.driver_version.map(nvidia_version);
     }
+    facts.ram_gb = ram_gb();
+    facts.cpu = hardware::cpu_layout();
     facts
 }
 
+#[cfg(windows)]
+fn ram_gb() -> f64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: Windows fills the sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() {
+        memory.ullTotalPhys as f64 / (1u64 << 30) as f64
+    } else {
+        0.0
+    }
+}
+
 #[cfg(not(windows))]
-fn facts() -> Facts {
-    Facts::default()
+fn ram_gb() -> f64 {
+    0.0
 }
 
 /// NVIDIA's version from the user-mode driver version `a.b.c.d` (e.g.
@@ -409,6 +394,50 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
     })
 }
 
+/// The CPU as the runtime places the game on it, and rendering threads for
+/// the processors the game's threads run on ([`hardware::render_threads`]).
+/// Suggested, never forced: only a count above the suggestion is pointed
+/// out (as Info, applied from this row alone, never by "Apply all"), and a
+/// lower one is the user's.
+fn check_cpu(cpu: Option<CpuLayout>, workers: u8) -> Option<Check> {
+    let cpu = cpu?;
+    let title = "Rendering threads for your CPU";
+    if cpu.hybrid() && cpu.efficiency_only {
+        return Some(Check::new(
+            "cpu",
+            title,
+            Status::Warn,
+            "The launcher may only use the E-cores (a processor affinity rule from Task Manager, Process Lasso or a shortcut), and the game inherits that: remove the rule and start the launcher again.",
+        ));
+    }
+    let (p, threads, e) = (cpu.performance_cores, cpu.performance_threads, cpu.efficiency_cores);
+    let layout = if !cpu.hybrid() {
+        if cpu.bound && cpu.equal_caches {
+            format!("{p} cores ({threads} threads): the game runs on the {} threads under one of its L3 caches.", cpu.game_threads)
+        } else if cpu.bound {
+            format!("{p} cores ({threads} threads): the game runs on the {} threads under the largest L3 cache.", cpu.game_threads)
+        } else {
+            format!("{p} cores ({threads} threads).")
+        }
+    } else if !cpu.performance_only {
+        format!("{p} P-cores ({threads} threads) and {e} E-cores: the game runs on all of them.")
+    } else if cpu.background_efficiency {
+        format!("{p} P-cores ({threads} threads) and {e} E-cores: the game runs on the P-cores, background work on the E-cores.")
+    } else {
+        format!("{p} P-cores ({threads} threads) and {e} E-cores: the game runs on the P-cores.")
+    };
+    let want = hardware::render_threads(cpu.game_threads);
+    let workers = u32::from(workers);
+    Some(if workers > want {
+        Check::new("cpu", title, Status::Info, format!("{layout} Recommended: {want} rendering threads (now {workers})."))
+            .fix("Apply recommended", false, false)
+    } else if workers == want {
+        Check::new("cpu", title, Status::Ok, format!("{layout} {want} rendering threads, as recommended."))
+    } else {
+        Check::new("cpu", title, Status::Ok, format!("{layout} {workers} rendering threads."))
+    })
+}
+
 fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     if facts.vendor != 0x10de || !exe.is_file() {
         return None;
@@ -423,25 +452,28 @@ fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<Check> {
     })
 }
 
-// Registry value names are full executable paths. Let Windows match them
-// case-insensitively without a round trip through the console code page.
+/// The REG_SZ `name` under `subkey` of `root`, `None` where it is not set.
+/// Value names are passed as UTF-16, so Windows matches them case-insensitively
+/// without a round trip through the console code page.
 #[cfg(windows)]
-fn gpu_pref_value(exe: &Path) -> Result<String> {
+fn reg_sz(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    name: &std::ffi::OsStr,
+) -> Result<Option<String>> {
     use windows::Win32::{
         Foundation::ERROR_FILE_NOT_FOUND,
-        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
+        System::Registry::{RRF_RT_REG_SZ, RegGetValueW},
     };
     use windows::core::HSTRING;
 
-    let key = HSTRING::from(GPU_PREFS_SUBKEY);
-    let name = HSTRING::from(exe.as_os_str());
+    let key = HSTRING::from(subkey);
+    let name = HSTRING::from(name);
     let mut size = 0u32;
     // SAFETY: both names are NUL-terminated. No data buffer on the size query.
-    let status = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_REG_SZ, None, None, Some(&mut size))
-    };
+    let status = unsafe { RegGetValueW(root, &key, &name, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
     if status == ERROR_FILE_NOT_FOUND {
-        return Ok(String::new());
+        return Ok(None);
     }
     status.ok()?;
     // Allow room for Windows to terminate a stored string missing its final NUL.
@@ -449,19 +481,27 @@ fn gpu_pref_value(exe: &Path) -> Result<String> {
     size = u32::try_from(std::mem::size_of_val(data.as_slice()))?;
     // SAFETY: size is the writable byte capacity of the UTF-16 buffer.
     unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &key,
-            &name,
-            RRF_RT_REG_SZ,
-            None,
-            Some(data.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-        .ok()?;
+        RegGetValueW(root, &key, &name, RRF_RT_REG_SZ, None, Some(data.as_mut_ptr().cast()), Some(&mut size)).ok()?;
     }
     data.truncate(size as usize / 2);
-    Ok(String::from_utf16(&data)?.trim_end_matches('\0').to_owned())
+    Ok(Some(String::from_utf16(&data)?.trim_end_matches('\0').to_owned()))
+}
+
+/// The value name Windows looks vodka.exe's graphics settings up by: its
+/// image path as CreateProcess makes it from the configured one (`/` as `\`,
+/// `.` and `..` resolved: GetFullPathNameW). Not a canonical path: that
+/// resolves links and subst drives and starts with `\\?\`.
+fn gpu_pref_name(exe: &Path) -> PathBuf {
+    std::path::absolute(exe).unwrap_or_else(|_| exe.to_owned())
+}
+
+/// vodka.exe's stored graphics settings (Settings → System → Display →
+/// Graphics), empty where it has none.
+#[cfg(windows)]
+fn gpu_pref_value(exe: &Path) -> Result<String> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    Ok(reg_sz(HKEY_CURRENT_USER, GPU_PREFS_SUBKEY, gpu_pref_name(exe).as_os_str())?.unwrap_or_default())
 }
 
 #[cfg(not(windows))]
@@ -500,7 +540,7 @@ fn set_gpu_pref_high(exe: &Path) -> Result<()> {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             &HSTRING::from(GPU_PREFS_SUBKEY),
-            &HSTRING::from(exe.as_os_str()),
+            &HSTRING::from(gpu_pref_name(exe).as_os_str()),
             REG_SZ.0,
             Some(data.as_ptr().cast()),
             size,
@@ -537,6 +577,75 @@ fn gpu_pref_check(value: Option<&str>) -> Check {
             "This PC has more than one GPU. Windows may run the game on the integrated one (very slow, or 0xC0000409 crashes).",
         )
         .fix("Use High performance GPU", false, false)
+    }
+}
+
+/// What [`ensure_gpu_preference`] found or did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum GpuPreference {
+    /// Not an NVIDIA PC with an integrated GPU beside it ([`hybrid_nvidia`]),
+    /// or no vodka.exe yet.
+    NotNeeded,
+    AlreadyHigh,
+    Set,
+    /// A choice made in Windows' graphics settings (its `GpuPreference`
+    /// value: 0 Let Windows decide, 1 Power saving), kept.
+    Chosen(String),
+    Failed(String),
+}
+
+/// Whether Windows may run vodka.exe on another GPU than the NVIDIA one
+/// unless told otherwise: an Optimus laptop, or a desktop with its
+/// integrated GPU on. There is exactly one NVIDIA adapter, Windows' first
+/// for performance, and another vendor's adapter is its first for saving
+/// power (`high` and `low`: the two orders of [`hardware::adapters`]).
+/// Desktops with two NVIDIA cards, AMD and Intel PCs (an Arc beside an
+/// Intel iGPU included) and laptops in dGPU-only (MUX) mode are not.
+fn hybrid_nvidia(high: &[Adapter], low: &[Adapter]) -> bool {
+    let mut nvidia = high.iter().filter(|adapter| adapter.vendor == NVIDIA);
+    let (Some(card), None) = (nvidia.next(), nvidia.next()) else {
+        return false;
+    };
+    high.first().is_some_and(|first| first.luid == card.luid)
+        && low.first().is_some_and(|first| first.vendor != NVIDIA && first.luid != card.luid)
+}
+
+/// What to do with `value`, the stored graphics settings of vodka.exe: set
+/// to High performance where Windows has no GPU choice for it, else kept
+/// (any `GpuPreference`, `0` "Let Windows decide" included, is a choice made
+/// in Windows' graphics settings).
+fn gpu_pref_needed(value: &str) -> Result<(), GpuPreference> {
+    match value.split(';').find_map(gpu_preference) {
+        None => Ok(()),
+        Some("2") => Err(GpuPreference::AlreadyHigh),
+        Some(other) => Err(GpuPreference::Chosen(other.to_owned())),
+    }
+}
+
+/// Before the game or shader preparation runs on an NVIDIA PC with an
+/// integrated GPU ([`hybrid_nvidia`]): Windows' graphics preference for
+/// `exe` set to High performance, where Windows has none for it. The
+/// runtime creates its device on Windows' default adapter, which on such a
+/// PC can be the integrated GPU (the same fix as the Setup tab's "Use High
+/// performance GPU").
+pub(crate) fn ensure_gpu_preference(exe: &Path) -> GpuPreference {
+    let hybrid = || {
+        let high = hardware::adapters(GpuOrder::HighPerformance)?;
+        Some(hybrid_nvidia(&high, &hardware::adapters(GpuOrder::MinimumPower)?))
+    };
+    if !exe.is_file() || hybrid() != Some(true) {
+        return GpuPreference::NotNeeded;
+    }
+    let current = match gpu_pref_value(exe) {
+        Ok(value) => value,
+        Err(error) => return GpuPreference::Failed(format!("{error:#}")),
+    };
+    if let Err(found) = gpu_pref_needed(&current) {
+        return found;
+    }
+    match set_gpu_pref_high(exe) {
+        Ok(()) => GpuPreference::Set,
+        Err(error) => GpuPreference::Failed(format!("{error:#}")),
     }
 }
 
@@ -579,6 +688,171 @@ fn hags_check(mode: Option<u32>) -> Check {
         // A missing override, an unknown mode or a failed read cannot establish Off (#269).
         _ => Check::new("hags", title, Status::Info, "Could not be checked."),
     }
+}
+
+/// The power source and Windows' power settings of a PC with a battery.
+#[derive(Debug, Default)]
+struct Power {
+    on_battery: bool,
+    /// Energy saver (battery saver) is on.
+    saver: bool,
+    /// The type of the active power plan (its personality, whatever the
+    /// plan is called): [`PLAN_POWER_SAVER`], [`PLAN_HIGH_PERFORMANCE`] or
+    /// [`PLAN_BALANCED`].
+    plan: Option<u32>,
+    /// The power mode (overlay) for plugged-in use, a GUID.
+    mode: Option<String>,
+    /// Windows 11 (build 22000 and later), whose power modes and Settings
+    /// page the row names.
+    windows11: bool,
+}
+
+/// Windows 11's power modes (Settings → System → Power & battery), which
+/// apply to plans of the Balanced type only.
+const BEST_PERFORMANCE: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+const BEST_POWER_EFFICIENCY: &str = "961cc777-2547-4f9d-8174-7d86181b8a7a";
+/// Power plan types (`powercfg /qh SCHEME_CURRENT SUB_NONE PERSONALITY`).
+const PLAN_POWER_SAVER: u32 = 0;
+#[cfg(test)]
+const PLAN_HIGH_PERFORMANCE: u32 = 1;
+const PLAN_BALANCED: u32 = 2;
+
+/// The power source of a PC with a battery (`GetSystemPowerStatus`), its
+/// power settings not read; `None` without a battery (a desktop, a UPS's
+/// short-term battery included) or when Windows does not know.
+#[cfg(windows)]
+fn power_source() -> Option<Power> {
+    use windows::Win32::System::Power::{
+        GetPwrCapabilities, GetSystemPowerStatus, SYSTEM_POWER_CAPABILITIES, SYSTEM_POWER_STATUS,
+    };
+
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: Windows fills the structure.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    // 128: no system battery; 255: unknown.
+    if status.BatteryFlag == 255 || status.BatteryFlag & 128 != 0 || status.ACLineStatus == 255 {
+        return None;
+    }
+    let mut capabilities = SYSTEM_POWER_CAPABILITIES::default();
+    // SAFETY: Windows fills the structure.
+    if unsafe { GetPwrCapabilities(&mut capabilities) } && capabilities.BatteriesAreShortTerm {
+        return None;
+    }
+    Some(Power { on_battery: status.ACLineStatus == 0, saver: status.SystemStatusFlag == 1, ..Default::default() })
+}
+
+#[cfg(not(windows))]
+fn power_source() -> Option<Power> {
+    None
+}
+
+/// The type of the active power plan (`GUID_POWERSCHEME_PERSONALITY`).
+#[cfg(windows)]
+fn power_plan() -> Option<u32> {
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        System::Power::{PowerGetActiveScheme, PowerReadACValueIndex},
+    };
+    use windows::core::GUID;
+
+    const NO_SUBGROUP: GUID = GUID::from_u128(0xfea3413e_7e05_4911_9a71_700331f1c294);
+    const PERSONALITY: GUID = GUID::from_u128(0x245d8541_3943_4422_b025_13a784f679b7);
+    let mut scheme: *mut GUID = std::ptr::null_mut();
+    // SAFETY: Windows allocates the active plan's GUID, read before LocalFree
+    // releases it.
+    unsafe {
+        PowerGetActiveScheme(None, &mut scheme).ok().ok()?;
+        if scheme.is_null() {
+            return None;
+        }
+        let mut plan = 0u32;
+        let read = PowerReadACValueIndex(
+            None,
+            Some(scheme.cast_const()),
+            Some(std::ptr::from_ref(&NO_SUBGROUP)),
+            Some(std::ptr::from_ref(&PERSONALITY)),
+            &mut plan,
+        );
+        let _ = LocalFree(Some(HLOCAL(scheme.cast())));
+        read.ok().ok().map(|()| plan)
+    }
+}
+
+/// The PC's power state, with its plan and plugged-in power mode.
+fn power() -> Option<Power> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut power = power_source()?;
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+        if !power.on_battery {
+            power.plan = power_plan();
+            power.mode = reg_sz(
+                HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes",
+                std::ffi::OsStr::new("ActiveOverlayAcPowerScheme"),
+            )
+            .ok()
+            .flatten();
+            power.windows11 = hardware::windows_build().is_some_and(|build| build >= 22000);
+        }
+    }
+    Some(power)
+}
+
+/// Whether the PC runs on its battery now (a laptop unplugged).
+pub(crate) fn on_battery() -> bool {
+    power_source().is_some_and(|power| power.on_battery)
+}
+
+fn power_check(power: Option<Power>) -> Option<Check> {
+    let power = power?;
+    let title = "Laptop power";
+    let settings = |check: Check| check.fix("Open power settings", false, false);
+    let mode = power.mode.as_deref().map(str::to_ascii_lowercase);
+    Some(if power.on_battery {
+        Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "On battery: Windows and the graphics driver hold the CPU and GPU back. Plug in the charger while playing.",
+        )
+    } else if power.saver {
+        settings(Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "Energy saver is on: it slows the CPU and GPU down. Turn it off while playing.",
+        ))
+    } else if power.plan == Some(PLAN_POWER_SAVER) {
+        Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "Windows' Power saver power plan is on: it holds the CPU and GPU back. Choose another power plan while playing.",
+        )
+    } else if !power.windows11 || power.plan != Some(PLAN_BALANCED) {
+        // Power modes belong to Windows 11's Balanced plans; another plan
+        // (High performance, a vendor's own) sets them itself.
+        Check::new("power", title, Status::Ok, "Plugged in.")
+    } else if mode.as_deref() == Some(BEST_POWER_EFFICIENCY) {
+        settings(Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "Power mode is Best Power Efficiency: it holds the CPU and GPU back. Choose Best Performance in Settings → System → Power & battery.",
+        ))
+    } else if mode.as_deref() == Some(BEST_PERFORMANCE) {
+        Check::new("power", title, Status::Ok, "Plugged in, power mode Best Performance.")
+    } else {
+        settings(Check::new(
+            "power",
+            title,
+            Status::Info,
+            "Plugged in. The Best Performance power mode (Settings → System → Power & battery) lets the CPU hold higher clocks.",
+        ))
+    })
 }
 
 /// Files of the game dump whose absence the title asserts on.
@@ -791,16 +1065,8 @@ fn check_overlays(procs: &[String]) -> Option<Check> {
     })
 }
 
-#[cfg(windows)]
 fn free_gb(path: &Path) -> Option<f64> {
-    let drive = path.components().next()?.as_os_str().to_string_lossy().into_owned();
-    let text = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-PSDrive '{}').Free", drive.trim_end_matches(':'))])?;
-    text.trim().parse::<f64>().ok().map(|b| b / (1u64 << 30) as f64)
-}
-
-#[cfg(not(windows))]
-fn free_gb(_path: &Path) -> Option<f64> {
-    None
+    hardware::free_bytes(path).map(|bytes| bytes as f64 / (1u64 << 30) as f64)
 }
 
 fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
@@ -834,10 +1100,12 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
+    checks.extend(check_cpu(facts.cpu, config.launch.subrender_workers));
     checks.push(check_pagefile(&facts));
     checks.extend(check_nvprofile(&facts, exe, root));
     checks.extend(check_gpu_preference(&facts, exe));
     checks.extend(check_hags(&facts));
+    checks.extend(power_check(power()));
     checks.push(check_game_files(&config.paths.game_dir));
     checks.push(check_shader_replace(config, root));
     checks.push(check_controllers(&procs));
@@ -846,7 +1114,8 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     checks
 }
 
-/// Applies the system fix of check `id` (the preset is the frontend's).
+/// Applies the system fix of check `id` (the preset, the rendering threads
+/// and the links are the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
     let exe = &config.paths.larp_exe;
     match id {
@@ -1041,6 +1310,138 @@ mod tests {
         }
         let unreadable = gpu_pref_check(None);
         assert_eq!((unreadable.status, unreadable.fix), (Status::Info, None));
+    }
+
+    #[test]
+    fn gpu_preference_is_set_only_where_windows_has_no_choice() {
+        assert_eq!(gpu_pref_needed(""), Ok(()));
+        assert_eq!(gpu_pref_needed("AutoHDREnable=1;SwapEffectUpgradeEnable=1;"), Ok(()));
+        assert_eq!(gpu_pref_needed("AutoHDREnable=1;GpuPreference=2;"), Err(GpuPreference::AlreadyHigh));
+        assert_eq!(gpu_pref_needed(" gpupreference = 2 ;"), Err(GpuPreference::AlreadyHigh));
+        // "Let Windows decide", "Power saving" and anything else Windows stored are choices.
+        assert_eq!(gpu_pref_needed("GpuPreference=0;"), Err(GpuPreference::Chosen("0".into())));
+        assert_eq!(gpu_pref_needed("GpuPreference=1;"), Err(GpuPreference::Chosen("1".into())));
+        assert_eq!(gpu_pref_needed("GpuPreference=;"), Err(GpuPreference::Chosen(String::new())));
+    }
+
+    #[test]
+    fn only_nvidia_pcs_with_an_integrated_gpu_get_the_preference() {
+        let gpu = |vendor: u32, luid: u32| Adapter { vendor, luid: (luid, 0), ..Default::default() };
+        let (rtx, intel, amd, arc, rtx2) = (gpu(NVIDIA, 1), gpu(0x8086, 2), gpu(0x1002, 3), gpu(0x8086, 4), gpu(NVIDIA, 5));
+        let virtual_intel = gpu(0x8086, 6);
+        // Optimus laptops (an Intel or AMD iGPU), a virtual display adapter beside them.
+        assert!(hybrid_nvidia(&[rtx.clone(), intel.clone()], &[intel.clone(), rtx.clone()]));
+        assert!(hybrid_nvidia(&[rtx.clone(), amd.clone()], &[amd.clone(), rtx.clone()]));
+        assert!(hybrid_nvidia(
+            &[rtx.clone(), intel.clone(), virtual_intel.clone()],
+            &[intel.clone(), virtual_intel, rtx.clone()]
+        ));
+        // NVIDIA only (a desktop, a laptop in dGPU mode), two NVIDIA cards,
+        // no NVIDIA card, or NVIDIA not Windows' first for performance.
+        assert!(!hybrid_nvidia(&[rtx.clone()], &[rtx.clone()]));
+        assert!(!hybrid_nvidia(&[rtx.clone(), rtx2.clone(), intel.clone()], &[intel.clone(), rtx.clone(), rtx2]));
+        assert!(!hybrid_nvidia(&[amd.clone(), intel.clone()], &[intel.clone(), amd.clone()]));
+        assert!(!hybrid_nvidia(&[arc.clone(), intel.clone()], &[intel.clone(), arc.clone()]));
+        assert!(!hybrid_nvidia(&[arc, rtx.clone(), intel.clone()], &[intel.clone(), rtx.clone()]));
+        assert!(!hybrid_nvidia(&[rtx.clone(), intel.clone()], &[]));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_preference_is_stored_under_the_path_windows_runs() {
+        assert_eq!(
+            gpu_pref_name(Path::new("C:/Games/VODKA/./bin/../vodka.exe")),
+            PathBuf::from(r"C:\Games\VODKA\vodka.exe")
+        );
+        assert_eq!(gpu_pref_name(Path::new(r"C:\Games\vodka.exe")), PathBuf::from(r"C:\Games\vodka.exe"));
+    }
+
+    #[test]
+    fn cpu_row_suggests_fewer_rendering_threads_only() {
+        let hybrid = CpuLayout {
+            performance_cores: 4,
+            performance_threads: 8,
+            efficiency_cores: 4,
+            efficiency_threads: 4,
+            game_threads: 8,
+            bound: true,
+            performance_only: true,
+            background_efficiency: true,
+            efficiency_only: false,
+            equal_caches: false,
+        };
+        let check = check_cpu(Some(hybrid), 8).unwrap();
+        assert_eq!((check.status, check.fix), (Status::Info, Some("Apply recommended")));
+        assert_eq!(
+            check.detail,
+            "4 P-cores (8 threads) and 4 E-cores: the game runs on the P-cores, background work on the E-cores. Recommended: 6 rendering threads (now 8)."
+        );
+        let ok = check_cpu(Some(hybrid), 6).unwrap();
+        assert_eq!((ok.status, ok.fix), (Status::Ok, None));
+        assert!(ok.detail.ends_with(" 6 rendering threads, as recommended."), "{}", ok.detail);
+        // Fewer than suggested is the user's choice.
+        let fewer = check_cpu(Some(hybrid), 5).unwrap();
+        assert_eq!((fewer.status, fewer.fix), (Status::Ok, None));
+        assert!(fewer.detail.ends_with(" 5 rendering threads."), "{}", fewer.detail);
+        // Background work is not moved to the E-cores (LARP_BG_ECORES=0, or fewer than four
+        // E-cores or four P-core threads): it runs on every processor the game may use.
+        let kept = CpuLayout { background_efficiency: false, ..hybrid };
+        assert!(check_cpu(Some(kept), 6).unwrap().detail.starts_with(
+            "4 P-cores (8 threads) and 4 E-cores: the game runs on the P-cores. "
+        ));
+        // LARP_CORES=free: the game on every core.
+        let free = CpuLayout { game_threads: 12, bound: false, performance_only: false, background_efficiency: false, ..hybrid };
+        let check = check_cpu(Some(free), 8).unwrap();
+        assert_eq!(
+            (check.status, check.detail.as_str()),
+            (Status::Ok, "4 P-cores (8 threads) and 4 E-cores: the game runs on all of them. 8 rendering threads, as recommended.")
+        );
+        // An affinity rule that leaves only the E-cores.
+        let e_only = CpuLayout { game_threads: 4, bound: false, performance_only: false, background_efficiency: false, efficiency_only: true, ..hybrid };
+        let check = check_cpu(Some(e_only), 8).unwrap();
+        assert_eq!((check.status, check.fix), (Status::Warn, None));
+        assert!(check.detail.starts_with("The launcher may only use the E-cores"), "{}", check.detail);
+        let six = CpuLayout { performance_cores: 6, performance_threads: 12, game_threads: 12, performance_only: true, ..Default::default() };
+        let check = check_cpu(Some(six), 8).unwrap();
+        assert_eq!((check.status, check.detail.as_str()), (Status::Ok, "6 cores (12 threads). 8 rendering threads, as recommended."));
+        // The cores under the larger L3 of two (a single-class Strix Point).
+        let strix = CpuLayout { performance_cores: 12, performance_threads: 24, game_threads: 8, bound: true, performance_only: true, ..Default::default() };
+        assert_eq!(
+            check_cpu(Some(strix), 8).unwrap().detail,
+            "12 cores (24 threads): the game runs on the 8 threads under the largest L3 cache. Recommended: 6 rendering threads (now 8)."
+        );
+        // One of two equal L3 caches (a Ryzen 9 7950X): the first, which alone has the console's processors.
+        let ryzen = CpuLayout { performance_cores: 16, performance_threads: 32, game_threads: 16, bound: true, equal_caches: true, performance_only: true, ..Default::default() };
+        assert_eq!(
+            check_cpu(Some(ryzen), 8).unwrap().detail,
+            "16 cores (32 threads): the game runs on the 16 threads under one of its L3 caches. 8 rendering threads, as recommended."
+        );
+        assert!(check_cpu(None, 8).is_none());
+    }
+
+    #[test]
+    fn power_row_is_only_for_laptops() {
+        assert!(power_check(None).is_none());
+        let battery = power_check(Some(Power { on_battery: true, ..Default::default() })).unwrap();
+        assert_eq!((battery.status, battery.fix), (Status::Warn, None));
+        let saver = power_check(Some(Power { saver: true, ..Default::default() })).unwrap();
+        assert!(saver.detail.starts_with("Energy saver"), "{}", saver.detail);
+        assert_eq!(saver.fix, Some("Open power settings"));
+        let balanced = |mode: &str| Power { mode: Some(mode.into()), plan: Some(PLAN_BALANCED), windows11: true, ..Default::default() };
+        let status = |power: Power| power_check(Some(power)).unwrap().status;
+        assert_eq!(status(balanced(BEST_PERFORMANCE)), Status::Ok);
+        assert_eq!(status(balanced(&BEST_PERFORMANCE.to_ascii_uppercase())), Status::Ok);
+        assert_eq!(status(balanced(BEST_POWER_EFFICIENCY)), Status::Warn);
+        let nudge = power_check(Some(balanced("00000000-0000-0000-0000-000000000000"))).unwrap();
+        assert_eq!((nudge.status, nudge.fix), (Status::Info, Some("Open power settings")));
+        // Another plan sets the power mode itself; Windows 10 names it otherwise.
+        let high = Power { plan: Some(PLAN_HIGH_PERFORMANCE), ..balanced(BEST_POWER_EFFICIENCY) };
+        assert_eq!(power_check(Some(high)).unwrap().detail, "Plugged in.");
+        let windows10 = Power { windows11: false, ..balanced(BEST_POWER_EFFICIENCY) };
+        assert_eq!(status(windows10), Status::Ok);
+        assert_eq!(status(Power { plan: None, ..balanced(BEST_POWER_EFFICIENCY) }), Status::Ok);
+        let saver_plan = power_check(Some(Power { plan: Some(PLAN_POWER_SAVER), ..balanced(BEST_PERFORMANCE) })).unwrap();
+        assert_eq!((saver_plan.status, saver_plan.fix), (Status::Warn, None));
     }
 
     #[test]

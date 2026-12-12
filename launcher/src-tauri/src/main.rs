@@ -65,9 +65,12 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
     }
 }
 
+/// Off the UI thread: the launcher asks again when its window gets focus.
 #[tauri::command]
-fn hardware_info() -> hardware::Hardware {
-    hardware::detect()
+async fn hardware_info() -> Reply<hardware::Hardware> {
+    async_runtime::spawn_blocking(hardware::detect)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -242,12 +245,14 @@ async fn install_update(
     .map_err(|error| error.to_string())?
 }
 
-/// Community links the launcher may open. Only these fixed URLs are accepted.
+/// Links the launcher may open: web pages, and Windows' power settings. Only
+/// these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
+    ("power-settings", "ms-settings:powersleep"),
 ];
 
 /// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
@@ -307,7 +312,7 @@ fn open_link(name: String) -> Reply<()> {
         process::command(explorer)
             .arg(url)
             .spawn()
-            .context("Opening the link in your browser")?;
+            .context(if url.starts_with("ms-settings:") { "Opening Windows Settings" } else { "Opening the link in your browser" })?;
         Ok(())
     })())
 }

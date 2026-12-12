@@ -118,11 +118,38 @@ export interface UpdateProgress {
   total: number | null
 }
 
+/** The CPU's cores by efficiency class (hardware.rs `CpuLayout`). */
+export interface CpuLayout {
+  performanceCores: number
+  performanceThreads: number
+  efficiencyCores: number
+  efficiencyThreads: number
+  /** Logical processors the game's own threads run on. */
+  gameThreads: number
+  /** The runtime binds the game's threads to `gameThreads` processors, fewer than it may use. */
+  bound: boolean
+  /** Bound to one of several equally large L3 caches, not to a larger one. */
+  equalCaches: boolean
+  /** The game's threads run on performance cores only. */
+  performanceOnly: boolean
+  /** The runtime moves its background work to the efficiency cores. */
+  backgroundEfficiency: boolean
+  /** The launcher, and the game it starts, may only use efficiency cores. */
+  efficiencyOnly: boolean
+}
+
 export interface Hardware {
   gpu: string | null
   vramBytes: number | null
   logicalCores: number
   os: string
+  /** GeForce RTX series of `gpu` (20, 30, 40, 50…), when its name says it. */
+  rtxSeries: number | null
+  /** Every NVIDIA GPU has DLSS Multi Frame Generation built in (RTX 50, RTX PRO Blackwell). */
+  nativeMfg: boolean
+  cpu: CpuLayout | null
+  /** Rendering threads suggested for this CPU (5 to 8). */
+  renderThreads: number | null
 }
 
 export interface ProcessStatus {
