@@ -52,6 +52,24 @@ $env:LARP_FRAME_RATE = '60'
 
 Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
+Without `-Components`, the downloader installs D3D12, DLSS, Streamline, MFG, FSR, XeSS and SDL3. `DLSSRR` (DLSS Ray Reconstruction, `nvngx_dlssd.dll`) and `DLSSINT8` are only installed when you name them. Files go beside `vodka.exe`, in the `D3D12`, `dlss`, `dlss-int8`, `streamline`, `mfg`, `fsr` and `xess` folders, with `SDL3.dll` next to the executable. Use `-Destination` for another folder and `-WhatIf` to see what would be downloaded.
+
+`run` only starts the game with `--execute`. `--console` takes `series-x` (the default) or `series-s`. `--card-budget <MB>` makes VODKA plan for a smaller amount of VRAM than the system reports, and `--stream-budget <MB>` sets a lower target for texture and geometry streaming. Arguments after `--` are passed to the game.
+
+| Command | What it does |
+| --- | --- |
+| `run <exe>` | Prepare, map and bind the game executable. Add `--execute` to start it. |
+| `prepare-shaders [paths]` | Pre-translate shaders into the shader cache. `--pipelines` also warms Direct3D 12 pipelines, `--jobs <n>` sets the worker threads. |
+| `config` | Show the game, cache and data paths and check them. |
+| `nvprofile` | Put NVIDIA's shader heap setting into the driver profile of `vodka.exe` (the launcher's PC Setup page runs this). |
+| `translate [paths]` | Run every shader found through the translator and report what it cannot handle. Takes `--validate`, `--pipelines`, `--list` and `--jobs <n>`. |
+| `shader-info [paths]` | Find shader containers and report their layout (`--verbose`, `--disasm`). |
+| `inspect <file>` | Summarise one PE image (`--imports`, `--exports`). |
+| `census [paths]` | Count the imports of every PE image under the paths and show which ones the runtime covers (`--strict`, `--missing`). |
+| `lib-exports <lib>` | List the exports an import library describes (`--list`). |
+
+Commands that take `[paths]` use the folder in `LARP_GAME_DIR` when you give none. `.\vodka.exe <command> --help` lists every option.
+
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
 On NVIDIA RTX GPUs (including RTX 20/30/40 series), the launcher integrates [Universal MFG-Unlocker v1.7.3](https://github.com/dashdogy/MFG-Unlocker) directly alongside NVIDIA Streamline so you get **native DLSS Frame Generation (2×–4×) + NVIDIA Reflex** with much higher visual quality than FSR Frame Generation:
@@ -73,6 +91,12 @@ For Series S DLAA, select an output resolution up to 2560×1440, then choose DLS
 On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Quality and 960×540 for Performance. The launcher shows the expected input size beside each mode. Press F9 to see the game’s actual render and output sizes. The separate DLSS model preset changes how DLSS processes the image.
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
+
+Intel XeSS works the same way (`upscaler = xess`, `frame_generator = xess`). Install it with `-Components XeSS` or from the launcher's **Runtimes** page. VODKA looks for it in `xess\` beside `vodka.exe`, or in the folder `LARP_XESS_PATH` names. XeSS frame generation is 2x on NVIDIA and AMD cards and needs a restart to take effect.
+
+`frame_generation` takes `off`, `2x`, `3x` or `4x`, and `reflex` takes `off`, `on` or `boost`. `ray_reconstruction = on` uses DLSS to denoise ray-traced reflections and shadows and needs `nvngx_dlssd.dll` (`-Components DLSSRR`).
+
+These keys live in `settings.ini`, in the game's folder under the data directory (`<data dir>\7952987A\settings.ini`, beside its `saves` folder). The launcher and the in-game `F10` menu write the same file. A setting's environment variable, where it has one (`LARP_UPSCALER`, `LARP_FRAME_GENERATION`, `LARP_REFLEX`, ...), wins over the file. The output resolution is not stored there: it comes from `LARP_RESOLUTION`, which the launcher sets from its Resolution list.
 
 ### PC Setup
 
