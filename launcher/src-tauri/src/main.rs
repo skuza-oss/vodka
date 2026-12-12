@@ -3,6 +3,7 @@
 mod bindings;
 mod config;
 mod hardware;
+mod mods;
 mod pcsetup;
 mod process;
 mod runtimes;
@@ -313,6 +314,42 @@ fn open_link(name: String) -> Reply<()> {
 }
 
 #[tauri::command]
+fn list_mods(config: Config) -> mods::ModList {
+    mods::list(&config)
+}
+
+#[tauri::command]
+fn toggle_mod(config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
+    reply(mods::set_enabled(&config, &path, enabled))
+}
+
+#[tauri::command]
+fn toggle_vise(config: Config, enabled: bool) -> Reply<()> {
+    reply(mods::set_vise_enabled(&config, enabled))
+}
+
+#[tauri::command]
+fn toggle_vise_item(config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
+    reply(mods::set_vise_item_enabled(&config, &kind, &name, enabled))
+}
+
+#[tauri::command]
+fn open_mods_folder(config: Config) -> Reply<()> {
+    reply((|| {
+        let dir = mods::open_target(&config)?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(dir)
+            .spawn()
+            .context("Opening the mods folder")?;
+        Ok(())
+    })())
+}
+
+#[tauri::command]
 fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
     reply((|| {
         let logs = state.base.join("logs");
@@ -389,6 +426,11 @@ fn main() {
             check_update,
             install_update,
             open_logs,
+            list_mods,
+            toggle_mod,
+            open_mods_folder,
+            toggle_vise,
+            toggle_vise_item,
             open_link,
             pc_checks,
             pc_fix,

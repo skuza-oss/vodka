@@ -14,7 +14,7 @@ export type Language =
   | 'pl'
   | 'tr'
   | 'ko'
-export type Tab = 'Play' | 'Setup' | 'Settings' | 'Runtimes' | 'Console'
+export type Tab = 'Play' | 'Setup' | 'Settings' | 'Mods' | 'Runtimes' | 'Console'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'upscaling' | 'keybinds' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -31,6 +31,7 @@ export interface Paths {
   cacheDir: string
   bindings: string
   shaderReplace: string
+  modsDir: string
 }
 
 export interface LaunchOptions {
@@ -217,4 +218,38 @@ export interface SaveSource {
   label: string
   slots: number
   newest: number
+}
+
+export interface ModEntry {
+  name: string
+  path: string
+  folder: string
+  kind: 'dll' | 'asi'
+  enabled: boolean
+  size: number
+}
+
+export interface ModFolder {
+  path: string
+  exists: boolean
+  default: boolean
+}
+
+export interface ViseItem {
+  name: string
+  enabled: boolean
+  size: number
+}
+
+export interface ViseState {
+  dir: string
+  enabled: boolean
+  plugins: ViseItem[]
+  scripts: ViseItem[]
+}
+
+export interface ModList {
+  folders: ModFolder[]
+  mods: ModEntry[]
+  vise: ViseState | null
 }

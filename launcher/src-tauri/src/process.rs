@@ -257,6 +257,7 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_ULTRAWIDE",
+    "LARP_MODS_DIR",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
@@ -310,6 +311,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     config::validate_path("gameDir", &paths.game_dir)?;
     config::validate_path("cacheDir", &paths.cache_dir)?;
     config::validate_path("shaderReplace", &paths.shader_replace)?;
+    config::validate_path("modsDir", &paths.mods_dir)?;
 
     fs::create_dir_all(&paths.cache_dir).context("Creating the shader cache directory")?;
     child
@@ -469,6 +471,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
             if launch.perf_overlay { "1" } else { "0" },
         )
         .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+    if let Some(dir) = crate::mods::extra_dir(config) {
+        child.env("LARP_MODS_DIR", dir);
+    }
     if launch.hide_pipeline_banner {
         child.env("LARP_HIDE_PIPELINE_BANNER", "1");
     }

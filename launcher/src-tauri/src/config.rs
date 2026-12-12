@@ -35,6 +35,8 @@ pub struct Paths {
     pub cache_dir: PathBuf,
     pub bindings: PathBuf,
     pub shader_replace: PathBuf,
+    /// Extra mods folder (`LARP_MODS_DIR`), searched before `mods` beside vodka.exe.
+    pub mods_dir: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -231,6 +233,7 @@ impl Config {
                 bindings,
                 cache_dir: from_env("LARP_CACHE_DIR").unwrap_or_else(|| base.join("cache")),
                 shader_replace: from_env("LARP_SHADER_REPLACE").unwrap_or_default(),
+                mods_dir: from_env("LARP_MODS_DIR").unwrap_or_default(),
             },
             ..Self::default()
         }
@@ -446,6 +449,12 @@ pub fn validate_path(key: &str, path: &Path) -> Result<()> {
         }
         "cacheDir" => {
             writable_dir(path)?;
+        }
+        "modsDir" => {
+            ensure!(
+                path.as_os_str().is_empty() || absolute(path)?.is_dir(),
+                "Select a mods folder"
+            );
         }
         "shaderReplace" => {
             ensure!(
