@@ -31,7 +31,8 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
     foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
-        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt')) {
+        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt',
+        'crates/larp-gpu/src/overlay/locales/OFL.txt')) {
         Set-FixtureFile $file 'fixture'
     }
     $package = 'name = "larp-launcher"' + "`n" + 'version = "1.2.3"'
@@ -71,6 +72,9 @@ try {
     }
     & $packager -TargetDir $target -SkipBuild -SkipInstaller
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $fixture 'dist\vodka-win64\licenses\Noto-CJK-OFL.txt'))) {
+        throw 'The embedded CJK font license is missing from the release.'
+    }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
     if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)

@@ -618,6 +618,23 @@ fn change(s: &mut State, o: usize, to: Pick) {
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    let translated = overlay::i18n::text(text);
+    let text = translated.as_ref();
+    if overlay::i18n::chinese() {
+        let mut lines = vec![String::new()];
+        let mut col = 0;
+        for c in text.chars() {
+            let cells = if c.is_ascii() { 1 } else { 2 };
+            if c == '\n' || col + cells > width {
+                lines.push(String::new());
+                col = 0;
+                if c.is_whitespace() { continue; }
+            }
+            lines.last_mut().expect("one line at least").push(c);
+            col += cells;
+        }
+        return lines;
+    }
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().expect("one line at least");
@@ -634,7 +651,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
-    Span { column, text: text.into(), tone }
+    Span { column, text: overlay::i18n::text(&text.into()).into_owned(), tone }
 }
 
 fn row(band: Band, spans: Vec<Span>) -> Row {
@@ -657,13 +674,14 @@ fn title_bar(page: usize) -> Row {
     let mut title = vec![span(1, "Settings", Tone::Heading)];
     let mut column = 42;
     for (i, name) in ["Picture", "Untested", "Controls"].iter().enumerate() {
+        let name = overlay::i18n::text(name);
         let tone = if i == page { Tone::Value } else { Tone::Dim };
         let text = if i == page {
             format!("[{name}]")
         } else {
             format!(" {name} ")
         };
-        let width = text.len() as u16 + 1;
+        let width = overlay::i18n::columns(&text) as u16 + 1;
         title.push(span(column, text, tone));
         column += width;
     }
@@ -814,20 +832,8 @@ fn show_controls(s: &State) {
         Some(p) => format!("File: {}", p.display()),
         None => "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini).".to_owned(),
     });
-    let max_status = (COLUMNS - 2) as usize;
-    let status = if status.chars().count() > max_status {
-        let tail: String = status
-            .chars()
-            .rev()
-            .take(max_status - 3)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        format!("...{tail}")
-    } else {
-        status
-    };
+    let status = overlay::i18n::text(&status);
+    let status = overlay::i18n::clip_tail(&status, (COLUMNS - 2) as usize).into_owned();
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
     let hints = if s.menu.rebind.is_some() {

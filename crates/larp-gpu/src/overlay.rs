@@ -16,6 +16,7 @@
 //! uploaded by its own worker, so a present only records the copy.
 
 mod font;
+pub mod i18n;
 pub mod perf;
 
 use std::sync::{Mutex, OnceLock};
@@ -518,7 +519,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
     // glyphs' size (1, or 2 for a head row's first span), text, colour.
-    let mut texts: Vec<(u32, u32, u32, &str, [u8; 3])> = Vec::new();
+    let mut texts: Vec<(u32, u32, u32, std::borrow::Cow<'_, str>, [u8; 3])> = Vec::new();
     for row in &panel.rows {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
@@ -585,7 +586,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            texts.push((u32::from(span.column), at, big, i18n::text(&span.text), tone(span.tone)));
         }
         y += rh;
     }
@@ -594,9 +595,11 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
     }
     for (column, top, big, text, colour) in texts {
-        for (i, c) in text.chars().enumerate() {
-            let column = column + i as u32 * big;
-            if column + big > u32::from(panel.columns) {
+        let mut cursor = column;
+        for c in text.chars() {
+            let column = cursor;
+            cursor += if c.is_ascii() { big } else { 2 * big };
+            if cursor > u32::from(panel.columns) {
                 break;
             }
             if c == ' ' {
@@ -607,7 +610,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             // The picture's pixels for one of the glyph's.
             let k = look.scale * big as f32;
             let (x0, y0) = (px(left), px(top));
-            let x1 = px(left + glyph[0].len() as u32 * big).min(width);
+            let x1 = px(left + font::pixel_width(c) as u32 * big).min(width);
             let y1 = px(top + GLYPH_H * big).min(height);
             for y in y0..y1 {
                 let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
