@@ -398,6 +398,7 @@ VehicleAim = Mouse2
 Handbrake = Space
 AircraftYawLeft = Q
 AircraftYawRight = E
+PcFlight = 0
 Focus = CapsLock, Mouse4
 RightStickMouse = Alt
 MoveUp = W
@@ -475,6 +476,10 @@ struct Bindings {
     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
+    /// GTA V PC flight keys (`PcFlight = 1`): in the pilot's seat MoveUp / MoveDown are
+    /// throttle (RT / LT), MoveLeft / MoveRight yaw (X / B), and Num8 / Num5 / Num4 / Num6
+    /// pitch and roll on the left stick. Off by default (the stick layout).
+    pc_flight: bool,
     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
     /// (carjacking / lockpicking / fishing; default Alt).
     right_stick_mouse: u8,
@@ -673,6 +678,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         handbrake: 0x20,
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
+        pc_flight: false,
         right_stick_mouse: 0x12,
     };
     let mut focus_explicit = false;
@@ -730,6 +736,10 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("NativeActions") || out.eq_ignore_ascii_case("native_actions") {
             b.native_actions.enabled = flag(input).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("PcFlight") || out.eq_ignore_ascii_case("pc_flight") {
+            b.pc_flight = flag(input).ok_or_else(err)?;
             continue;
         }
         if out.eq_ignore_ascii_case("WheelWeaponSwitch") || out.eq_ignore_ascii_case("wheel_weapon_switch") {
@@ -1235,6 +1245,14 @@ pub(crate) fn set_native_actions_enabled(on: bool) -> Result<PathBuf, String> {
     mutate_key("NativeActions", &["native_actions"], if on { "1" } else { "0" })
 }
 
+pub(crate) fn pc_flight_enabled() -> bool {
+    load_bindings().is_some_and(|b| b.pc_flight)
+}
+
+pub(crate) fn set_pc_flight_enabled(on: bool) -> Result<PathBuf, String> {
+    mutate_key("PcFlight", &["pc_flight"], if on { "1" } else { "0" })
+}
+
 pub(crate) fn wheel_weapon_switch_enabled() -> bool {
     load_bindings().is_some_and(|b| b.native_actions.wheel_weapon_switch)
 }
@@ -1571,7 +1589,26 @@ fn eval_pad(
         };
     }
 
-    let (left_x, left_y) = normalize_unit_circle(move_right - move_left, left_y);
+    let mut left_x = move_right - move_left;
+    if piloting && b.pc_flight {
+        // `PcFlight = 1`, GTA V PC flight (planes, helicopters, blimps): MoveUp /
+        // MoveDown are throttle up / down (RT / LT), MoveLeft / MoveRight yaw (X / B),
+        // and the numpad flies the left stick: Num8 / Num5 pitch (nose down / up),
+        // Num4 / Num6 roll. The mouse buttons stay on RT / LT as well.
+        right_trigger = right_trigger.max(move_up);
+        left_trigger = left_trigger.max(move_down);
+        if move_left > 0.0 {
+            buttons |= X;
+        }
+        if move_right > 0.0 {
+            buttons |= B;
+        }
+        let num = |vk: u8| u8::from(key_held(keys, vk)) as f32;
+        left_y = num(0x68) - num(0x65);
+        left_x = num(0x66) - num(0x64);
+    }
+
+    let (left_x, left_y) = normalize_unit_circle(left_x, left_y);
     let (look_x, look_y) = normalize_unit_circle(look_right - look_left, look_up - look_down);
     PadState {
         buttons,
@@ -2456,6 +2493,47 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn pc_flight_puts_throttle_and_yaw_on_wasd_and_pitch_roll_on_the_numpad() {
+        let mut b = stock_bindings();
+        // Off by default: W stays on the left stick (pitch) in the pilot's seat.
+        assert!(!b.pc_flight);
+        let w_stick = eval_pad(&b, |vk| vk == b'W', &[ks(b'W')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(w_stick.left_y, 1.0);
+        assert_eq!(w_stick.right_trigger, 0.0);
+
+        b.pc_flight = true;
+        let w = eval_pad(&b, |vk| vk == b'W', &[ks(b'W')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(w.right_trigger, 1.0);
+        assert_eq!(w.left_y, 0.0);
+        let s = eval_pad(&b, |vk| vk == b'S', &[ks(b'S')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(s.left_trigger, 1.0);
+        let a = eval_pad(&b, |vk| vk == b'A', &[ks(b'A')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(a.buttons, X);
+        assert_eq!(a.left_x, 0.0);
+        let d = eval_pad(&b, |vk| vk == b'D', &[ks(b'D')], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(d.buttons, B);
+        let num8 = eval_pad(&b, |vk| vk == 0x68, &[ks(0x68)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(num8.left_y, 1.0);
+        let num5 = eval_pad(&b, |vk| vk == 0x65, &[ks(0x65)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(num5.left_y, -1.0);
+        let num4 = eval_pad(&b, |vk| vk == 0x64, &[ks(0x64)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(num4.left_x, -1.0);
+        let num6 = eval_pad(&b, |vk| vk == 0x66, &[ks(0x66)], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(num6.left_x, 1.0);
+
+        // Land vehicles and on foot are unchanged.
+        let car = eval_pad(&b, |vk| vk == b'A', &[ks(b'A')], Seat::Driver, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(car.left_x, -1.0);
+        assert_eq!(car.buttons & X, 0);
+        let foot = eval_pad(&b, |vk| vk == b'W', &[ks(b'W')], Seat::None, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(foot.left_y, 1.0);
+        assert_eq!(foot.right_trigger, 0.0);
+
+        let parsed = parse("PcFlight = 1\nA = Enter\n").expect("PcFlight parses");
+        assert!(parsed.pc_flight);
     }
 
     #[test]

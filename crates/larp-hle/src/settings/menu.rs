@@ -63,6 +63,7 @@ enum ControlRow {
     SprintMode,
     KeyboardDriving,
     VehicleAutoCenter,
+    PcFlight,
     NativeActions,
     WheelWeaponSwitch,
     PromptStyle,
@@ -78,6 +79,7 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::SprintMode,
         ControlRow::KeyboardDriving,
         ControlRow::VehicleAutoCenter,
+        ControlRow::PcFlight,
         ControlRow::NativeActions,
         ControlRow::WheelWeaponSwitch,
         ControlRow::PromptStyle,
@@ -313,6 +315,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::StickSensitivity => STICK_SENS_STEPS.len(),
         ControlRow::InvertY
         | ControlRow::KeyboardDriving
+        | ControlRow::PcFlight
         | ControlRow::NativeActions
         | ControlRow::WheelWeaponSwitch => 2,
         ControlRow::SprintMode => mnk::SprintMode::ALL.len(),
@@ -338,6 +341,7 @@ fn control_current_idx(row: ControlRow) -> usize {
             AutoCenterMode::On => 2,
         },
         ControlRow::NativeActions => usize::from(mnk::native_actions_enabled()),
+        ControlRow::PcFlight => usize::from(mnk::pc_flight_enabled()),
         ControlRow::WheelWeaponSwitch => usize::from(mnk::wheel_weapon_switch_enabled()),
         ControlRow::PromptStyle => mnk::PromptMode::ALL
             .iter()
@@ -357,6 +361,7 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
         }
         ControlRow::InvertY
         | ControlRow::KeyboardDriving
+        | ControlRow::PcFlight
         | ControlRow::NativeActions
         | ControlRow::WheelWeaponSwitch => {
             if idx != 0 { "on" } else { "off" }.to_owned()
@@ -429,6 +434,12 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
             let on = idx != 0;
             mnk::set_native_actions_enabled(on).map(|p| {
                 format!("NativeActions -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
+            })
+        }
+        ControlRow::PcFlight => {
+            let on = idx != 0;
+            mnk::set_pc_flight_enabled(on).map(|p| {
+                format!("PcFlight -> {} ({})", if on { "on" } else { "off" }, file_label(&p))
             })
         }
         ControlRow::WheelWeaponSwitch => {
@@ -727,6 +738,12 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             if mnk::native_actions_enabled() { "on" } else { "off" }.to_owned(),
             "now",
             "Surgical GTA VI native controls: wheel weapon switch, H headlights, G quick-throw, X shoulder, Ctrl dive, RMB car aim.",
+        ),
+        ControlRow::PcFlight => (
+            "PC flight keys",
+            if mnk::pc_flight_enabled() { "on" } else { "off" }.to_owned(),
+            "now",
+            "GTA V PC flying: MoveUp/MoveDown throttle, MoveLeft/MoveRight yaw, Num8/Num5 pitch, Num4/Num6 roll.",
         ),
         ControlRow::WheelWeaponSwitch => (
             "Wheel weapon switch",
