@@ -31,6 +31,9 @@ use super::xgameruntime::{
 use super::{storage, xuser};
 use crate::runtime;
 
+mod layout;
+use layout::{MANIFEST, container_dir, decode, file_name, manifest, version_number};
+
 pub const PROVIDER: Guid = Guid::new(
     0x704c_3f58,
     0xe629,
@@ -64,55 +67,11 @@ pub const BLOB_NOT_FOUND: HRESULT = 0x8083_0008_u32 as i32;
 const QUOTA: u64 = 256 << 20;
 /// What one update may write in all, as documented.
 const MAX_UPDATE: usize = 16 << 20;
-const MANIFEST: &str = "manifest";
-/// Readable part of a container's folder name, at most.
-const READABLE: usize = 100;
-
 /// Every save operation, so none sees another's half-made version.
 static SAVES: Mutex<()> = Mutex::new(());
 
 fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `name` as a file name: letters, digits, `-` and `_` stay, every other
-/// byte becomes `%XX`. The result never contains a dot.
-fn file_name(name: &str) -> String {
-    name.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
-/// The name behind a file name from [`file_name`]; `None` for other files.
-fn decode(file: &str) -> Option<String> {
-    if file.contains('.') {
-        return None;
-    }
-    let mut out = Vec::new();
-    let mut bytes = file.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let hex = [bytes.next()?, bytes.next()?];
-            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-        } else {
-            out.push(b);
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// The container's folder: its name made safe, cut short, then `~` and a
-/// hash of the exact name (64-bit FNV-1a, stable across builds).
-fn container_dir(root: &Path, name: &str) -> PathBuf {
-    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-    });
-    let mut readable = file_name(name);
-    readable.truncate(READABLE); // ASCII only
-    root.join(format!("{readable}~{hash:016x}"))
 }
 
 /// Documented: the path part (up to the last `/`) letters, digits, `_` and
@@ -155,37 +114,6 @@ impl Version {
     }
 }
 
-/// The manifest: length-prefixed strings (u32 LE): container name, display
-/// name, then each blob name.
-fn manifest(name: &str, display: &str, blobs: &[&str]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for s in [name, display].into_iter().chain(blobs.iter().copied()) {
-        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
-        out.extend_from_slice(s.as_bytes());
-    }
-    out
-}
-
-fn parse_manifest(bytes: &[u8]) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let (len, tail) = rest.split_first_chunk::<4>()?;
-        let len = u32::from_le_bytes(*len) as usize;
-        out.push(String::from_utf8(tail.get(..len)?.to_vec()).ok()?);
-        rest = &tail[len..];
-    }
-    (out.len() >= 2).then_some(out)
-}
-
-fn version_number(name: &str) -> Option<u64> {
-    let digits = name.strip_prefix('v')?;
-    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
-
 /// VIctory's recovery rule: establish a readable version before pruning
 /// any older one. A broken newer directory keeps its number, not its priority.
 fn current(dir: &Path) -> std::io::Result<Option<Version>> {
@@ -205,26 +133,9 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
     committed.sort_unstable_by(|a, b| b.cmp(a));
     for (i, number) in committed.iter().enumerate() {
         let path = dir.join(format!("v{number}"));
-        let manifest = match std::fs::read(path.join(MANIFEST)) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let Some(mut names) = parse_manifest(&manifest) else { continue };
-        let blobs = names.split_off(2);
-        let Ok([name, display]) = <[String; 2]>::try_from(names) else { continue };
-        let expected = container_dir(Path::new(""), &name);
-        if !dir.file_name().zip(expected.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
+        let Some(layout::Manifest { name, display, blobs }) = layout::complete_manifest(&path)? else {
             continue;
-        }
-        let complete = (0..blobs.len()).try_fold(true, |ok, b| -> std::io::Result<bool> {
-            match std::fs::metadata(path.join(b.to_string())) {
-                Ok(m) => Ok(ok && m.is_file()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                Err(e) => Err(e),
-            }
-        })?;
-        if !complete { continue; }
+        };
         for old in &committed[i + 1..] {
             let _ = std::fs::remove_dir_all(dir.join(format!("v{old}")));
         }

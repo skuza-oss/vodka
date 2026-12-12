@@ -759,6 +759,10 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
 
 const TITLE: &str = "7952987A";
 
+#[allow(dead_code)]
+#[path = "../../../crates/larp-hle/src/modules/xgamesave/layout.rs"]
+mod save_layout;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveSource {
@@ -771,6 +775,53 @@ pub struct SaveSource {
     pub newest: u64,
 }
 
+fn modified_seconds(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Use the same version and manifest date as the runtime, without migrating
+/// legacy blobs, pruning older versions or clearing staged writes.
+fn story_date(slot: &fs::DirEntry) -> Option<u64> {
+    let file = slot.file_name();
+    let name = file.to_str()?;
+    if !name.starts_with("SARC") || name.contains('.') || !slot.file_type().ok()?.is_dir() {
+        return None;
+    }
+    let entries = fs::read_dir(slot.path()).ok()?;
+    if !name.contains('~') {
+        save_layout::decode(name)?;
+        return entries
+            .flatten()
+            .filter_map(|blob| {
+                save_layout::decode(blob.file_name().to_str()?)?;
+                blob.file_type().ok()?.is_file().then(|| modified_seconds(&blob.path()))
+            })
+            .max();
+    }
+
+    let mut versions = Vec::new();
+    for entry in entries {
+        let entry = entry.ok()?;
+        if let Some(n) = save_layout::version_number(&entry.file_name().to_string_lossy())
+            && entry.file_type().ok()?.is_dir()
+        {
+            versions.push((n, entry.path()));
+        }
+    }
+    versions.sort_unstable_by_key(|(n, _)| std::cmp::Reverse(*n));
+    for (_, path) in versions {
+        if let Some(manifest) = save_layout::complete_manifest(&path).ok()? {
+            return (!manifest.blobs.is_empty())
+                .then(|| modified_seconds(&path.join(save_layout::MANIFEST)));
+        }
+    }
+    None
+}
+
 fn story_slots(saves: &Path) -> (usize, u64) {
     let mut slots = 0;
     let mut newest = 0;
@@ -780,14 +831,8 @@ fn story_slots(saves: &Path) -> (usize, u64) {
         for title in titles.flatten() {
             let Ok(items) = fs::read_dir(title.path()) else { continue };
             for item in items.flatten() {
-                if item.file_name().to_string_lossy().starts_with("SARC") {
+                if let Some(time) = story_date(&item) {
                     slots += 1;
-                    let time = item
-                        .metadata()
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_secs());
                     newest = newest.max(time);
                 }
             }
@@ -821,6 +866,10 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
         candidates.push((extra.to_owned(), label.clone()));
         candidates.push((extra.join("data"), label));
     }
+    rank_sources(current, candidates)
+}
+
+fn rank_sources(current: &Path, candidates: Vec<(PathBuf, String)>) -> Vec<SaveSource> {
     let current = fs::canonicalize(current).unwrap_or_else(|_| current.to_owned());
     let mut found: Vec<SaveSource> = Vec::new();
     for (dir, label) in candidates {
@@ -933,7 +982,7 @@ mod tests {
     fn saves_import_keeps_a_backup() {
         let temp = tempfile::tempdir().unwrap();
         let larp = temp.path().join("larp").join("data");
-        let slot = larp.join(TITLE).join("saves").join("0009000000000001").join("t").join("SARC0001~x").join("v1");
+        let slot = larp.join(TITLE).join("saves").join("0009000000000001").join("t").join("SARC0001");
         fs::create_dir_all(&slot).unwrap();
         fs::write(slot.join("0"), b"save").unwrap();
         let vodka = temp.path().join("vodka");
@@ -949,6 +998,72 @@ mod tests {
         assert!(vodka.join(TITLE).join("saves").join("0009000000000001").is_dir());
         let backups = fs::read_dir(vodka.join(TITLE)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("saves-backup-")).count();
         assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn picker_dates_the_highest_readable_version_without_cleaning_up() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("A");
+        let b = root.path().join("B");
+        let saves = a.join(TITLE).join("saves");
+        let slot = save_layout::container_dir(&saves.join("profile/title"), "SARC0001");
+        let other = save_layout::container_dir(&b.join(TITLE).join("saves/profile/title"), "SARC0002");
+        let write = |slot: &Path, version: &str, name: &str, blobs: &[&str], seconds: u64| {
+            let path = slot.join(version);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("0"), b"data").unwrap();
+            let file = path.join("manifest");
+            fs::write(&file, save_layout::manifest(name, "", blobs)).unwrap();
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+
+        write(&slot, "v1", "SARC0001", &["story"], 100);
+        write(&slot, "v2", "SARC0001", &["story", "second"], 300);
+        write(&slot, "v3", "SARC0002", &["story"], 400);
+        write(&slot, "v4", "SARC0001", &["story"], 500);
+        fs::write(slot.join("v4/manifest"), b"torn").unwrap();
+        write(&slot, "v05", "SARC0001", &["story"], 600);
+        write(&slot, "v6.new", "SARC0001", &["story"], 700);
+        write(&other, "v1", "SARC0002", &["story"], 200);
+
+        let sources = || {
+            rank_sources(root.path(), vec![(a.clone(), "A".into()), (b.clone(), "B".into())])
+                .into_iter()
+                .map(|s| (s.label, s.newest))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sources(), [("B".into(), 200), ("A".into(), 100)]);
+        fs::write(slot.join("v2/1"), b"second").unwrap();
+        assert_eq!(sources(), [("A".into(), 300), ("B".into(), 200)]);
+        write(&slot, "v10", "SARC0001", &["story"], 200);
+        assert_eq!(story_slots(&saves), (1, 200));
+        for version in ["v1", "v2", "v3", "v4", "v05", "v6.new", "v10"] {
+            assert!(slot.join(version).join("0").is_file());
+        }
+    }
+
+    #[test]
+    fn picker_keeps_legacy_blobs_and_skips_empty_or_deleted_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("profile/title");
+        let legacy = game.join("SARC0001");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join(".display"), b"label").unwrap();
+        fs::write(game.join("SARC0002"), b"not a directory").unwrap();
+        fs::create_dir_all(game.join("SARC0003.gone")).unwrap();
+        fs::write(game.join("SARC0003.gone/save"), b"deleted").unwrap();
+        let torn = save_layout::container_dir(&game, "SARC0004").join("v1");
+        fs::create_dir_all(&torn).unwrap();
+        fs::write(torn.join("0"), b"no manifest").unwrap();
+        assert_eq!(story_slots(root.path()), (0, 0));
+        fs::write(legacy.join("old%20save"), b"story").unwrap();
+        assert_eq!(story_slots(root.path()).0, 1);
     }
 
     #[test]
