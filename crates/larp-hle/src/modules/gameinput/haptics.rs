@@ -32,8 +32,8 @@
 //! (`0x144de7250`) returns group 0, the main mix, for route 6; before it
 //! is even asked, the voice path (`0x144de6730`) rewrites route 6 to 2
 //! because the manager says it has no pad speaker. So those sounds play on
-//! the TV. To get the PS5's behaviour we make the same mono
-//! group (by the title's own group constructor, right after `PadHaptics`,
+//! the TV. To get the PS5's behaviour we make that group
+//! (by the title's own group constructor, right after `PadHaptics`,
 //! as the PS5 build does), keep route 6 in the voice path instead of the
 //! rewrite to 2, let route 6 take the voice path's ordinary send (its own
 //! branch there makes none), point route 6 of the switch's jump table at it,
@@ -42,6 +42,14 @@
 //! `LARP_DS_SPEAKER=0`) it returns 0 as the Xbox build does, and those sounds
 //! stay on the TV. `LARP_DS_SPEAKER_GAIN_DB` sets the speaker's gain (default
 //! 0 dB).
+//!
+//! The title plays every route 6 sound on the front centre alone (it sets
+//! the voice's speaker mask to 0x10 at `0x141481846`). With stereo output
+//! its panner folds the centre into left and right; with 5.1 and 7.1 it
+//! leaves it on channel 5 (index 4), and the mixer drops the channels a
+//! group does not have. So our group has six channels and [`take`] does the
+//! fold: with two, those sounds were silent whenever the title chose a
+//! surround layout for Windows' default output.
 //!
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
@@ -87,6 +95,8 @@ const GROUP_SIZE: usize = 0x820;
 /// In a group: channel buffer pointers, channel count, output object,
 /// output (send) count.
 const GROUP_BUFFERS: usize = 0x670;
+/// The pointers it has room for.
+const BUFFERS_MAX: usize = 36;
 const GROUP_CHANNELS: usize = 0x7d0;
 const GROUP_OUTPUT: usize = 0x7b0;
 const GROUP_SENDS: usize = 0x7cc;
@@ -194,8 +204,18 @@ const SOUND_OF_HANDLE_PROLOGUE: [u8; 5] = [0x44, 0x0f, 0xb6, 0x41, 0x06];
 const SOUND_STOP: usize = 0x95_19a0;
 const SOUND_STOP_PROLOGUE: [u8; 6] = [0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
 const SOUND_STOP_HASH: u32 = 0x7585_d45d;
-/// The `Pad` group's channels.
-const PAD_CHANNELS: u32 = 2;
+/// The `Pad` group's channels, in the order of the panner's gains: front
+/// left and right, side left and right, centre, LFE. (The title makes groups
+/// of six with the same arguments, `ScoreDSP` at `0x145cb2b95`.)
+const PAD_CHANNELS: u32 = 6;
+/// The centre's index among them, and the gain at which the title's panner
+/// folds it into left and right for stereo output (`0x144dad8e6`).
+const CENTRE: usize = 4;
+const CENTRE_FOLD: f32 = 0.707;
+/// The title's output layout (u32), for the log: 0 stereo, 3 5.1, 10 7.1.4
+/// (for any other channel count of the default output); 12 is set when an
+/// audio option changes (`0x1425af9c2`) and keeps the centre apart too.
+const OUTPUT_LAYOUT: usize = 0x9ab_3c74;
 
 /// Samples per channel in a mixer frame.
 const FRAME: usize = 256;
@@ -248,6 +268,8 @@ static PAD_GROUP: AtomicUsize = AtomicUsize::new(0);
 static PAD_ID: AtomicU32 = AtomicU32::new(0);
 static PAD_MANAGER: AtomicUsize = AtomicUsize::new(0);
 static PAD_DESCRIBED: AtomicBool = AtomicBool::new(false);
+/// Where [`OUTPUT_LAYOUT`] is (0: not this build).
+static OUTPUT_LAYOUT_AT: AtomicUsize = AtomicUsize::new(0);
 /// Route 6 lookups sent to `Pad`, for the log.
 static ROUTED: AtomicU32 = AtomicU32::new(0);
 /// The u32 in our page the route rewrite's stub loads (0: not hooked).
@@ -615,7 +637,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Ring>> {
     RING_STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The `Pad` group's frames (its one channel on both sides), for the speaker.
+/// The `Pad` group's frames, folded to stereo, for the speaker.
 static SPEAKER_RING: Mutex<Option<Ring>> = Mutex::new(None);
 
 fn lock_speaker() -> std::sync::MutexGuard<'static, Option<Ring>> {
@@ -749,7 +771,23 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
     }
 }
 
-/// Copies the group's frame into `ring` (a one-channel group on both sides).
+/// The title's stereo fold of its 5.1 channels (`0x144dad8e6`): each front
+/// with its side, and the centre at [`CENTRE_FOLD`] on both. The LFE is left
+/// out, as there. `None` is a channel the group has no buffer for.
+fn fold(
+    [front_left, front_right, side_left, side_right, centre]: [Option<&[f32]>; CENTRE + 1],
+) -> [[f32; FRAME]; 2] {
+    let side = |front: Option<&[f32]>, side: Option<&[f32]>| {
+        std::array::from_fn(|i| {
+            let at = |channel: Option<&[f32]>| channel.map_or(0.0, |c| c[i]);
+            at(front) + at(side) + CENTRE_FOLD * at(centre)
+        })
+    };
+    [side(front_left, side_left), side(front_right, side_right)]
+}
+
+/// Copies the group's frame into `ring`: a one-channel group on both sides,
+/// one with a centre folded to stereo ([`fold`]).
 ///
 /// # Safety
 /// `group` is one of the title's groups, during its output step.
@@ -767,19 +805,34 @@ unsafe fn take(group: usize, ring: &Mutex<Option<Ring>>, described: &AtomicBool,
                     std::ptr::read_volatile((group + GROUP_OUTPUT) as *const usize)
                 ),
                 sends = std::ptr::read_volatile((group + GROUP_SENDS) as *const u32),
+                // Fewer than `channels`: the title's pool of buffers was out.
+                buffers = (0..channels.min(BUFFERS_MAX))
+                    .filter(|&i| !(*buffers.add(i)).is_null())
+                    .count(),
                 "{what}"
             );
         }
         if channels == 0 {
             return;
         }
-        let left = *buffers;
-        let right = if channels >= 2 { *buffers.add(1) } else { left };
-        if left.is_null() || right.is_null() {
-            return;
-        }
-        let left = std::slice::from_raw_parts(left, FRAME);
-        let right = std::slice::from_raw_parts(right, FRAME);
+        // Asked below only for channels the group has; the title leaves one
+        // without a buffer when its pool is out.
+        let channel = |i: usize| {
+            let buffer = *buffers.add(i);
+            (!buffer.is_null()).then(|| std::slice::from_raw_parts(buffer, FRAME))
+        };
+        let folded;
+        let (left, right) = if channels > CENTRE {
+            folded = fold(std::array::from_fn(channel));
+            (&folded[0][..], &folded[1][..])
+        } else {
+            let left = channel(0);
+            let right = if channels >= 2 { channel(1) } else { left };
+            let (Some(left), Some(right)) = (left, right) else {
+                return;
+            };
+            (left, right)
+        };
         if let Some(ring) = ring.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             ring.push(left, right);
         }
@@ -805,9 +858,9 @@ unsafe extern "system" fn after_pad_haptics(manager: usize, group: usize) -> usi
     result
 }
 
-/// Makes the `Pad` group and registers it like `PadHaptics`. Stereo, as
-/// `PadHaptics` is, though the PS5's is mono: the Xbox build's mixer may not
-/// feed a mono group, and the pad speaker is mono either way.
+/// Makes the `Pad` group and registers it like `PadHaptics`. The PS5's is
+/// mono; ours has the 5.1 channels, because the Xbox build's panner puts its
+/// sounds on the centre unless the output is stereo (see the module header).
 ///
 /// # Safety
 /// `manager` is the title's mix group manager, during its audio set-up.
@@ -857,6 +910,14 @@ unsafe fn make_pad_group(base: usize, manager: usize) {
             "haptics: made the Pad group (route 6, the pad speaker's sounds)"
         );
     }
+}
+
+/// The title's output layout now ([`OUTPUT_LAYOUT`]), for the log.
+fn output_layout() -> Option<u32> {
+    let at = OUTPUT_LAYOUT_AT.load(Ordering::Relaxed);
+    // SAFETY: an aligned u32 in the mapped image's data (checked when the
+    // address was stored), which the title's mixer writes; it is only logged.
+    (at != 0).then(|| unsafe { std::ptr::read_volatile(at as *const u32) })
 }
 
 /// Whether the pad speaker plays the `Pad` group now.
@@ -1428,6 +1489,8 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         tracing::warn!(
             "haptics: the pad speaker is not hooked (another build?); its sounds stay on the TV"
         );
+    } else if OUTPUT_LAYOUT + size_of::<u32>() <= size {
+        OUTPUT_LAYOUT_AT.store(base + OUTPUT_LAYOUT, Ordering::Relaxed);
     }
     let ps5_layers = std::env::var("LARP_HAPTICS_PS5_LAYERS").ok();
     if ps5_layers.as_deref().map(str::trim) == Some("0") {
@@ -2183,6 +2246,7 @@ mod player {
                         speaker_frames_per_s = speaker_stats.0 as f32 / secs,
                         speaker_peak_db = 20.0 * speaker_stats.2.max(1e-9).log10(),
                         route6_lookups = ROUTED.swap(0, Ordering::Relaxed),
+                        output_layout = super::output_layout(),
                         rumble_heavy = format_args!("{target_low:.2}"),
                         rumble_light = format_args!("{target_high:.2}"),
                         played_per_s = played as f32 / secs,
@@ -2382,6 +2446,67 @@ mod tests {
         let mut out = [9.0f32; 4];
         interleave(&[], &[[0.3, 0.3]], 1.0, 0.0, 4, &mut out);
         assert_eq!(out, [0.0; 4]);
+    }
+
+    #[test]
+    fn the_pad_group_s_centre_is_folded_as_for_stereo_output() {
+        // Surround output: the sound is on the centre alone.
+        let silence = [0.0f32; FRAME];
+        let mut centre = [0.5f32; FRAME];
+        centre[FRAME - 1] = -1.0;
+        let quiet = Some(&silence[..]);
+        let [left, right] = fold([quiet, quiet, quiet, quiet, Some(&centre)]);
+        assert_eq!(left, right);
+        assert_eq!((left[0], left[FRAME - 1]), (0.5 * 0.707, -0.707));
+        // Stereo output: the title has folded it already, and it stays so.
+        let (l, r) = ([0.25f32; FRAME], [-0.125f32; FRAME]);
+        assert_eq!(fold([Some(&l), Some(&r), quiet, quiet, quiet]), [l, r]);
+        // The sides go to their own ends; a missing buffer is silence.
+        let [left, right] = fold([None, Some(&r), Some(&l), None, None]);
+        assert_eq!((left, right), (l, r));
+    }
+
+    /// A title group, as far as [`take`] reads it.
+    fn group_of(buffers: &[*const f32]) -> Vec<usize> {
+        let mut group = vec![0usize; GROUP_SIZE / size_of::<usize>()];
+        for (i, &buffer) in buffers.iter().enumerate() {
+            group[GROUP_BUFFERS / size_of::<usize>() + i] = buffer as usize;
+        }
+        group[GROUP_CHANNELS / size_of::<usize>()] = buffers.len();
+        group
+    }
+
+    #[test]
+    fn take_folds_the_pad_group_and_copies_pad_haptics() {
+        let described = AtomicBool::new(false);
+        let taken = |buffers: &[*const f32]| {
+            let ring = Mutex::new(Some(Ring::new(RING)));
+            let group = group_of(buffers);
+            // SAFETY: laid out as the title's group; its buffers live here.
+            unsafe { take(group.as_ptr() as usize, &ring, &described, "test") };
+            let mut out = [[0.0f32; 2]; FRAME];
+            let got = ring.lock().unwrap().as_mut().unwrap().pop_into(&mut out);
+            (got, out[0], out[FRAME - 1])
+        };
+        let (silence, a, b) = ([0.0f32; FRAME], [0.5f32; FRAME], [0.25f32; FRAME]);
+        let (silence, a, b) = (silence.as_ptr(), a.as_ptr(), b.as_ptr());
+        let none = std::ptr::null();
+        let same = |frame| (FRAME, frame, frame);
+        // `Pad` with surround output, with stereo output, and with a channel
+        // the title's pool had no buffer for. The LFE is not read.
+        let centre = [0.5 * 0.707; 2];
+        assert_eq!(taken(&[silence, silence, silence, silence, a, b]), same(centre));
+        assert_eq!(taken(&[a, b, silence, silence, silence, silence]), same([0.5, 0.25]));
+        assert_eq!(taken(&[none, none, none, none, a, none]), same(centre));
+        // The centre is the fifth channel: five are folded, four are not.
+        assert_eq!(taken(&[silence, silence, silence, silence, a]), same(centre));
+        assert_eq!(taken(&[a, b, a, a]), same([0.5, 0.25]));
+        // `PadHaptics`: two channels, as they are; a one-channel group on
+        // both sides; nothing without a buffer.
+        assert_eq!(taken(&[a, b]), same([0.5, 0.25]));
+        assert_eq!(taken(&[b]), same([0.25; 2]));
+        assert_eq!(taken(&[a, none]).0, 0);
+        assert_eq!(taken(&[]).0, 0);
     }
 
     #[test]
