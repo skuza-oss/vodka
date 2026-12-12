@@ -27,7 +27,10 @@ fn with_com<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 pub fn create(desktop: &Path, exe: &Path) -> Result<PathBuf> {
     let destination = desktop.join("VODKA Quick Play.lnk");
-    let temp = tempfile::Builder::new().suffix(".lnk").tempfile_in(desktop)?.into_temp_path();
+    let temp = tempfile::Builder::new()
+        .suffix(".lnk")
+        .tempfile_in(desktop)?
+        .into_temp_path();
     with_com(|| {
         let folder = exe.parent().context("Missing launcher folder")?;
         // SAFETY: the link and file interfaces live inside this COM apartment.
@@ -42,29 +45,49 @@ pub fn create(desktop: &Path, exe: &Path) -> Result<PathBuf> {
         Ok(())
     })?;
     temp.persist_noclobber(&destination)
-        .with_context(|| format!("Could not create {}. Existing shortcuts are kept.", destination.display()))?;
+        .with_context(|| destination.display().to_string())?;
     Ok(destination)
 }
 
 #[test]
 fn quick_play_link_preserves_existing_files_and_sets_the_play_argument() -> Result<()> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows::Win32::System::Com::STGM_READ;
 
     let dir = tempfile::tempdir()?;
-    let exe = std::env::current_exe()?;
+    let install = tempfile::Builder::new().prefix("VODKA 測試 ").tempdir()?;
+    let exe = install.path().join("vodka-launcher.exe");
+    std::fs::write(&exe, b"fixture")?;
     let path = create(dir.path(), &exe)?;
     let contents = std::fs::read(&path)?;
     assert!(create(dir.path(), &exe).is_err());
     assert_eq!(std::fs::read(&path)?, contents);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
     with_com(|| {
         let mut args = [0; 64];
+        let mut target = vec![0u16; 32768];
+        let mut folder = vec![0u16; 32768];
         unsafe {
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
             let file: IPersistFile = link.cast()?;
             file.Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
+            link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
             link.GetArguments(&mut args)?;
+            link.GetWorkingDirectory(&mut folder)?;
         }
-        assert_eq!(String::from_utf16_lossy(&args).trim_end_matches('\0'), "--play");
+        let read_path = |buffer: &[u16]| -> Result<PathBuf> {
+            let end = buffer
+                .iter()
+                .position(|&ch| ch == 0)
+                .context("Unterminated shortcut path")?;
+            Ok(PathBuf::from(OsString::from_wide(&buffer[..end])).canonicalize()?)
+        };
+        assert_eq!(read_path(&target)?, exe.canonicalize()?);
+        assert_eq!(read_path(&folder)?, install.path().canonicalize()?);
+        assert_eq!(
+            String::from_utf16_lossy(&args).trim_end_matches('\0'),
+            "--play"
+        );
         Ok(())
     })
 }

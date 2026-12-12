@@ -6,15 +6,20 @@ mod hardware;
 mod pcsetup;
 mod process;
 mod runtimes;
+mod save_import;
 mod settings;
 #[cfg(windows)]
 mod shortcut;
 mod updater;
 
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -42,6 +47,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 struct Bootstrap {
     quick_play: bool,
     app_version: String,
+    system_language: Option<String>,
     config: Config,
     config_path: PathBuf,
     default_launch: LaunchOptions,
@@ -49,18 +55,43 @@ struct Bootstrap {
     notice: Option<String>,
 }
 
+fn take_quick_play(booted: &AtomicBool, args: impl Iterator<Item = OsString>) -> bool {
+    !booted.swap(true, Ordering::Relaxed) && args.eq([OsString::from("--play")])
+}
+
+#[test]
+fn quick_play_requires_the_exact_flag_on_first_bootstrap() {
+    let booted = AtomicBool::new(false);
+    let play = || [OsString::from("--play")].into_iter();
+    assert!(take_quick_play(&booted, play()));
+    assert!(!take_quick_play(&booted, play()));
+
+    for args in [
+        vec![],
+        vec!["--other"],
+        vec!["--play", "extra"],
+        vec!["extra", "--play"],
+    ] {
+        let booted = AtomicBool::new(false);
+        assert!(!take_quick_play(
+            &booted,
+            args.into_iter().map(OsString::from)
+        ));
+        assert!(!take_quick_play(&booted, play()));
+    }
+}
+
 #[tauri::command]
 fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
-    use std::sync::atomic::{AtomicBool, Ordering};
     static BOOTED: AtomicBool = AtomicBool::new(false);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
         Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
     };
     Bootstrap {
-        quick_play: !BOOTED.swap(true, Ordering::Relaxed)
-            && std::env::args_os().skip(1).eq([std::ffi::OsString::from("--play")]),
+        quick_play: take_quick_play(&BOOTED, std::env::args_os().skip(1)),
         app_version: updater::CURRENT_VERSION.to_owned(),
+        system_language: config::system_language(),
         config,
         config_path: state.base.join("launcher-config.json"),
         default_launch: LaunchOptions::default(),
@@ -74,14 +105,21 @@ async fn create_quick_play(app: AppHandle) -> Reply<PathBuf> {
     #[cfg(windows)]
     {
         let desktop = app.path().desktop_dir().map_err(|e| e.to_string())?;
-        async_runtime::spawn_blocking(move || reply(std::env::current_exe()
-            .context("Could not find launcher")
-            .and_then(|exe| shortcut::create(&desktop, &exe))))
-            .await
-            .map_err(|e| e.to_string())?
+        async_runtime::spawn_blocking(move || {
+            reply(
+                std::env::current_exe()
+                    .context("Could not find launcher")
+                    .and_then(|exe| shortcut::create(&desktop, &exe)),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(not(windows))]
-    Err("Desktop shortcuts require Windows".into())
+    {
+        let _ = app;
+        Err("Desktop shortcuts require Windows".into())
+    }
 }
 
 #[tauri::command]
@@ -143,7 +181,7 @@ fn reset_bindings(
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = state.settings_io.lock().unwrap();
     let target = bindings::resolve_path(&bindings_path, &game_dir, &state.base);
-    reply(bindings::save(&target, bindings::Bindings::default()))
+    reply(bindings::reset(&target))
 }
 
 #[tauri::command]
@@ -153,13 +191,18 @@ fn start_process(
     config: Config,
     kind: process::Kind,
     changes: Values,
+    quick_play: bool,
 ) -> Reply<()> {
     let _operation = state
         .operations
         .try_lock()
         .map_err(|_| "Runtime installation is in progress".to_owned())?;
     let _settings = state.settings_io.lock().unwrap();
-    reply(state.runner.start(app, &state.base, config, kind, changes))
+    reply(
+        state
+            .runner
+            .start(app, &state.base, config, kind, changes, quick_play),
+    )
 }
 
 #[tauri::command]
@@ -299,8 +342,16 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
 
 #[tauri::command]
 fn import_saves(state: State<'_, Launcher>, source: PathBuf, data_dir: PathBuf) -> Reply<String> {
+    // Match start_process's lock order and hold both locks through the swap.
+    let _operation = state
+        .operations
+        .try_lock()
+        .map_err(|_| "Another launcher operation is in progress".to_owned())?;
     let _settings = state.settings_io.lock().unwrap();
-    reply(pcsetup::import_saves(&source, &data_dir))
+    if state.runner.busy() {
+        return Err("Stop the current operation before importing saves.".into());
+    }
+    reply(save_import::import_saves(&source, &data_dir))
 }
 
 #[tauri::command]
@@ -355,7 +406,7 @@ fn main() {
             let portable = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
-                .filter(|dir| dir.join("launcher-config.json").is_file());
+                .filter(|dir| portable_directory(dir));
             let base = if let Some(dir) = portable {
                 dir
             } else if user_data.is_dir() {
@@ -409,4 +460,24 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("LARP Launcher failed to start");
+}
+
+fn portable_directory(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+}
+
+#[test]
+fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(!portable_directory(dir));
+    let marker = dir.join("vodka-portable.txt");
+    fs::write(&marker, b"").unwrap();
+    assert!(portable_directory(dir));
+    assert!(!dir.join("launcher-config.json").exists());
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(!portable_directory(dir));
+    fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
+    assert!(portable_directory(dir));
 }
