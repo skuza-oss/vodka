@@ -32,7 +32,8 @@ jobs:
             const author = issue.user.login;
             const texts = [issue.body || '', ...comments.filter(c => c.user.login === author).map(c => c.body || '')];
             // A filename or an unfinished Markdown upload is not a link.
-            const attached = /https?:\/\/(?:github\.com\/user-attachments\/files\/\d+\/|(?:gist\.github\.com|pastebin\.com|paste\.ee)\/[^\s)]+|[^\s)]+\.(?:log|zip|7z|txt)(?=[?#)\s>]|$))/i;
+            // Neither is a release download, source archive or repository file on GitHub.
+            const attached = /https?:\/\/(?:github\.com\/user-attachments\/files\/\d+\/|(?:gist\.github\.com|pastebin\.com|paste\.ee)\/[^\s)]+|(?!github\.com\/[^\/\s)]+\/[^\/\s)]+\/(?:releases|archive|blob|raw|tree)\/)[^\s)]+\.(?:log|zip|7z|txt)(?=[?#)\s>]|$))/i;
             const hasLogs = texts.some(t => attached.test(t));
 
             if (hasLogs) {
