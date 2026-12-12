@@ -450,6 +450,60 @@ impl Pending {
         }
     }
 
+    /// [`Self::make`], with a panic in it taken as the pipeline not being
+    /// made. The threads that make pipelines count each one as they finish
+    /// it ([`finished`]); a panic that unwound past them (the shader
+    /// translator's, in one report on every worker) ended the worker with
+    /// its pipeline still counted as waiting, and what waits for the count
+    /// to reach zero ([`wait_until_all_made`], the startup hold and its
+    /// "Compiling pipelines" line) then waited for good.
+    fn make_caught(&self) {
+        self.make_with(Self::make);
+    }
+
+    /// [`Self::make_caught`] with the making given (for the tests).
+    fn make_with(&self, make: impl FnOnce(&Self)) {
+        // `AssertUnwindSafe`: what a panic in `make` can leave behind is put
+        // right in `failed_by_panic` (this thread's notes for the blobs and
+        // the manifest, and `made`, which is then never read half-written:
+        // a `OnceLock` is set or not). The locks taken while a pipeline is
+        // made (the queue's, the blobs', the manifest's, the samplers') are
+        // each held for one whole update of what they guard and not across
+        // the translation or the driver's compile, and every one of them is
+        // taken with `into_inner` on poison; a shader's translation is a
+        // `OnceLock` too, left unset by a panic in its initialiser.
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(self))) {
+            self.failed_by_panic(panic.as_ref());
+        }
+    }
+
+    /// Leaves the pipeline as [`Self::make`] leaves one that cannot be made
+    /// (`None` kept as the answer, so it is not queued or made again: a draw
+    /// with it is dropped as for any refused pipeline), after a panic in its
+    /// making. Said once per pipeline: it is made once.
+    fn failed_by_panic(&self, panic: &(dyn std::any::Any + Send)) {
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&'static str>().copied())
+            .unwrap_or("not a string");
+        tracing::error!(
+            key = %self.key,
+            shaders = ?self.shaders,
+            panic = message,
+            "host pipeline: making it panicked, it is kept as not made"
+        );
+        // What the unwound making left on this thread: whether it makes only
+        // for a blob (`super::blobs::unless_on_disk` resets that as it
+        // returns, which it did not), and the last description's notes.
+        let _ = super::blobs::unless_on_disk(false, || ());
+        forget_described();
+        let _ = self.made.set(None);
+        // As in `make`: before `notify_done` reads `DONE_WAITERS`.
+        std::sync::atomic::fence(Ordering::SeqCst);
+        notify_done();
+    }
+
     /// Whether it is a compute pipeline.
     fn computes(&self) -> bool {
         matches!(self.shaders.as_slice(), [only] if only.stage == "compute")
@@ -1104,7 +1158,7 @@ fn claim(p: &Pending) -> bool {
 /// made" line after it never came).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    p.make();
+    p.make_caught();
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished();
@@ -1752,7 +1806,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            p.make_caught();
         }
         return;
     }
@@ -2267,14 +2321,7 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         };
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
+                        worker_makes(&p, asked, Pending::make);
                     }
                 });
             if let Err(e) = spawned {
@@ -2286,6 +2333,21 @@ fn workers() -> bool {
         }
         running
     })
+}
+
+/// A worker makes `p`, which it asked for at `asked` ([`next`]), and counts
+/// it: also when `make` ([`Pending::make`]; a parameter for the tests)
+/// panics, so that the worker goes on to the next one with nothing left
+/// counted as busy or waiting ([`Pending::make_with`]).
+fn worker_makes(p: &Pending, asked: Instant, make: impl FnOnce(&Pending)) {
+    let began = Instant::now();
+    BUSY.fetch_add(1, Ordering::Relaxed);
+    p.make_with(make);
+    BUSY.fetch_sub(1, Ordering::Relaxed);
+    let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+    WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+    WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+    finished();
 }
 
 /// The workers' time since the start, in ns: waiting for a pipeline to
@@ -2338,6 +2400,66 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
+
+    /// A pipeline of no shaders, as queued and taken by a worker.
+    fn taken(key: &str) -> Pending {
+        Pending {
+            shaders: Vec::new(),
+            graphics: None,
+            queue_state: AtomicU8::new(MAKING),
+            preload_tier: AtomicU8::new(TIER_NONE),
+            made: OnceLock::new(),
+            key: key.to_owned(),
+            asked: AtomicU64::new(u64::MAX),
+            warmed: AtomicBool::new(false),
+            #[cfg(feature = "diagnostics")]
+            dropped: Mutex::new(None),
+            base: None,
+        }
+    }
+
+    /// The only test that counts in `WAITING`, `BUSY` and `FINISHED`.
+    #[test]
+    fn a_make_that_panics_is_counted_as_a_pipeline_not_made() {
+        let panicking = Arc::new(taken("panics"));
+        let refused = Arc::new(taken("refused"));
+        let finished_before = FINISHED.load(Ordering::Relaxed);
+        // Both queued ([`start`]).
+        WAITING.fetch_add(2, Ordering::Relaxed);
+        // Stands in for the title's thread held in `wait_until_all_made`.
+        let waiter = std::thread::spawn(|| {
+            while WAITING.load(Ordering::Relaxed) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let (first, second) = (panicking.clone(), refused.clone());
+        let worker = std::thread::spawn(move || {
+            worker_makes(&first, Instant::now(), |_| panic!("index out of bounds in a translation"));
+            // The worker is still there for the next one, which is refused
+            // as `Pending::make` refuses one.
+            worker_makes(&second, Instant::now(), |p| {
+                let _ = p.made.set(None);
+            });
+        });
+        worker.join().expect("the panic is caught in the worker");
+        waiter.join().unwrap();
+        assert_eq!(WAITING.load(Ordering::Relaxed), 0);
+        assert_eq!(BUSY.load(Ordering::Relaxed), 0);
+        assert_eq!(FINISHED.load(Ordering::Relaxed), finished_before + 2);
+        // The same answer for both: made, with no host pipeline, so neither
+        // is queued or made again (`ready`, `Pending::make`).
+        assert!(matches!(panicking.made.get(), Some(None)));
+        assert!(matches!(refused.made.get(), Some(None)));
+        assert_eq!(panicking.queue_state.load(Ordering::Relaxed), MAKING);
+        assert!(peek(&panicking).is_none());
+        // A panic past the point where the answer is kept does not change it.
+        let kept = taken("kept");
+        kept.make_with(|p| {
+            let _ = p.made.set(None);
+            panic!("after the answer");
+        });
+        assert!(matches!(kept.made.get(), Some(None)));
+    }
 
     #[test]
     fn selective_startup_keeps_blocking_dispatches_and_draw_history() {
