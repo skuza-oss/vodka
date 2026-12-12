@@ -2073,6 +2073,11 @@ html[dir="rtl"] .link-btn[data-jump-settings="graphics"] > svg {
   user-select: text;
 }
 
+.save-path {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .runtimes-top-actions {
   display: flex;
   align-items: center;

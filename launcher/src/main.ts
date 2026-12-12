@@ -3328,6 +3328,7 @@ let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
 let savesExtra: string | null = null
+let setupError: typeof notice
 
 /** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
 function recommendedPreset(): { console: string; texture: string } | null {
@@ -3355,8 +3356,12 @@ async function refreshSetup(): Promise<void> {
     ])
     setupChecks = checks
     saveSources = saves
+    if (setupError && notice === setupError) setNotice()
+    setupError = undefined
   } catch (error) {
+    saveSources = null
     setNotice(error, true)
+    setupError = notice
   } finally {
     setupLoading = false
     if (tab === 'Setup') renderPane()
@@ -3457,7 +3462,12 @@ function renderSetupRow(check: SetupCheck): string {
 
 function renderSaves(): string {
   if (!config.paths.dataDir) return ''
+  const destination = config.paths.dataDir.replace(/[\\/]+$/, '') + '\\7952987A\\saves'
   const list = saveSources ?? []
+  const noMatch = savesExtra && saveSources && !setupLoading && !list.some(src => src.chosen)
+  const feedback = noMatch
+    ? `<div class="empty-state" role="status">${tx('No story saves to import from the selected folder. Choose a folder separate from your current VODKA saves.')}</div>`
+    : ''
   const rows = list.length
     ? list
         .map(src => {
@@ -3470,18 +3480,19 @@ function renderSaves(): string {
                   <h2 class="runtime-title">${tx(src.label)}</h2>
                   <span class="runtime-tag">${tx('Saves: {0}', src.slots)}</span>
                 </div>
-                <p class="runtime-detail">${tx('{0} · newest {1}', src.dataDir, when)}</p>
+                <p class="runtime-detail save-path">${tx('{0} · newest {1}', src.dataDir, when)}</p>
                 ${setupResults['saves:' + src.dataDir] ? `<p class="runtime-files-note">${esc(setupResults['saves:' + src.dataDir])}</p>` : ''}
               </div>
               <div class="runtime-actions">
-                <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupBusy ? ' disabled' : ''}>
+                <button type="button" class="btn sm primary" data-action="saves-import" data-source="${esc(src.dataDir)}"${setupLoading || setupBusy ? ' disabled' : ''}>
                   ${icons.download}<span>${tx('Import saves')}</span>
                 </button>
               </div>
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${saveSources === null ? t('Looking for LarpCity saves…') : t('No LarpCity saves found automatically. Pick the LarpCity folder (the one with larp.exe or its data folder).')}</div>`
+    : noMatch || (saveSources === null && !setupLoading) ? ''
+    : `<div class="empty-state">${setupLoading ? tx('Looking for LarpCity saves…') : tx('No story saves found. Choose the LarpCity, data, 7952987A or saves folder.')}</div>`
   return `
     <section class="runtimes-header-bar">
       <div class="runtimes-summary">
@@ -3489,12 +3500,13 @@ function renderSaves(): string {
           <span class="card-title">${tx('Coming from LarpCity?')}</span>
         </div>
         <p class="runtime-detail">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+        <div class="runtimes-dir"><span class="save-path">${tx('Import to {0}', destination)}</span></div>
       </div>
       <div class="runtimes-top-actions">
-        <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>${tx('Pick folder')}</span></button>
+        <button type="button" class="btn sm" data-action="saves-browse"${setupLoading || setupBusy ? ' disabled' : ''}>${icons.folder}<span>${tx('Pick folder')}</span></button>
       </div>
     </section>
-    <section class="card" aria-label="${tx('LarpCity saves')}">${rows}</section>`
+    ${feedback || rows ? `<section class="card" aria-label="${tx('LarpCity saves')}">${feedback}${rows}</section>` : ''}`
 }
 
 function renderSetup(): string {
@@ -3721,11 +3733,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       await applyAllSetupFixes()
       break
     case 'saves-browse': {
-      const chosen = await open({ title: t('Select your LarpCity folder'), directory: true, multiple: false })
+      const chosen = await open({ title: t('Choose the LarpCity, data, 7952987A or saves folder'), directory: true, multiple: false })
       if (typeof chosen === 'string') {
         savesExtra = chosen
+        saveSources = null
         await refreshSetup()
-        if (!(saveSources ?? []).length) setNotice(t('No saves found in that folder (looked for data\\7952987A\\saves).'), true)
       }
       break
     }

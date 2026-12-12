@@ -908,6 +908,7 @@ pub struct SaveSource {
     /// The `data` folder holding `7952987A\saves`.
     pub data_dir: PathBuf,
     pub label: String,
+    pub chosen: bool,
     /// Story save slots (`SARC*`).
     pub slots: usize,
     /// Newest save, seconds since 1970.
@@ -934,18 +935,46 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
             }
         }
     }
-    if let Some(extra) = extra {
-        let label = "Chosen folder".to_owned();
-        candidates.push((extra.to_owned(), label.clone()));
-        candidates.push((extra.join("data"), label));
-    }
-    collect_sources(current, candidates)
+    collect_sources(current, candidates, extra)
 }
 
-fn collect_sources(current: &Path, candidates: Vec<(PathBuf, String)>) -> Vec<SaveSource> {
+fn chosen_data_dirs(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    // Import expects the data root even when the picker starts inside the title.
+    let title = if folder
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("saves"))
+    {
+        folder.parent()
+    } else {
+        Some(folder)
+    };
+    let data = title
+        .filter(|dir| {
+            dir.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(TITLE))
+        })
+        .and_then(Path::parent);
+    data.into_iter()
+        .map(Path::to_owned)
+        .chain([folder.to_owned(), folder.join("data")])
+}
+
+fn collect_sources(
+    current: &Path,
+    candidates: Vec<(PathBuf, String)>,
+    extra: Option<&Path>,
+) -> Vec<SaveSource> {
     let current = fs::canonicalize(current).unwrap_or_else(|_| current.to_owned());
     let mut found: Vec<SaveSource> = Vec::new();
-    for (dir, label) in candidates {
+    // Prefer the explicit selection when the same source was also auto-detected.
+    let chosen = extra
+        .into_iter()
+        .flat_map(chosen_data_dirs)
+        .map(|dir| (dir, "Chosen folder".to_owned(), true));
+    let automatic = candidates
+        .into_iter()
+        .map(|(dir, label)| (dir, label, false));
+    for (dir, label, chosen) in chosen.chain(automatic) {
         let saves = dir.join(TITLE).join("saves");
         if !saves.is_dir() {
             continue;
@@ -956,7 +985,13 @@ fn collect_sources(current: &Path, candidates: Vec<(PathBuf, String)>) -> Vec<Sa
         }
         let (slots, newest) = story_slots(&saves);
         if slots > 0 {
-            found.push(SaveSource { data_dir: dir, label, slots, newest });
+            found.push(SaveSource {
+                data_dir: dir,
+                label,
+                chosen,
+                slots,
+                newest,
+            });
         }
     }
     found.sort_by(|a, b| b.newest.cmp(&a.newest));
@@ -1092,6 +1127,49 @@ mod tests {
     }
 
     #[test]
+    fn chosen_save_folders_resolve_to_the_data_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let title = data.join(TITLE);
+        let saves = title.join("saves");
+        let other = data.join("other");
+        let slot = saves.join("profile/game/SARC0001");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("save"), b"story").unwrap();
+        fs::create_dir(&other).unwrap();
+        // Avoid scanning the user's real LOCALAPPDATA in tests.
+        let find = |current: &Path, picked: &Path| collect_sources(current, vec![], Some(picked));
+        for picked in [temp.path(), &data, &title, &saves] {
+            let found = find(&other, picked);
+            assert_eq!(found.len(), 1, "{picked:?}");
+            assert_eq!(found[0].data_dir, data);
+            assert_eq!(found[0].slots, 1);
+            assert!(find(&data, picked).is_empty());
+        }
+        assert!(find(&other, &other).is_empty());
+        assert!(find(&other, &saves.join("profile")).is_empty());
+        let automatic = || vec![(data.clone(), "automatic".to_owned())];
+        let duplicate = collect_sources(&other, automatic(), Some(&saves));
+        assert_eq!(duplicate.len(), 1);
+        assert!(duplicate[0].chosen);
+        assert_eq!(duplicate[0].label, "Chosen folder");
+        for picked in [&other, &saves.join("profile")] {
+            let sources = collect_sources(&other, automatic(), Some(picked));
+            assert_eq!(sources.len(), 1);
+            assert!(!sources[0].chosen);
+        }
+        let current = other.join(TITLE).join("saves");
+        let own = current.join("profile/game/SARC0002");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("save"), b"own").unwrap();
+        let sources = collect_sources(&other, automatic(), Some(&current));
+        assert_eq!(sources.len(), 1);
+        assert!(!sources[0].chosen);
+        fs::remove_file(slot.join("save")).unwrap();
+        assert!(find(&other, &saves).is_empty());
+    }
+
+    #[test]
     fn saves_import_keeps_a_backup() {
         let temp = tempfile::tempdir().unwrap();
         let larp = temp.path().join("larp").join("data");
@@ -1104,7 +1182,7 @@ mod tests {
         fs::create_dir_all(&own).unwrap();
 
         // Keep the test independent of any real saves under LOCALAPPDATA.
-        let found = collect_sources(&vodka, vec![(larp.clone(), "fixture".into())]);
+        let found = collect_sources(&vodka, vec![(larp.clone(), "fixture".into())], None);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].slots, 1);
 

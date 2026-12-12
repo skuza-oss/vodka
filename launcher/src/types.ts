@@ -213,6 +213,7 @@ export interface SetupCheck {
 }
 
 export interface SaveSource {
+  chosen: boolean
   dataDir: string
   label: string
   slots: number
