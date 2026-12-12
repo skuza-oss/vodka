@@ -9,6 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::save_layout;
+
 pub(crate) const TITLE: &str = "7952987A";
 
 fn linked(metadata: &fs::Metadata) -> bool {
@@ -36,26 +38,57 @@ fn entries(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
     fs::read_dir(dir).into_iter().flatten().flatten()
 }
 
-/// Recognize the legacy blobs and committed version layout in xgamesave.
-/// This checks for story data, not the contents of any individual save.
-fn has_story_data(slot: &fs::DirEntry) -> bool {
-    let name = slot.file_name();
-    let name = name.to_string_lossy();
+fn modified_seconds(path: &Path) -> u64 {
+    fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Match the runtime's version order without running migration or cleanup.
+/// Never inspect a manifest through a link or a directory junction.
+fn story_date(slot: &fs::DirEntry) -> Option<u64> {
+    let file = slot.file_name();
+    let name = file.to_str()?;
     if !name.starts_with("SARC") || name.contains('.') || !plain_dir(&slot.path()) {
-        return false;
+        return None;
     }
-    entries(&slot.path()).any(|entry| {
-        let file = entry.file_name();
-        let file = file.to_string_lossy();
-        if !name.contains('~') {
-            return !file.contains('.') && data_file(&entry.path());
+    if !name.contains('~') {
+        save_layout::decode(name)?;
+        return entries(&slot.path())
+            .filter_map(|blob| {
+                save_layout::decode(blob.file_name().to_str()?)?;
+                data_file(&blob.path()).then(|| modified_seconds(&blob.path()))
+            })
+            .max();
+    }
+
+    let mut versions: Vec<_> = entries(&slot.path())
+        .filter_map(|entry| {
+            let number = save_layout::version_number(entry.file_name().to_str()?)?;
+            plain_dir(&entry.path()).then(|| (number, entry.path()))
+        })
+        .collect();
+    versions.sort_unstable_by_key(|(n, _)| std::cmp::Reverse(*n));
+    for (_, path) in versions {
+        let file = path.join(save_layout::MANIFEST);
+        if !data_file(&file) {
+            continue;
         }
-        file.strip_prefix('v').is_some_and(|n| {
-            !n.starts_with('0') && n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u64>().is_ok()
-        }) && plain_dir(&entry.path())
-            && data_file(&entry.path().join("manifest"))
-            && data_file(&entry.path().join("0"))
-    })
+        let Some(manifest) = save_layout::read_manifest(&path).ok()? else {
+            continue;
+        };
+        if !(0..manifest.blobs.len()).all(|i| {
+            fs::symlink_metadata(path.join(i.to_string())).is_ok_and(|m| m.is_file() && !linked(&m))
+        }) {
+            continue;
+        }
+        // A complete version supersedes older data even when it is empty.
+        return (!manifest.blobs.is_empty() && data_file(&path.join("0")))
+            .then(|| modified_seconds(&file));
+    }
+    None
 }
 
 pub(crate) fn story_slots(saves: &Path) -> (usize, u64) {
@@ -66,14 +99,8 @@ pub(crate) fn story_slots(saves: &Path) -> (usize, u64) {
     }
     for profile in entries(saves).filter(|e| plain_dir(&e.path())) {
         for title in entries(&profile.path()).filter(|e| plain_dir(&e.path())) {
-            for slot in entries(&title.path()).filter(has_story_data) {
+            for time in entries(&title.path()).filter_map(|slot| story_date(&slot)) {
                 slots += 1;
-                let time = slot
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
                 newest = newest.max(time);
             }
         }

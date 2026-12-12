@@ -966,6 +966,7 @@ fn collect_sources(current: &Path, candidates: Vec<(PathBuf, String)>) -> Vec<Sa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::save_layout;
 
     #[test]
     fn presets_follow_vram() {
@@ -1095,10 +1096,11 @@ mod tests {
     fn saves_import_keeps_a_backup() {
         let temp = tempfile::tempdir().unwrap();
         let larp = temp.path().join("larp").join("data");
-        let slot = larp.join(TITLE).join("saves").join("0009000000000001").join("t").join("SARC0001~x").join("v1");
+        let game = larp.join(TITLE).join("saves").join("0009000000000001").join("t");
+        let slot = save_layout::container_dir(&game, "SARC0001").join("v1");
         fs::create_dir_all(&slot).unwrap();
         fs::write(slot.join("0"), b"save").unwrap();
-        fs::write(slot.join("manifest"), b"fixture").unwrap();
+        fs::write(slot.join("manifest"), save_layout::manifest("SARC0001", "", &["story"])).unwrap();
         let vodka = temp.path().join("vodka");
         let own = vodka.join(TITLE).join("saves").join("old");
         fs::create_dir_all(&own).unwrap();
@@ -1113,6 +1115,79 @@ mod tests {
         assert!(vodka.join(TITLE).join("saves").join("0009000000000001").is_dir());
         let backups = fs::read_dir(vodka.join(TITLE)).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("saves-backup-")).count();
         assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn picker_dates_the_highest_readable_version_without_cleaning_up() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("A");
+        let b = root.path().join("B");
+        let saves = a.join(TITLE).join("saves");
+        let slot = save_layout::container_dir(&saves.join("profile/title"), "SARC0001");
+        let other = save_layout::container_dir(&b.join(TITLE).join("saves/profile/title"), "SARC0002");
+        let write = |slot: &Path, version: &str, name: &str, blobs: &[&str], seconds: u64| {
+            let path = slot.join(version);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("0"), b"data").unwrap();
+            let file = path.join("manifest");
+            fs::write(&file, save_layout::manifest(name, "", blobs)).unwrap();
+            let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+
+        write(&slot, "v1", "SARC0001", &["story"], 100);
+        write(&slot, "v2", "SARC0001", &["story", "second"], 300);
+        write(&slot, "v3", "SARC0002", &["story"], 400);
+        write(&slot, "v4", "SARC0001", &["story"], 500);
+        fs::write(slot.join("v4/manifest"), b"torn").unwrap();
+        write(&slot, "v05", "SARC0001", &["story"], 600);
+        write(&slot, "v6.new", "SARC0001", &["story"], 700);
+        write(&other, "v1", "SARC0002", &["story"], 200);
+
+        let sources = || {
+            collect_sources(root.path(), vec![(a.clone(), "A".into()), (b.clone(), "B".into())])
+                .into_iter()
+                .map(|s| (s.label, s.newest))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sources(), [("B".into(), 200), ("A".into(), 100)]);
+        fs::write(slot.join("v2/1"), b"second").unwrap();
+        assert_eq!(sources(), [("A".into(), 300), ("B".into(), 200)]);
+        write(&slot, "v10", "SARC0001", &["story"], 200);
+        assert_eq!(story_slots(&saves), (1, 200));
+        // A newer, complete deletion must not resurrect older versions.
+        write(&slot, "v11", "SARC0001", &[], 900);
+        fs::remove_file(slot.join("v11/0")).unwrap();
+        assert_eq!(story_slots(&saves), (0, 0));
+        assert_eq!(sources(), [("B".into(), 200)]);
+        for version in ["v1", "v2", "v3", "v4", "v05", "v6.new", "v10"] {
+            assert!(slot.join(version).join("0").is_file());
+        }
+    }
+
+    #[test]
+    fn picker_keeps_legacy_blobs_and_skips_empty_or_deleted_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("profile/title");
+        let legacy = game.join("SARC0001");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join(".display"), b"label").unwrap();
+        fs::write(legacy.join("bad%XY"), b"invalid name").unwrap();
+        fs::write(legacy.join("empty"), b"").unwrap();
+        fs::write(game.join("SARC0002"), b"not a directory").unwrap();
+        fs::create_dir_all(game.join("SARC0003.gone")).unwrap();
+        fs::write(game.join("SARC0003.gone/save"), b"deleted").unwrap();
+        let torn = save_layout::container_dir(&game, "SARC0004").join("v1");
+        fs::create_dir_all(&torn).unwrap();
+        fs::write(torn.join("0"), b"no manifest").unwrap();
+        assert_eq!(story_slots(root.path()), (0, 0));
+        fs::write(legacy.join("old%20save"), b"story").unwrap();
+        assert_eq!(story_slots(root.path()).0, 1);
     }
 
     #[test]

@@ -7,6 +7,10 @@ mod pcsetup;
 mod process;
 mod runtimes;
 mod save_import;
+// The picker only needs the read-only parts of the runtime's save layout.
+#[allow(dead_code)]
+#[path = "../../../crates/larp-hle/src/modules/xgamesave/layout.rs"]
+mod save_layout;
 mod settings;
 mod updater;
 
