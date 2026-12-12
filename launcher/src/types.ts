@@ -174,6 +174,7 @@ export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
+  hasIntervalTotal?: boolean
 }
 
 export interface Bindings {

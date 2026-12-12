@@ -31,6 +31,7 @@ import {
   type SegmentedOption,
 } from './controls'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from './i18n'
+import { updateFrameMetrics } from './frameMetrics'
 import {
   applyThemeToDocument,
   buildThemeForPreset,
@@ -592,18 +593,9 @@ function resetLiveMetrics(kind: ProcessKind): void {
 
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
-  if (process?.active && process.kind === 'play') {
-    const fpsMatch = text.match(/\b(\d+(?:\.\d+)?)\s*fps(?:,\s*(\d+(?:\.\d+)?)\s*ms\/frame)?/i)
-    if (fpsMatch) {
-      const fps = Number.parseFloat(fpsMatch[1])
-      if (Number.isFinite(fps)) telemetry.fps = fps
-      if (fpsMatch[2]) {
-        const ms = Number.parseFloat(fpsMatch[2])
-        if (Number.isFinite(ms)) telemetry.frameMs = ms
-      }
-      updateHeroLiveReadout()
-      updateTopbarLiveChip()
-    }
+  if (process?.active && process.kind === 'play' && updateFrameMetrics(telemetry, text)) {
+    updateHeroLiveReadout()
+    updateTopbarLiveChip()
   }
 
   if (process?.active && process.kind === 'shaders') {
