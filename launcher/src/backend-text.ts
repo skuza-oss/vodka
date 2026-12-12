@@ -36,6 +36,12 @@ const formattedMessages: readonly [RegExp, string][] = [
   [/^Select an existing \.(ini|dll) file$/, 'Select an existing .{0} file'],
   [/^Imported (\d+) save files\./, 'Imported {0} save files.'],
   [/ Your previous VODKA saves were kept in (.+)\.$/, ' Your previous VODKA saves were kept in {0}.'],
+  [/^Downloading (.+): certificate verification failed$/, 'Downloading {0}: certificate verification failed'],
+  [/^Downloading (.+): connection timed out$/, 'Downloading {0}: connection timed out'],
+  [/^Downloading (.+): connection failed$/, 'Downloading {0}: connection failed'],
+  [/^Downloading (.+): DNS lookup failed$/, 'Downloading {0}: DNS lookup failed'],
+  [/^Downloading (.+): HTTP (\d+) error$/, 'Downloading {0}: HTTP {1} error'],
+  [/^Downloading (.+): network request failed$/, 'Downloading {0}: network request failed'],
 ]
 
 export function backendText(source: string): string {
@@ -47,6 +53,7 @@ export function backendText(source: string): string {
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {
       const values = args.slice(0, -2).map(String)
+      if (template.startsWith('Downloading ')) { values[0] = t(values[0]); values[1] = t(values[1]) }
       if (template.startsWith('Recommended for ') || template.startsWith('Matches the recommendation ')) {
         values[1] = t(values[1])
       }
