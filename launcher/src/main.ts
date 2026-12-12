@@ -2130,7 +2130,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">${tx('Per-Seat Keyboard Driving & Aircraft')}</span></div>
-            <p class="setting-desc">${tx('W/S gas & brake, Space handbrake (cars) / boat jump (boats) / Auto Drive (Cinematic), Q/E aircraft yaw. F5 toggles off live.')}</p>
+            <p class="setting-desc">${tx('W/S gas & brake, Space handbrake (cars) / boat jump (boats) / Auto Drive (Cinematic). Aircraft: W/S throttle, Shift/Ctrl pitch, Q/E yaw, G landing gear. F5 toggles off live.')}</p>
           </div>
           <div class="setting-control-cell">
             <label class="switch">

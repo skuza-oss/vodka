@@ -361,6 +361,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
+    ControlMeta { key: "AircraftGear", aliases: &["aircraft_gear", "LandingGear"], label: "Aircraft Landing Gear (LS)", about: "Landing gear in aircraft when KeyboardDriving=1 (W/S throttle and Shift/Ctrl pitch there, so an LS on Ctrl can't reach it).", default_text: "G" },
     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
     ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
     ControlMeta { key: "SwitchShoulder", aliases: &["switch_shoulder"], label: "Switch Shoulder (Aiming)", about: "Native PC camera shoulder swap while aiming on foot without jumping (requires NativeActions=1).", default_text: "X" },
@@ -398,6 +399,7 @@ VehicleAim = Mouse2
 Handbrake = Space
 AircraftYawLeft = Q
 AircraftYawRight = E
+AircraftGear = G
 Focus = CapsLock, Mouse4
 RightStickMouse = Alt
 MoveUp = W
@@ -475,6 +477,9 @@ struct Bindings {
     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
     aircraft_yaw_left: u8,
     aircraft_yaw_right: u8,
+    /// Aircraft landing gear key (`Seat::AircraftPilot` -> `LS`; default G): Shift / Ctrl
+    /// pitch there, so an `LS` on Ctrl cannot reach the gear.
+    aircraft_gear: u8,
     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
     /// (carjacking / lockpicking / fishing; default Alt).
     right_stick_mouse: u8,
@@ -673,6 +678,7 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
         handbrake: 0x20,
         aircraft_yaw_left: b'Q',
         aircraft_yaw_right: b'E',
+        aircraft_gear: b'G',
         right_stick_mouse: 0x12,
     };
     let mut focus_explicit = false;
@@ -783,6 +789,13 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
             || out.eq_ignore_ascii_case("YawRight")
         {
             b.aircraft_yaw_right = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+            continue;
+        }
+        if out.eq_ignore_ascii_case("AircraftGear")
+            || out.eq_ignore_ascii_case("aircraft_gear")
+            || out.eq_ignore_ascii_case("LandingGear")
+        {
+            b.aircraft_gear = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
             continue;
         }
         if out.eq_ignore_ascii_case("RightStickMouse") || out.eq_ignore_ascii_case("right_stick_mouse") {
@@ -1272,6 +1285,9 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     if control_key.eq_ignore_ascii_case("AircraftYawRight") {
         return fmt_one(b.aircraft_yaw_right);
     }
+    if control_key.eq_ignore_ascii_case("AircraftGear") {
+        return fmt_one(b.aircraft_gear);
+    }
     if control_key.eq_ignore_ascii_case("Headlights") {
         return fmt_one(b.native_actions.headlights);
     }
@@ -1461,6 +1477,10 @@ fn eval_pad(
     let handbrake_active =
         in_world && seat == Seat::Driver && !cinematic && !quick_nav_held && b.handbrake != 0;
     let piloting = in_world && seat == Seat::AircraftPilot && !quick_nav_held;
+    // Flying keeps W / S throttle, Shift / Ctrl pitch and the gear key while D-Pad Down is
+    // held (only the yaw / shoot overrides yield to the overlay), as driving keeps W / S.
+    let flying = in_world && seat == Seat::AircraftPilot;
+    let gear_active = flying && b.aircraft_gear != 0;
     let yaw_left_vk = if piloting { b.aircraft_yaw_left } else { 0 };
     let yaw_right_vk = if piloting { b.aircraft_yaw_right } else { 0 };
     let yaw_stole_rb = piloting
@@ -1497,9 +1517,11 @@ fn eval_pad(
         .iter()
         .filter(|&&(vk, bit)| {
             !(driving && lean_key(vk) && bit != LEFT_STICK)
+                && !(flying && lean_key(vk))
                 && !(handbrake_active && vk == b.handbrake)
                 && !(yaw_left_vk != 0 && vk == yaw_left_vk)
                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
+                && !(gear_active && vk == b.aircraft_gear)
                 && !(shoot_fallback_vk != 0 && vk == shoot_fallback_vk)
                 && !(suppress_shoulder_vk != 0 && vk == suppress_shoulder_vk)
                 && held(vk)
@@ -1518,6 +1540,9 @@ fn eval_pad(
     }
     if shoot_fallback_vk != 0 && held(shoot_fallback_vk) {
         buttons |= RIGHT_SHOULDER;
+    }
+    if gear_active && held(b.aircraft_gear) {
+        buttons |= LEFT_STICK;
     }
     if in_world && b.focus.iter().copied().any(&held) {
         buttons |= LEFT_STICK | RIGHT_STICK;
@@ -1569,6 +1594,15 @@ fn eval_pad(
         } else {
             lean
         };
+    }
+    if flying {
+        // W / S throttle up / down (RT / LT, beside the trigger keys), Shift / Ctrl pitch
+        // (left stick Y, as the car's lean: Shift pushes the nose down), A / D roll.
+        left_trigger = left_trigger.max(move_down);
+        right_trigger = right_trigger.max(move_up);
+        let pitch_fwd = u8::from(key_held(keys, 0x10)) as f32;
+        let pitch_back = u8::from(key_held(keys, 0x11)) as f32;
+        left_y = pitch_fwd - pitch_back;
     }
 
     let (left_x, left_y) = normalize_unit_circle(move_right - move_left, left_y);
@@ -2456,6 +2490,47 @@ mod tests {
             [0.0; 2],
         );
         assert_eq!(air_qnav.buttons, DOWN | X | RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn aircraft_pilot_throttles_with_w_s_pitches_with_shift_ctrl_and_gear_key_sends_ls() {
+        let b = stock_bindings();
+        assert_eq!(b.aircraft_gear, b'G', "AircraftGear defaults to G when bindings.ini does not name it");
+        assert_eq!(parse(DEFAULT_BINDINGS_INI).expect("default bindings parse").aircraft_gear, b'G');
+        let pad = |vks: &[u8], seat: Seat| {
+            let keys: Vec<KeyState> = vks.iter().map(|&vk| ks(vk)).collect();
+            eval_pad(&b, |v| key_held(&keys, v), &keys, seat, false, false, UiMode::None, PadState::default(), 0, [0.0; 2])
+        };
+
+        // W / S throttle up / down (RT / LT) without pitching; A / D stay roll.
+        let w = pad(b"W", Seat::AircraftPilot);
+        assert_eq!((w.right_trigger, w.left_trigger, w.left_y), (1.0, 0.0, 0.0));
+        let s = pad(b"S", Seat::AircraftPilot);
+        assert_eq!((s.right_trigger, s.left_trigger, s.left_y), (0.0, 1.0, 0.0));
+        assert_eq!(pad(b"D", Seat::AircraftPilot).left_x, 1.0);
+        // Shift / Ctrl pitch (left stick Y) without pressing A / LS.
+        let shift = pad(&[0xA0], Seat::AircraftPilot);
+        assert_eq!((shift.left_y, shift.buttons), (1.0, 0));
+        let ctrl = pad(&[0xA2], Seat::AircraftPilot);
+        assert_eq!((ctrl.left_y, ctrl.buttons), (-1.0, 0));
+        // The gear key sends LS; the mouse's trigger keys still throttle.
+        assert_eq!(pad(b"G", Seat::AircraftPilot).buttons, LEFT_STICK);
+        let lmb = eval_pad(&b, |vk| vk == 1, &[], Seat::AircraftPilot, false, false, UiMode::None, PadState::default(), 0, [0.0; 2]);
+        assert_eq!(lmb.right_trigger, 1.0);
+        // Holding D-Pad Down (Quick Nav overlay) keeps W throttle and Shift pitch.
+        let qnav = pad(&[40, b'W', 0xA0], Seat::AircraftPilot);
+        assert_eq!((qnav.right_trigger, qnav.left_y, qnav.buttons), (1.0, 1.0, DOWN));
+
+        // On foot (and with F5 / keyboard driving off): W moves, Shift is A, Ctrl LS, G nothing.
+        let foot = pad(&[b'W', 0xA0, 0xA2, b'G'], Seat::None);
+        assert_eq!((foot.right_trigger, foot.left_y, foot.buttons), (0.0, 1.0, A | LEFT_STICK));
+        // Cars keep W gas and Shift / Ctrl lean; the gear key does nothing there.
+        let car = pad(b"WG", Seat::Driver);
+        assert_eq!((car.right_trigger, car.left_y, car.buttons), (1.0, 0.0, 0));
+
+        let unbound = parse("AircraftGear = none\nLS = Ctrl\n").expect("unbound gear parses");
+        assert_eq!(unbound.aircraft_gear, 0);
+        assert_eq!(parse("LandingGear = Mouse4\n").expect("gear alias parses").aircraft_gear, 5);
     }
 
     #[test]

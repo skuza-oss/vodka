@@ -709,7 +709,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             "Keyboard driving",
             if mnk::keyboard_driving_setting() { "on" } else { "off" }.to_owned(),
             "now",
-            "W/S gas/brake, Shift/Ctrl lean, Space handbrake (boats keep jump), Q/E aircraft yaw. F5 toggles.",
+            "W/S gas/brake (air: throttle), Shift/Ctrl lean (air: pitch), Space handbrake (boats keep jump), Q/E air yaw, G gear. F5 toggles.",
         ),
         ControlRow::VehicleAutoCenter => (
             "Vehicle auto-center",

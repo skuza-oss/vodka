@@ -39,6 +39,7 @@ pub const ACTION_KEYS: &[&str] = &[
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
+    "AircraftGear",
     "Focus",
     "RightStickMouse",
     "LookUp",
@@ -58,6 +59,7 @@ const BACKFILL_ACTIONS: &[&str] = &[
     "Handbrake",
     "AircraftYawLeft",
     "AircraftYawRight",
+    "AircraftGear",
     "Focus",
     "RightStickMouse",
 ];
@@ -124,6 +126,7 @@ impl Default for Bindings {
             ("Handbrake", &["Space"][..]),
             ("AircraftYawLeft", &["Q"][..]),
             ("AircraftYawRight", &["E"][..]),
+            ("AircraftGear", &["G"][..]),
             ("Focus", &["CapsLock", "Mouse4"][..]),
             ("RightStickMouse", &["Alt"][..]),
             ("LookUp", &["I"][..]),
@@ -307,6 +310,8 @@ const ACTION_ALIASES: &[(&str, &str)] = &[
     ("YawLeft", "AircraftYawLeft"),
     ("aircraft_yaw_right", "AircraftYawRight"),
     ("YawRight", "AircraftYawRight"),
+    ("aircraft_gear", "AircraftGear"),
+    ("LandingGear", "AircraftGear"),
     ("right_stick_mouse", "RightStickMouse"),
 ];
 
@@ -558,6 +563,7 @@ pub fn format_ini(b: &Bindings) -> String {
         "Handbrake",
         "AircraftYawLeft",
         "AircraftYawRight",
+        "AircraftGear",
         "Focus",
         "RightStickMouse",
     ] {
@@ -679,6 +685,7 @@ mod tests {
         assert!(text.contains("WheelWeaponSwitch = 1"));
         assert!(text.contains("Sprint = none"));
         assert!(text.contains("A = Shift, Enter"));
+        assert!(text.contains("AircraftGear = G"));
         assert!(text.contains("Enabled = 1"));
         let parsed = parse(&text).expect("default ini should parse cleanly");
         assert_eq!(parsed, def);
@@ -739,6 +746,7 @@ mod tests {
         assert!(parsed.native_actions);
         assert!(parsed.keyboard_driving);
         assert_eq!(parsed.keys["Headlights"], vec!["H"]);
+        assert_eq!(parsed.keys["AircraftGear"], vec!["G"]);
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
     }
 
@@ -780,6 +788,7 @@ mod tests {
         let legacy = "keyboard_driving = off\nvehicle_auto_center = never\n\
                       native_actions = no\nwheel_weapon_switch = 0\n\
                       YawLeft = Q\nAircraftYawLeft = Z\nright_stick_mouse = none\n\
+                      aircraft_gear = Mouse4\nLandingGear = none\n\
                       Focus = CapsLock\nFocus = Mouse4\n";
         let parsed = parse(legacy).unwrap();
         assert!(!parsed.keyboard_driving);
@@ -788,6 +797,7 @@ mod tests {
         assert!(!parsed.wheel_weapon_switch);
         assert_eq!(parsed.keys["AircraftYawLeft"], vec!["Z"]);
         assert!(parsed.keys["RightStickMouse"].is_empty());
+        assert!(parsed.keys["AircraftGear"].is_empty(), "the last gear alias wins, as in game");
         assert_eq!(parsed.keys["Focus"], vec!["CapsLock", "Mouse4"]);
         assert_eq!(parse(&format_ini(&parsed)).unwrap(), parsed);
     }

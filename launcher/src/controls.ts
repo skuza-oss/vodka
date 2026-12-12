@@ -359,6 +359,7 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
       { key: 'AircraftYawLeft', label: 'Aircraft Yaw Left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
+      { key: 'AircraftGear', label: 'Aircraft Landing Gear', pad: 'Air LS', description: 'Landing gear while flying (G by default); W/S throttle and Shift/Ctrl pitch there.' },
     ],
   },
   {
