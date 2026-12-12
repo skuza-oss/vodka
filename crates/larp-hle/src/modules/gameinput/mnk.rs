@@ -1056,7 +1056,9 @@ pub(crate) fn aim_sensitivity() -> f32 {
 
 pub(crate) fn set_aim_sensitivity(rad: f32) -> Result<PathBuf, String> {
     let clamped = crate::mouselook::set_sensitivity(rad);
-    mutate_key("AimSensitivity", &["MouseSensitivity"], &format!("{clamped:.4}"))
+    // sync_live re-applies the parsed value. Four decimals can erase a whole
+    // bracket-key step or even round the supported minimum to zero.
+    mutate_key("AimSensitivity", &["MouseSensitivity"], &clamped.to_string())
 }
 
 pub(crate) fn stick_sensitivity() -> f32 {
@@ -1870,6 +1872,51 @@ mod tests {
 
     fn ks(vk: u8) -> KeyState {
         KeyState { virtual_key: vk, ..Default::default() }
+    }
+
+    #[test]
+    fn bracket_steps_round_trip_at_low_sensitivity() {
+        // The live store and sensitivity are process-wide. Use a fresh store
+        // and a private bindings.ini for the actual hotkey/save/reload path.
+        const CHILD: &str = "LARP_TEST_BRACKET_STEPS";
+        if std::env::var_os(CHILD).is_some() {
+            let ini = PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap());
+            assert!(ini.starts_with(std::env::temp_dir()));
+            assert_eq!(bindings_path(), Some(ini.clone()));
+            let check = |expected: f32| {
+                assert_eq!(set_aim_sensitivity(expected).unwrap(), ini);
+                assert_eq!(aim_sensitivity(), expected);
+                assert_eq!(crate::mouselook::sensitivity(), expected);
+                let text = std::fs::read_to_string(&ini).unwrap();
+                assert_eq!(parse(&text).unwrap().aim.sensitivity, Some(expected));
+            };
+            check(0.0001);
+            for factor in [1.15, 1.0 / 1.15] {
+                let before = aim_sensitivity();
+                let next = crate::mouselook::adjust_sensitivity(factor);
+                assert_ne!(next, before);
+                check(next);
+            }
+            check(0.00005);
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("vodka-brackets-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env("LARP_MNK", "1")
+            .env("LARP_MNK_BINDINGS", dir.join("bindings.ini"))
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn stock_bindings() -> Bindings {
