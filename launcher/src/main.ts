@@ -1,3 +1,4 @@
+import { ShaderStats } from './shaderStats'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -71,7 +72,6 @@ import type {
   SaveSource,
   SetupCheck,
   SettingsTab,
-  ShaderStats,
   SprintMode,
   StoredLogLine,
   Tab,
@@ -184,8 +184,8 @@ let capturingBind: { action: string; index: number | null } | null = null
 let lookKeysOpen = false
 
 let telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
-let shaderStats: ShaderStats = { translated: null, total: null, cached: null, pipelines: null }
-let shaderPipelineSum = 0
+let shaderStats = new ShaderStats()
+let shaderInterrupted: boolean | null = null
 
 /* ============================================================================
  * Utilities
@@ -588,8 +588,8 @@ function scheduleColorSave(): void {
 function resetLiveMetrics(kind: ProcessKind): void {
   telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
   if (kind === 'shaders') {
-    shaderStats = { translated: null, total: null, cached: null, pipelines: null }
-    shaderPipelineSum = 0
+    shaderStats = new ShaderStats()
+    shaderInterrupted = null
   }
 }
 
@@ -609,44 +609,8 @@ function ingestLogMetrics(line: LogLine): void {
     }
   }
 
-  if (process?.active && process.kind === 'shaders') {
-    let changed = false
-    const prog = text.match(/PROGRESS\s+(\d+)\/(\d+)/i)
-    if (prog) {
-      shaderStats.translated = Number.parseInt(prog[1], 10)
-      shaderStats.total = Number.parseInt(prog[2], 10)
-      changed = true
-    }
-    const progs = text.match(/programs\s+(\d+)\s+translated\s+of\s+(\d+)/i)
-    if (progs) {
-      shaderStats.translated = Number.parseInt(progs[1], 10)
-      shaderStats.total = Number.parseInt(progs[2], 10)
-      changed = true
-    }
-    const cachedKv = text.match(/(?:cached|cache\s*hits?)[=:\s]+(\d+)/i)
-    if (cachedKv) {
-      shaderStats.cached = Number.parseInt(cachedKv[1], 10)
-      changed = true
-    } else {
-      const dups = text.match(/containers\s+\d+\s+\((\d+)\s+duplicates?\s+skipped\)/i)
-      if (dups) {
-        shaderStats.cached = Number.parseInt(dups[1], 10)
-        changed = true
-      }
-    }
-    const pipeKv = text.match(/pipelines[=:\s]+(\d+)/i)
-    if (pipeKv) {
-      shaderStats.pipelines = Number.parseInt(pipeKv[1], 10)
-      changed = true
-    } else {
-      const dxilPipe = text.match(/(\d+)\s+pipelines\b/i)
-      if (dxilPipe) {
-        shaderPipelineSum += Number.parseInt(dxilPipe[1], 10)
-        shaderStats.pipelines = shaderPipelineSum
-        changed = true
-      }
-    }
-    if (changed) updateShaderDrawer()
+  if (process?.active && process.kind === 'shaders' && shaderStats.ingest(text)) {
+    updateShaderDrawer()
   }
 }
 
@@ -992,6 +956,13 @@ function updateHeroLiveReadout(): void {
 function updateShaderDrawer(): void {
   const drawer = el('shader-drawer')
   if (!drawer) return
+  const result = el('shader-result')
+  const resultText = el('shader-result-text')
+  if (result && resultText) {
+    const shaderSummary = shaderInterrupted == null ? '' : shaderStats.summary(shaderInterrupted)
+    result.hidden = !shaderSummary || !!process?.active
+    if (resultText.textContent !== shaderSummary) resultText.textContent = shaderSummary
+  }
   const show = !!process?.active && process.kind === 'shaders'
   drawer.hidden = !show
   if (!show || !process) return
@@ -1000,20 +971,22 @@ function updateShaderDrawer(): void {
   const pctEl = el('shader-pct')
   const track = el('shader-track')
   const fill = el('shader-fill')
-  const cTrans = el('shader-c-translated')
+  const label = el('shader-count-label')
+  if (label) label.textContent = shaderStats.label
+  const cCount = el('shader-count')
   const cCached = el('shader-c-cached')
   const cPipes = el('shader-c-pipelines')
   const cElapsed = el('shader-c-elapsed')
   const cancelBtn = el<HTMLButtonElement>('shader-cancel')
 
-  const done = process.done ?? shaderStats.translated
-  const total = process.total ?? shaderStats.total
+  const done = shaderStats.done ?? process.done
+  const total = shaderStats.total ?? process.total
   const hasDeterminate = done != null && total != null && total > 0
   const pct = hasDeterminate ? Math.min(100, Math.round((Math.min(done, total) / total) * 100)) : null
 
   if (msgEl) {
     if (hasDeterminate) {
-      msgEl.textContent = t('Translating shaders · {0} / {1}', done.toLocaleString(getLanguage()), total.toLocaleString(getLanguage()))
+      msgEl.textContent = `${shaderStats.label} · ${done.toLocaleString(getLanguage())} / ${total.toLocaleString(getLanguage())}`
     } else if (!process.message || /^preparing shaders$/i.test(process.message.trim()) || /^starting/i.test(process.message.trim())) {
       msgEl.textContent = t('Scanning game shader archives (~1–2 min on first pass)…')
     } else {
@@ -1028,8 +1001,8 @@ function updateShaderDrawer(): void {
     fill.style.width = pct != null ? `${pct}%` : '34%'
   }
 
-  if (cTrans) {
-    cTrans.textContent =
+  if (cCount) {
+    cCount.textContent =
       done != null && total != null ? `${done.toLocaleString(getLanguage())} / ${total.toLocaleString(getLanguage())}` : done != null ? done.toLocaleString(getLanguage()) : '—'
   }
   if (cCached) cCached.textContent = shaderStats.cached != null ? shaderStats.cached.toLocaleString(getLanguage()) : '—'
@@ -1295,6 +1268,12 @@ function renderPlay(): string {
           <span class="live-stat-val" id="telemetry-elapsed">00:00</span>
         </div>
       </section>
+        <div class="callout" id="shader-result" hidden>
+          <div class="callout-body">
+            <p class="callout-text" id="shader-result-text" role="status"></p>
+          </div>
+          <button type="button" class="btn sm ghost" data-action="dismiss-shader-result">${tx('Dismiss notice')}</button>
+        </div>
         <div class="shader-drawer" id="shader-drawer" aria-label="${tx('Shader preparation')}" hidden>
           <div class="shader-drawer-top">
             <div class="shader-drawer-title">
@@ -1311,7 +1290,7 @@ function renderPlay(): string {
             <div class="progress-fill" id="shader-fill"></div>
           </div>
           <dl class="shader-counters">
-            <div class="shader-counter"><dt>${tx('Translated')}</dt><dd id="shader-c-translated">—</dd></div>
+            <div class="shader-counter"><dt id="shader-count-label">${tx('Processed')}</dt><dd id="shader-count">—</dd></div>
             <div class="shader-counter"><dt>${tx('Cached')}</dt><dd id="shader-c-cached">—</dd></div>
             <div class="shader-counter"><dt>${tx('Pipelines')}</dt><dd id="shader-c-pipelines">—</dd></div>
             <div class="shader-counter"><dt>${tx('Elapsed')}</dt><dd id="shader-c-elapsed">00:00</dd></div>
@@ -3564,6 +3543,10 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       if (process?.active) await stopProcess()
       else await launchProcess('play')
       break
+    case 'dismiss-shader-result':
+      shaderInterrupted = null
+      updateShaderDrawer()
+      break
     case 'stop-process':
       await stopProcess()
       break
@@ -4467,6 +4450,9 @@ async function main(): Promise<void> {
       process = payload
       if (process.active && !wasActive) resetLiveMetrics(process.kind)
       if (!process.active) {
+        if (process.kind === 'shaders') {
+          shaderInterrupted = process.failed || process.cancelled
+        }
         stopping = false
         telemetry.startedAt = null
         if (process.failed && process.message) {

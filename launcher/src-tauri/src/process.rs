@@ -44,6 +44,7 @@ struct Status {
     done: Option<u64>,
     total: Option<u64>,
     failed: bool,
+    cancelled: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -664,6 +665,7 @@ impl Runner {
                 done: None,
                 total: None,
                 failed: false,
+                cancelled: false,
             },
         };
         *active = Active {
@@ -689,6 +691,7 @@ impl Runner {
             }
             let mut active = runner.active.lock().unwrap();
             output.status.active = false;
+            output.status.cancelled = active.cancelled;
             let message = if active.cancelled {
                 if kind == Kind::Play {
                     "Game stopped".into()

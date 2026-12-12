@@ -132,6 +132,7 @@ export interface ProcessStatus {
   done: number | null
   total: number | null
   failed: boolean
+  cancelled: boolean
 }
 
 export interface LogLine {
@@ -164,13 +165,6 @@ export interface RuntimeProgress {
 export interface PathCheckState {
   state: 'ok' | 'missing' | 'optional' | 'error'
   detail: string
-}
-
-export interface ShaderStats {
-  translated: number | null
-  total: number | null
-  cached: number | null
-  pipelines: number | null
 }
 
 export interface LiveTelemetry {
