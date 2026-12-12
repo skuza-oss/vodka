@@ -138,17 +138,18 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
             return false;
         }
         let code = context.Rip as *const u8;
-        match code.cast::<[u8; 3]>().read_unaligned() {
+        // Only bytes inside the faulting instruction's page are read: the next page may
+        // not be mapped. (An instruction that runs on into a mapped one is
+        // `console_insn::emulate`'s, which the handler asks first.)
+        let room = 0x1000 - (context.Rip as usize & 0xfff);
+        let mut bytes = [0u8; 32];
+        let n = room.min(bytes.len());
+        std::ptr::copy_nonoverlapping(code, bytes.as_mut_ptr(), n);
+        match bytes.get(..n.min(3)).unwrap_or(&[]) {
             [0x0f, 0x01, 0xfc] => ((context.Rax & !63) as *mut u8).write_bytes(0, 64),
             [0x0f, 0x01, 0xfa] => {}
             [0x0f, 0x01, 0xfb] => std::thread::yield_now(),
             _ => {
-                // Only bytes inside the faulting instruction's page are read: the next page may
-                // not be mapped.
-                let room = 0x1000 - (context.Rip as usize & 0xfff);
-                let mut bytes = [0u8; 32];
-                let n = room.min(bytes.len());
-                std::ptr::copy_nonoverlapping(code, bytes.as_mut_ptr(), n);
                 if let Some(pass) = clwb_loop(&bytes[..n]) {
                     // A whole write-back loop in one exception (see `clwb_loop`).
                     let limit = *gpr(context, pass.limit);
@@ -170,7 +171,7 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
                     context.Rip += len as u64;
                     return true;
                 }
-                let Some(len) = sse4a(code, &mut context.Anonymous.FltSave.XmmRegisters) else {
+                let Some(len) = sse4a(&bytes[..n], &mut context.Anonymous.FltSave.XmmRegisters) else {
                     return false;
                 };
                 context.Rip += len as u64;
@@ -301,29 +302,30 @@ fn cmp_flags(a: u64, b: u64) -> u32 {
 }
 const CMP_FLAGS: u32 = 0x8d5;
 
-/// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) on
-/// the saved XMM registers; returns the instruction's length.
-unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
-    // SAFETY: the caller's code bytes are readable up to the instruction's end.
-    let b = |i: usize| unsafe { code.add(i).read() };
-    let prefix = b(0);
-    let (rex, at) = if b(1) & 0xf0 == 0x40 {
-        (b(1), 2)
+/// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) at
+/// the start of `code`, on the saved XMM registers; returns the
+/// instruction's length.
+fn sse4a(code: &[u8], xmm: &mut [M128A; 16]) -> Option<usize> {
+    // `None` for an instruction the bytes do not hold whole.
+    let b = |i: usize| code.get(i).copied();
+    let prefix = b(0)?;
+    let (rex, at) = if b(1)? & 0xf0 == 0x40 {
+        (b(1)?, 2)
     } else {
         (0, 1)
     };
-    if !matches!(prefix, 0x66 | 0xf2) || b(at) != 0x0f || !matches!(b(at + 1), 0x78 | 0x79) {
+    if !matches!(prefix, 0x66 | 0xf2) || b(at)? != 0x0f || !matches!(b(at + 1)?, 0x78 | 0x79) {
         return None;
     }
-    let modrm = b(at + 2);
+    let modrm = b(at + 2)?;
     if modrm >> 6 != 3 {
         return None;
     }
     let dst = usize::from((modrm >> 3) & 7 | (rex & 4) << 1);
     let src = usize::from(modrm & 7 | (rex & 1) << 3);
-    let immediate = b(at + 1) == 0x78;
+    let immediate = b(at + 1)? == 0x78;
     let (fields, len) = if immediate {
-        ((b(at + 3), b(at + 4)), at + 5)
+        ((b(at + 3)?, b(at + 4)?), at + 5)
     } else {
         // extrq reads its fields from src's low half, insertq from its high.
         let f = if prefix == 0x66 { xmm[src].Low } else { xmm[src].High as u64 };
@@ -402,9 +404,16 @@ const CPP_MAGIC: usize = 0x1993_0520;
 /// where that names the cause (an integer, e.g. an HRESULT; a standard
 /// exception's message).
 ///
+/// A rethrow (`throw;`) carries neither: it is raised with a null object and
+/// a null `ThrowInfo`, which the handler that catches it takes from the
+/// exception under way, so an uncaught one arrives here as it was raised.
+///
 /// # Safety
 /// `p` are the parameters of a live MSVC throw (`p[0]` the magic).
 unsafe fn thrown(p: &[usize]) -> String {
+    if p[2] == 0 || p[3] == 0 {
+        return "rethrow".into();
+    }
     // SAFETY: the throw's ThrowInfo, its RVAs relative to `p[3]`: catchable
     // type array at +12 (count, then type RVAs), each type's descriptor at
     // +4, whose decorated name starts at +16; the object is at `p[1]`.
@@ -422,15 +431,28 @@ unsafe fn thrown(p: &[usize]) -> String {
             ".H" | ".I" | ".J" | ".K" if p[1] != 0 => {
                 format!(" = {:#010x}", (p[1] as *const u32).read_unaligned())
             }
-            // std::exception keeps its message after the table pointer.
-            _ if (0..rva(types)).any(|i| name(i) == ".?AVexception@std@@") => {
-                let message = (p[1] as *const *const std::ffi::c_char).add(1).read();
-                if message.is_null() {
-                    String::new()
-                } else {
-                    format!(": {}", std::ffi::CStr::from_ptr(message).to_string_lossy())
+            // std::exception keeps its message after the table pointer. The
+            // base is at the displacement its catchable type gives (+8), not
+            // always at the object's start; a virtual base (+12 is not -1)
+            // is found through the object's own tables and left alone.
+            _ if p[1] != 0 => match (0..rva(types)).find(|&i| name(i) == ".?AVexception@std@@") {
+                Some(i) => {
+                    let kind = p[3] + rva(types + 4 + 4 * i);
+                    let (at, by_table) = (rva(kind + 8) as i32, rva(kind + 12) as i32);
+                    let base = p[1].wrapping_add_signed(at as isize);
+                    let message = if by_table < 0 {
+                        (base as *const *const std::ffi::c_char).add(1).read_unaligned()
+                    } else {
+                        std::ptr::null()
+                    };
+                    if message.is_null() {
+                        String::new()
+                    } else {
+                        format!(": {}", std::ffi::CStr::from_ptr(message).to_string_lossy())
+                    }
                 }
-            }
+                None => String::new(),
+            },
             _ => String::new(),
         };
         format!("{first}{value}")
@@ -657,5 +679,358 @@ fn memory_at(address: usize) -> String {
     match module_of(address) {
         Some(module) if info.Type == MEM_IMAGE => format!("{protect}, in {module}"),
         _ => protect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module image as an MSVC throw describes it: `ThrowInfo` at +0x100,
+    /// its catchable type array at +0x200, the types from +0x300 and their
+    /// descriptors from +0x400 (64 bytes each). Each type: its decorated
+    /// name and the displacement of that base in the thrown object.
+    fn throw_image(types: &[(&str, i32)]) -> Vec<u8> {
+        let mut image = vec![0u8; 0x1000];
+        let mut put = |at: usize, v: u32| image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(0x100 + 12, 0x200);
+        put(0x200, types.len() as u32);
+        for (i, &(_, mdisp)) in types.iter().enumerate() {
+            let (kind, descriptor) = (0x300 + 0x20 * i, 0x400 + 0x40 * i);
+            put(0x200 + 4 + 4 * i, kind as u32);
+            put(kind + 4, descriptor as u32);
+            put(kind + 8, mdisp as u32);
+            put(kind + 12, u32::MAX); // pdisp -1: no virtual base
+        }
+        for (i, &(name, _)) in types.iter().enumerate() {
+            let at = 0x400 + 0x40 * i + 16;
+            image[at..at + name.len()].copy_from_slice(name.as_bytes());
+        }
+        image
+    }
+
+    fn parameters(image: &[u8], object: usize) -> [usize; 15] {
+        let mut p = [0usize; 15];
+        p[0] = CPP_MAGIC;
+        p[1] = object;
+        p[2] = image.as_ptr() as usize + 0x100;
+        p[3] = image.as_ptr() as usize;
+        p
+    }
+
+    #[test]
+    fn thrown_integer_is_named_with_its_value() {
+        let image = throw_image(&[(".J", 0)]);
+        let value = 0x8007_000e_u32;
+        let p = parameters(&image, &raw const value as usize);
+        // SAFETY: the parameters describe the image and object above.
+        assert_eq!(unsafe { thrown(&p) }, ".J = 0x8007000e");
+    }
+
+    #[test]
+    fn thrown_standard_exception_is_named_with_its_message() {
+        let image = throw_image(&[(".?AVruntime_error@std@@", 0), (".?AVexception@std@@", 0)]);
+        let object: [usize; 3] = [0, c"out of cheese".as_ptr() as usize, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVruntime_error@std@@: out of cheese");
+    }
+
+    /// A class whose `std::exception` base is not its first (Boost's
+    /// `wrapexcept<E>` has `clone_base` ahead of `E`): the message pointer
+    /// follows the table pointer of that base, not of the object.
+    #[test]
+    fn thrown_standard_exception_is_read_at_its_base() {
+        let image = throw_image(&[(".?AVwrapped@@", 0), (".?AVexception@std@@", 8)]);
+        let object: [usize; 4] = [0, 0, c"late base".as_ptr() as usize, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVwrapped@@: late base");
+    }
+
+    /// A virtual `std::exception` base is found through the object's own
+    /// tables, which the report does not walk.
+    #[test]
+    fn thrown_virtual_standard_exception_has_no_message() {
+        let mut image = throw_image(&[(".?AVvirtual@@", 0), (".?AVexception@std@@", 0)]);
+        image[0x320 + 12..0x320 + 16].copy_from_slice(&8u32.to_le_bytes()); // pdisp
+        let object: [usize; 3] = [0, 1, 0];
+        let p = parameters(&image, object.as_ptr() as usize);
+        // SAFETY: as above.
+        assert_eq!(unsafe { thrown(&p) }, ".?AVvirtual@@");
+    }
+
+    /// Runs `emulate_amd_only` for an illegal instruction at `rip`; gives
+    /// what it answered and the context it left.
+    fn illegal_at(rip: usize, set: impl FnOnce(&mut CONTEXT)) -> (bool, Aligned16) {
+        use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD;
+        // SAFETY: zeroed is valid for both structures.
+        let (mut record, mut context): (EXCEPTION_RECORD, Aligned16) = unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
+        record.ExceptionAddress = rip as *mut _;
+        context.0.Rip = rip as u64;
+        set(&mut context.0);
+        let mut info = EXCEPTION_POINTERS { ExceptionRecord: &mut record, ContextRecord: &mut context.0 };
+        // SAFETY: an exception as the system passes one, its code readable.
+        let done = unsafe { emulate_amd_only(&mut info) };
+        (done, context)
+    }
+
+    /// `code` at the very end of a page whose successor is not mapped.
+    fn at_page_end(code: &[u8]) -> usize {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        // SAFETY: two pages reserved, the first committed and written.
+        unsafe {
+            let pages = VirtualAlloc(std::ptr::null(), 0x2000, MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(pages, 0);
+            assert_ne!(VirtualAlloc(pages as *const _, 0x1000, MEM_COMMIT, PAGE_READWRITE) as usize, 0);
+            let at = pages + 0x1000 - code.len();
+            std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+            at
+        }
+    }
+
+    /// The title's own trap (`ud2`) is two bytes and a page can end with it:
+    /// nothing past the page may be read to tell it is not ours.
+    #[test]
+    fn an_illegal_instruction_at_a_page_s_end_is_not_read_past() {
+        for code in [&[0x0f, 0x0b][..], &[0x06], &[0x0f, 0x01], &[0x66, 0x0f, 0x78]] {
+            let rip = at_page_end(code);
+            let (done, context) = illegal_at(rip, |_| {});
+            assert!(!done, "{code:02x?}");
+            assert_eq!(context.0.Rip, rip as u64);
+        }
+    }
+
+    #[test]
+    fn instructions_of_the_console_s_processor_are_done_in_place() {
+        // clzero zeroes the line of rax.
+        #[repr(C, align(64))]
+        struct Lines([u8; 192]);
+        let mut lines = Lines([0xEE; 192]);
+        let within = lines.0.as_mut_ptr() as u64 + 64 + 9;
+        let rip = at_page_end(&[0x0f, 0x01, 0xfc]);
+        let (done, context) = illegal_at(rip, |c| c.Rax = within);
+        assert!(done);
+        assert_eq!(context.0.Rip, rip as u64 + 3);
+        assert_eq!(context.0.Rax, within);
+        assert!(lines.0[..64].iter().chain(&lines.0[128..]).all(|&b| b == 0xEE));
+        assert!(lines.0[64..128].iter().all(|&b| b == 0));
+        // monitorx and mwaitx are stepped over.
+        for code in [[0x0f, 0x01, 0xfa], [0x0f, 0x01, 0xfb]] {
+            let rip = at_page_end(&code);
+            let (done, context) = illegal_at(rip, |_| {});
+            assert!(done);
+            assert_eq!(context.0.Rip, rip as u64 + 3);
+        }
+        // insertq xmm1, xmm2, 8, 16: xmm2's low byte into xmm1's bits 16-23.
+        let rip = at_page_end(&[0xf2, 0x0f, 0x78, 0xca, 0x08, 0x10]);
+        let (done, context) = illegal_at(rip, |c| {
+            // SAFETY: the context's XMM registers.
+            let xmm = unsafe { &mut c.Anonymous.FltSave.XmmRegisters };
+            xmm[1].Low = 0x1111_1111_1111_1111;
+            xmm[2].Low = 0xABCD;
+        });
+        assert!(done);
+        assert_eq!(context.0.Rip, rip as u64 + 6);
+        // SAFETY: as above.
+        assert_eq!(unsafe { context.0.Anonymous.FltSave.XmmRegisters[1].Low }, 0x1111_1111_11CD_1111);
+    }
+
+    fn padded(code: &[u8]) -> [u8; 15] {
+        let mut padded = [0x90; 15];
+        padded[..code.len()].copy_from_slice(code);
+        padded
+    }
+
+    #[test]
+    fn a_write_back_hint_has_the_length_of_its_operand() {
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x30])), Some(4)); // [rax]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x70, 0x08])), Some(5)); // [rax+8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xb0, 0, 1, 0, 0])), Some(8)); // [rax+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x35, 0, 1, 0, 0])), Some(8)); // [rip+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x34, 0x24])), Some(5)); // [rsp]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x34, 0x25, 0, 1, 0, 0])), Some(9)); // [0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x74, 0xc8, 0x08])), Some(6)); // [rax+rcx*8+8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xb4, 0xc8, 0, 1, 0, 0])), Some(9)); // [rax+rcx*8+0x100]
+        assert_eq!(clwb_len(padded(&[0x66, 0x41, 0x0f, 0xae, 0x30])), Some(5)); // [r8]
+        assert_eq!(clwb_len(padded(&[0x66, 0x41, 0x0f, 0xae, 0x75, 0x00])), Some(6)); // [r13+0]
+        // Others: clflushopt (/7), a register operand, no 66 (xsaveopt), other opcodes.
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0x38])), None);
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xae, 0xf0])), None);
+        assert_eq!(clwb_len(padded(&[0x0f, 0xae, 0x30])), None);
+        assert_eq!(clwb_len(padded(&[0x66, 0x0f, 0xaf, 0x30])), None);
+    }
+
+    /// `clwb [rcx]; add rcx, 0x40; cmp rcx, rdx; jbe` back to the `clwb`.
+    const WRITE_BACK: [u8; 13] = [0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40, 0x48, 0x39, 0xd1, 0x76, 0xf3];
+    /// The same with r9 and r10.
+    const WRITE_BACK_HIGH: [u8; 14] = [0x66, 0x41, 0x0f, 0xae, 0x31, 0x49, 0x83, 0xc1, 0x40, 0x4d, 0x39, 0xd1, 0x76, 0xf2];
+
+    #[test]
+    fn the_write_back_loop_is_told_by_its_four_instructions() {
+        let pass = clwb_loop(&WRITE_BACK).unwrap();
+        assert_eq!((pass.base, pass.limit, pass.len), (1, 2, 13));
+        let pass = clwb_loop(&WRITE_BACK_HIGH).unwrap();
+        assert_eq!((pass.base, pass.limit, pass.len), (9, 10, 14));
+        // Cut short anywhere, it is not known to be the loop.
+        for cut in 0..WRITE_BACK.len() {
+            assert!(clwb_loop(&WRITE_BACK[..cut]).is_none(), "{cut}");
+        }
+        // Another step, another register added to or compared, a jump
+        // elsewhere, another condition, a limit that is the base.
+        for (at, byte) in [(7, 0x20), (6, 0xc2), (10, 0xd2), (12, 0xf4), (11, 0x72), (10, 0xc9), (3, 0x71), (3, 0x34)] {
+            let mut other = WRITE_BACK;
+            other[at] = byte;
+            assert!(clwb_loop(&other).is_none(), "{at}: {byte:#x}");
+        }
+    }
+
+    /// `cmp a, b` on this processor.
+    fn processor_flags(a: u64, b: u64) -> u32 {
+        let flags: u64;
+        // SAFETY: a compare, and the flags read off the stack.
+        unsafe { std::arch::asm!("cmp {a}, {b}", "pushfq", "pop {f}", a = in(reg) a, b = in(reg) b, f = out(reg) flags) };
+        flags as u32 & CMP_FLAGS
+    }
+
+    #[test]
+    fn compare_flags_are_the_processor_s() {
+        let values = [0, 1, 0xF, 0x10, 0x80, 0xFF, 0x7FFF_FFFF_FFFF_FFFF, 0x8000_0000_0000_0000, u64::MAX];
+        for a in values {
+            for b in values {
+                assert_eq!(cmp_flags(a, b), processor_flags(a, b), "cmp {a:#x}, {b:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_back_loop_is_done_in_one_exception() {
+        let page = at_page_end(&[0x90; 64]);
+        // SAFETY: inside the page of `at_page_end`.
+        unsafe { std::ptr::copy_nonoverlapping(WRITE_BACK.as_ptr(), page as *mut u8, WRITE_BACK.len()) };
+        for (base, limit, after) in [
+            (0x1000u64, 0x1000u64, 0x1040u64),
+            (0x1000, 0x10FF, 0x1100),
+            (0x1000, 0x1100, 0x1140),
+            (0x1008, 0x1100, 0x1108),
+            (0x2000, 0x1000, 0x2040),
+        ] {
+            let (done, context) = illegal_at(page, |c| {
+                c.Rcx = base;
+                c.Rdx = limit;
+                c.EFlags = 0x202 | CMP_FLAGS;
+            });
+            assert!(done);
+            let c = &context.0;
+            assert_eq!((c.Rcx, c.Rdx, c.Rip), (after, limit, page as u64 + 13), "{base:#x} {limit:#x}");
+            assert_eq!(c.EFlags, 0x202 | processor_flags(after, limit));
+        }
+        // A lone hint is stepped over.
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping([0x90u8; 13].as_ptr(), (page + 5) as *mut u8, 13) };
+        let (done, context) = illegal_at(page + 1, |c| c.Rcx = 0x1000);
+        assert!(!done);
+        assert_eq!(context.0.Rip, page as u64 + 1);
+        let (done, context) = illegal_at(page, |c| c.Rcx = 0x1000);
+        assert!(done);
+        assert_eq!((context.0.Rip, context.0.Rcx), (page as u64 + 4, 0x1000));
+    }
+
+    #[test]
+    fn code_bytes_are_shown_up_to_the_page_s_end() {
+        let at = at_page_end(&[0x0f, 0x01, 0xfd]);
+        // SAFETY: the page is readable.
+        unsafe {
+            assert_eq!(instruction_bytes(at), "0f 01 fd");
+            assert_eq!(instruction_bytes(at + 2), "fd");
+            assert_eq!(instruction_bytes(at - 20).len(), 15 * 3 - 1);
+        }
+    }
+
+    #[test]
+    fn addresses_are_named_by_module_and_memory_by_its_state() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_NOACCESS, PAGE_READONLY, VirtualAlloc, VirtualProtect};
+        // SAFETY: our own module's handle.
+        let exe = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        let here = addresses_are_named_by_module_and_memory_by_its_state as *const () as usize;
+        let located = locate(here);
+        let (name, offset) = located.rsplit_once("+0x").unwrap();
+        assert!(name.to_ascii_lowercase().ends_with(".exe"), "{located}");
+        assert!(!name.contains('\\'));
+        assert_eq!(usize::from_str_radix(offset, 16).unwrap(), here - exe);
+        assert_eq!(locate(0x10), "0x10");
+
+        assert_eq!(memory_at(0x10), "nothing mapped there");
+        assert_eq!(memory_at(usize::MAX), "outside the address space");
+        let committed = at_page_end(&[0]) & !0xfff;
+        assert_eq!(memory_at(committed), "read-write");
+        assert_eq!(memory_at(committed + 0x1000), "reserved, never committed");
+        // SAFETY: a page of ours.
+        unsafe {
+            let mut old = 0;
+            VirtualProtect(committed as *const _, 0x1000, PAGE_READONLY, &mut old);
+            assert_eq!(memory_at(committed + 8), "read-only");
+            VirtualProtect(committed as *const _, 0x1000, PAGE_NOACCESS, &mut old);
+            assert_eq!(memory_at(committed + 8), "no access");
+            VirtualAlloc(committed as *const _, 0x1000, MEM_COMMIT, windows_sys::Win32::System::Memory::PAGE_READWRITE | windows_sys::Win32::System::Memory::PAGE_GUARD);
+            assert_eq!(memory_at(committed + 8), "a guard page");
+        }
+        let in_exe = memory_at(here);
+        assert!(in_exe.starts_with("read-execute, in ") && in_exe.contains("+0x"), "{in_exe}");
+    }
+
+    #[inline(never)]
+    fn deep(n: u32) -> Vec<u64> {
+        if n > 0 {
+            let frames = deep(n - 1);
+            std::hint::black_box(n);
+            return frames;
+        }
+        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureContext;
+        // SAFETY: zeroed is a valid CONTEXT, filled for this thread.
+        let mut context: Aligned16 = unsafe { std::mem::zeroed() };
+        // SAFETY: captures the calling thread's context into an aligned one.
+        unsafe { RtlCaptureContext(&mut context.0) };
+        unwind(context.0)
+    }
+
+    #[test]
+    fn a_stack_is_walked_by_its_unwind_data_and_no_further_than_asked() {
+        let frames = deep(3);
+        assert!(frames.len() >= 5 && frames.len() <= MAX_FRAMES, "{}", frames.len());
+        // Each level returns to the same call in the level above it.
+        assert!(frames[1] == frames[2] && frames[2] == frames[3] && frames[3] != frames[4], "{frames:x?}");
+        assert!(frames.iter().all(|&pc| pc != 0));
+        assert!(deep(100).len() == MAX_FRAMES);
+
+        // A stack pointer outside the thread's stack ends the walk at once.
+        // SAFETY: zeroed is a valid CONTEXT.
+        let mut context: Aligned16 = unsafe { std::mem::zeroed() };
+        context.0.Rip = 0x1234;
+        context.0.Rsp = 0x10;
+        assert_eq!(unwind(context.0), [0x1234]);
+        let mut frames = Vec::with_capacity(MAX_FRAMES);
+        let stack = [0x1111u64, 0x2222, 0, 0x4444];
+        let (low, high) = (stack.as_ptr() as usize, stack.as_ptr() as usize + 32);
+        context.0.Rsp = low as u64;
+        // Code of no module is taken as a leaf: the return addresses up to a null one.
+        unwind_into(context.0, low, high, &mut frames);
+        assert_eq!(frames, [0x1234, 0x1111, 0x2222]);
+        frames.clear();
+        unwind_into(context.0, low, low + 12, &mut frames);
+        assert_eq!(frames, [0x1234, 0x1111]);
+    }
+
+    /// `throw;` raises with a null object and a null `ThrowInfo` (the
+    /// handler that catches it takes both from the exception under way).
+    /// Uncaught, that record reaches the unhandled-exception filter.
+    #[test]
+    fn rethrow_has_no_type_to_read() {
+        let mut p = [0usize; 15];
+        p[0] = CPP_MAGIC;
+        // SAFETY: nothing may be read through null parameters.
+        assert_eq!(unsafe { thrown(&p) }, "rethrow");
     }
 }

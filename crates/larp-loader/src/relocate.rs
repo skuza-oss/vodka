@@ -425,3 +425,177 @@ pub unsafe fn function_ends(base: usize, starts: &[u32]) -> Vec<Option<u32>> {
         })
         .collect()
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
+
+    /// An image as mapped, in memory of ours: code at 0x1000 (0x200 bytes),
+    /// a 16-byte table at 0x2000, a function table at 0x3000 and relocations
+    /// at 0x3100 that name one pointer, at 0x2100.
+    ///
+    /// ```text
+    /// 1000  mov rax, [rip + ...]        ; table + 8            (function 1000..1008)
+    /// 1010  mov dword [rip + ...], 1    ; table, an immediate  (function 1010..101b)
+    /// 1020  lea rcx, [rip + ...]        ; table + 15           (in no function)
+    /// 1030  mov rax, [rip + ...]        ; table + 16: past it  (in no function)
+    /// ```
+    fn image() -> usize {
+        // SAFETY: a fresh allocation of ours.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 0x5000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        // SAFETY: the allocation.
+        let b = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, 0x5000) };
+        let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+        put(0, b"MZ");
+        put(0x3C, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x86, &1u16.to_le_bytes());
+        put(0x94, &0xF0u16.to_le_bytes());
+        put(0x98, &0x20Bu16.to_le_bytes());
+        put(0x108 + 8 * 3, &0x3000u32.to_le_bytes());
+        put(0x108 + 8 * 3 + 4, &24u32.to_le_bytes());
+        put(0x108 + 8 * 5, &0x3100u32.to_le_bytes());
+        put(0x108 + 8 * 5 + 4, &12u32.to_le_bytes());
+        put(0x188 + 8, &0x200u32.to_le_bytes());
+        put(0x188 + 12, &0x1000u32.to_le_bytes());
+        put(0x188 + 36, &0x6000_0020u32.to_le_bytes());
+        put(0x1000, &[0xCC; 0x200]);
+        put(0x1000, &[0x48, 0x8B, 0x05, 0x01, 0x10, 0, 0, 0xC3]);
+        put(0x1010, &[0xC7, 0x05, 0xE6, 0x0F, 0, 0, 1, 0, 0, 0, 0xC3]);
+        put(0x1020, &[0x48, 0x8D, 0x0D, 0xE8, 0x0F, 0, 0, 0xC3]);
+        put(0x1030, &[0x48, 0x8B, 0x05, 0xD9, 0x0F, 0, 0, 0xC3]);
+        put(0x2000, &[0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7]);
+        put(0x2010, &[0xEE; 16]);
+        put(0x2100, &(base as u64 + 0x2800).to_le_bytes());
+        for (i, v) in [0x1000u32, 0x1008, 0, 0x1010, 0x101B, 0].into_iter().enumerate() {
+            put(0x3000 + 4 * i, &v.to_le_bytes());
+        }
+        put(0x3100, &0x2000u32.to_le_bytes());
+        put(0x3104, &12u32.to_le_bytes());
+        put(0x3108, &[0x00, 0xA1, 0, 0]);
+        base
+    }
+
+    fn write(at: usize, v: &[u8]) {
+        // SAFETY: inside an image of `image`.
+        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), at as *mut u8, v.len()) };
+    }
+
+    const TABLE: Moved = Moved { rva: 0x2000, len: 16, room: 64, sites: 3, extra: &[], fields: &[] };
+
+    #[test]
+    fn the_range_that_holds_an_offset() {
+        let ranges = [(0x100, 0x10, 1), (0x200, 1, 0), (0x300, 0x100, 2)];
+        assert_eq!(holder(&ranges, 0xFF), None);
+        assert_eq!(holder(&ranges, 0x100), Some(1));
+        assert_eq!(holder(&ranges, 0x10F), Some(1));
+        assert_eq!(holder(&ranges, 0x110), None);
+        assert_eq!(holder(&ranges, 0x200), Some(0));
+        assert_eq!(holder(&ranges, 0x201), None);
+        assert_eq!(holder(&ranges, 0x3FF), Some(2));
+        assert_eq!(holder(&ranges, 0x400), None);
+        assert_eq!(holder(&ranges, u32::MAX), None);
+        assert_eq!(holder(&[], 0), None);
+    }
+
+    #[test]
+    fn every_reference_of_the_code_is_found() {
+        let base = image();
+        // SAFETY: an image laid out as mapped.
+        let (sites, lowest, highest, code) = unsafe { search(base, &[TABLE]) }.unwrap();
+        let fields: Vec<(u32, usize)> = sites.iter().map(|s| (s.field, s.range)).collect();
+        assert_eq!(fields, [(0x1003, 0), (0x1012, 0), (0x1023, 0)]);
+        assert_eq!((lowest, highest), (0x2000, 0x2010));
+        assert_eq!(code, [0x1000..0x1200]);
+        // SAFETY: as above.
+        let nothing = unsafe { search(base, &[]) }.unwrap();
+        assert!(nothing.0.is_empty());
+    }
+
+    #[test]
+    fn another_count_of_references_moves_nothing() {
+        let base = image();
+        // SAFETY: an image laid out as mapped.
+        let found = unsafe { search(base, &[Moved { sites: 2, ..TABLE }]) };
+        assert!(matches!(found, Err(MoveError::Sites(0, 0x2000, 3, 2))));
+        // SAFETY: as above.
+        assert!(matches!(unsafe { move_data(base, &[Moved { sites: 4, ..TABLE }]) }, Err(MoveError::Sites(..))));
+        // SAFETY: the image's code.
+        assert_eq!(unsafe { ((base + 0x1003) as *const u32).read_unaligned() }, 0x1001);
+    }
+
+    #[test]
+    fn a_range_something_else_can_reach_is_not_moved() {
+        let base = image();
+        write(base + 0x2100, &(base as u64 + 0x200F).to_le_bytes());
+        // SAFETY: an image laid out as mapped.
+        assert!(matches!(unsafe { search(base, &[TABLE]) }, Err(MoveError::Pointer(0x2100, 0))));
+        write(base + 0x2100, &(base as u64 + 0x2010).to_le_bytes());
+        // `mov rax, [rcx + 0x2004]`: the table's offset from the image base.
+        write(base + 0x1040, &[0x48, 0x8B, 0x81, 0x04, 0x20, 0, 0, 0xC3]);
+        // SAFETY: as above.
+        assert!(matches!(unsafe { search(base, &[TABLE]) }, Err(MoveError::ImageRelative(0x1040, 0))));
+    }
+
+    #[test]
+    fn references_from_outside_a_range_are_the_caller_s_to_name() {
+        let base = image();
+        write(base + 0x1040, &[0x48, 0x8B, 0x84, 0xC8, 0x10, 0x20, 0, 0, 0xC3]); // mov rax, [rax + rcx*8 + 0x2010]
+        let named = Moved { extra: &[0x1030], fields: &[(0x1044, 0x2010)], ..TABLE };
+        // SAFETY: an image laid out as mapped.
+        let (sites, ..) = unsafe { search(base, &[named]) }.unwrap();
+        let fields: Vec<u32> = sites.iter().map(|s| s.field).collect();
+        assert_eq!(fields, [0x1003, 0x1012, 0x1023, 0x1033, 0x1044]);
+        // SAFETY: as above.
+        unsafe {
+            assert!(matches!(search(base, &[Moved { extra: &[0x1007], ..TABLE }]), Err(MoveError::Extra(0x1007, 0))));
+            assert!(matches!(search(base, &[Moved { fields: &[(0x1044, 0x2018)], ..TABLE }]), Err(MoveError::Extra(0x1044, 0))));
+        }
+    }
+
+    #[test]
+    fn moved_data_is_what_the_code_reads_and_writes() {
+        let base = image();
+        // SAFETY: an image laid out as mapped, whose code nothing runs.
+        let homes = unsafe { move_data(base, &[TABLE]) }.unwrap();
+        let home = homes[0];
+        assert_eq!(home & 63, 0x2000 & 63);
+        assert!(home.abs_diff(base) < 1 << 31);
+        // SAFETY: the block holds the table's 16 bytes and zeroes up to 64.
+        let block = unsafe { std::slice::from_raw_parts(home as *const u8, 64) };
+        assert_eq!(block[..16], [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7]);
+        assert!(block[16..].iter().all(|&b| b == 0));
+        // The three instructions address the block now; the fourth still
+        // reads what lies behind the table in the image.
+        // SAFETY: functions of the image that take nothing.
+        unsafe {
+            let read: extern "system" fn() -> u64 = std::mem::transmute(base + 0x1000);
+            assert_eq!(read(), 0xB7B6_B5B4_B3B2_B1B0);
+            ((home + 8) as *mut u64).write(0x1234);
+            assert_eq!(read(), 0x1234);
+            let store: extern "system" fn() = std::mem::transmute(base + 0x1010);
+            store();
+            assert_eq!((home as *const u32).read(), 1);
+            assert_eq!(((base + 0x2000) as *const u32).read(), 0xA3A2_A1A0);
+            let address: extern "system" fn() -> u64 = std::mem::transmute(base + 0x1020);
+            let _ = address();
+            let behind: extern "system" fn() -> u64 = std::mem::transmute(base + 0x1030);
+            assert_eq!(behind(), 0xEEEE_EEEE_EEEE_EEEE);
+        }
+    }
+
+    #[test]
+    fn functions_end_where_the_table_or_their_first_return_says() {
+        let base = image();
+        // SAFETY: an image laid out as mapped.
+        let ends = unsafe { function_ends(base, &[0x1000, 0x1010, 0x1020, 0x1014, 0x100C, 0x1038]) };
+        assert_eq!(ends, [Some(0x1008), Some(0x101B), Some(0x1028), None, None, None]);
+        write(base, b"ZM");
+        // SAFETY: as above.
+        assert_eq!(unsafe { function_ends(base, &[0x1000]) }, [None]);
+        // SAFETY: as above.
+        assert!(matches!(unsafe { search(base, &[TABLE]) }, Err(MoveError::Headers)));
+    }
+}

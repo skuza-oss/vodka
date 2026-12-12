@@ -366,3 +366,186 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
+
+    /// A page of code standing for a title's, far from our own: `code` at
+    /// its start, executable.
+    fn title_code(code: &[u8]) -> usize {
+        // SAFETY: a fresh allocation of ours, filled with `code`.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            let mut old = 0;
+            assert_ne!(VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut old), 0);
+            page
+        }
+    }
+
+    fn protection(at: usize) -> u32 {
+        use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+        // SAFETY: asks about an address into a local.
+        unsafe {
+            let mut m: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            assert_ne!(VirtualQuery(at as *const _, &mut m, size_of_val(&m)), 0);
+            m.Protect
+        }
+    }
+
+    /// `fn(x: u32) -> u32`: the word at +0x40 of its page plus `x`. Its first
+    /// instruction is RIP-relative: `lea rax, [rip + 0x39]`.
+    const ADD_TABLE: [u8; 12] = [0x48, 0x8D, 0x05, 0x39, 0, 0, 0, 0x8B, 0x00, 0x01, 0xC8, 0xC3];
+
+    fn add_table(word: u32) -> usize {
+        let mut code = [0u8; 0x44];
+        code[..12].copy_from_slice(&ADD_TABLE);
+        code[0x40..].copy_from_slice(&word.to_le_bytes());
+        title_code(&code)
+    }
+
+    type F = extern "system" fn(u32) -> u32;
+    fn f(at: usize) -> F {
+        // SAFETY: the tests' functions take and return a u32.
+        unsafe { std::mem::transmute(at) }
+    }
+
+    static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn hook(x: u32) -> u32 {
+        f(ORIGINAL.load(Ordering::Acquire))(x) + 1000
+    }
+    extern "system" fn other(x: u32) -> u32 {
+        x * 2
+    }
+
+    #[test]
+    fn a_detoured_function_runs_the_hook_and_stays_callable() {
+        let target = add_table(300);
+        assert_eq!(f(target)(7), 307);
+        // SAFETY: the function above; its first instruction is 7 bytes with
+        // a RIP-relative field at 3, and nothing else runs it.
+        unsafe { detour(target, &ADD_TABLE[..7], &[3], hook as *const () as usize, &ORIGINAL) }.unwrap();
+        assert_eq!(f(target)(7), 1307);
+        // The copy still reads the table where it is.
+        assert_eq!(f(ORIGINAL.load(Ordering::Acquire))(7), 307);
+        assert_eq!(protection(target), PAGE_EXECUTE_READ);
+        // SAFETY: the function's first bytes.
+        let entry = unsafe { std::slice::from_raw_parts(target as *const u8, 12) };
+        assert_eq!(entry[0], 0xE9);
+        assert_eq!(entry[5..7], [0xCC, 0xCC]);
+        assert_eq!(entry[7..], ADD_TABLE[7..]);
+    }
+
+    #[test]
+    fn a_detour_is_refused_before_anything_is_written() {
+        let target = add_table(1);
+        let original = AtomicUsize::new(0);
+        let hook = hook as *const () as usize;
+        // SAFETY: nothing is written on these errors.
+        unsafe {
+            assert!(matches!(detour(target, &ADD_TABLE[..4], &[], hook, &original), Err(DetourError::Length(4))));
+            assert!(matches!(detour(target, &[0x90; 20], &[], hook, &original), Err(DetourError::Length(20))));
+            assert!(matches!(detour(target, &ADD_TABLE[..7], &[4], hook, &original), Err(DetourError::Displacement(4))));
+            let mut wrong = ADD_TABLE;
+            wrong[1] = 0x8B;
+            assert!(matches!(detour(target, &wrong[..7], &[3], hook, &original), Err(DetourError::OtherCode(_))));
+            assert_eq!(std::slice::from_raw_parts(target as *const u8, 12), ADD_TABLE);
+        }
+        assert_eq!(original.load(Ordering::Relaxed), 0);
+        assert_eq!(f(target)(1), 2);
+    }
+
+    #[test]
+    fn a_replaced_function_is_the_hook() {
+        let target = add_table(5);
+        // SAFETY: the function above, which nothing else runs.
+        unsafe {
+            assert!(matches!(replace(target, &ADD_TABLE[..3], other as *const () as usize), Err(DetourError::Length(3))));
+            assert!(matches!(replace(target, &[0x90; 7], other as *const () as usize), Err(DetourError::OtherCode(_))));
+            replace(target, &ADD_TABLE[..7], other as *const () as usize).unwrap();
+        }
+        assert_eq!(f(target)(21), 42);
+        assert_eq!(protection(target), PAGE_EXECUTE_READ);
+    }
+
+    /// `sub rsp, 0x28; call +5; add rsp, 0x28; ret; nop; mov eax, ecx; ret`:
+    /// a function that calls the identity behind it.
+    const CALLER: [u8; 18] =
+        [0x48, 0x83, 0xEC, 0x28, 0xE8, 0x06, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0x90, 0x89, 0xC8, 0xC3];
+
+    #[test]
+    fn a_call_site_calls_the_hook() {
+        let code = title_code(&CALLER);
+        assert_eq!(f(code)(21), 21);
+        let old: [u8; 5] = CALLER[4..9].try_into().unwrap();
+        // SAFETY: the call above, which nothing else runs.
+        unsafe {
+            assert!(matches!(call_site(code + 9, &[0x48, 0x83, 0xC4, 0x28, 0xC3], 0), Err(DetourError::OtherCode(_))));
+            assert!(matches!(call_site(code + 4, &[0xE8, 7, 0, 0, 0], 0), Err(DetourError::OtherCode(_))));
+            call_site(code + 4, &old, other as *const () as usize).unwrap();
+        }
+        assert_eq!(f(code)(21), 42);
+        assert_eq!(protection(code), PAGE_EXECUTE_READ);
+    }
+
+    #[test]
+    fn a_far_hook_is_reached_through_a_relay() {
+        // No hook lies at these addresses: only the displacements are read.
+        let target = title_code(&CALLER) + 4;
+        for hook in [target.wrapping_add(3 << 30), target.wrapping_sub(3 << 30)] {
+            let jump = reach(target, hook).unwrap();
+            let relay = (target + 5).wrapping_add_signed(jump as isize);
+            // SAFETY: a relay of a page of ours.
+            let bytes = unsafe { std::slice::from_raw_parts(relay as *const u8, JUMP_LEN) };
+            assert_eq!(bytes[..6], JUMP);
+            assert_eq!(bytes[6..], (hook as u64).to_le_bytes());
+        }
+        let near = target + 0x1000;
+        assert_eq!(reach(target, near).unwrap(), 0x1000 - 5);
+    }
+
+    #[test]
+    fn a_patch_replaces_only_the_code_it_was_written_for() {
+        let code = title_code(&CALLER);
+        // SAFETY: code of ours that nothing runs.
+        unsafe {
+            assert!(matches!(patch(code, &[], &[]), Err(DetourError::Length(0))));
+            assert!(matches!(patch(code, &CALLER[..4], &[0x90; 5]), Err(DetourError::Length(5))));
+            assert!(matches!(patch(code, &[0x90; 4], &[0x90; 4]), Err(DetourError::OtherCode(_))));
+            assert_eq!(std::slice::from_raw_parts(code as *const u8, 18), CALLER);
+            // The callee's `mov eax, ecx` becomes `xor eax, eax`.
+            patch(code + 15, &CALLER[15..17], &[0x31, 0xC0]).unwrap();
+        }
+        assert_eq!(f(code)(21), 0);
+        assert_eq!(protection(code), PAGE_EXECUTE_READ);
+    }
+
+    #[test]
+    fn a_stub_runs_in_place_of_the_instructions_it_covers() {
+        // `mov eax, ecx; add eax, 1; add eax, 2; ret`.
+        let body = [0x89, 0xC8, 0x83, 0xC0, 0x01, 0x83, 0xC0, 0x02, 0xC3];
+        let code = title_code(&body);
+        assert_eq!(f(code)(10), 13);
+        // `mov eax, ecx; add eax, 0x64; ret` for the first two instructions.
+        let stub = [0x89, 0xC8, 0x83, 0xC0, 0x64, 0xC3];
+        // SAFETY: the code above, which nothing else runs.
+        unsafe {
+            assert!(matches!(call_stub(code, &body[..2], &stub), Err(DetourError::Length(2))));
+            assert!(matches!(call_stub(code, &body[..5], &[0x90; SLOT + 1]), Err(DetourError::Length(_))));
+            call_stub(code, &body[..5], &stub).unwrap();
+        }
+        assert_eq!(f(code)(10), 112);
+    }
+
+    #[test]
+    fn near_data_is_in_reach_and_zeroed() {
+        let target = title_code(&[]);
+        let data = near_data(target, 0x3000).unwrap();
+        assert!(data.abs_diff(target) < 1 << 31);
+        // SAFETY: bytes of ours.
+        assert!(unsafe { std::slice::from_raw_parts(data as *const u8, 0x3000) }.iter().all(|&b| b == 0));
+    }
+}
