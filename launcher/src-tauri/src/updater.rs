@@ -488,7 +488,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let mut clean = PathBuf::new();
     for comp in path.components() {
         match comp {
-            Component::Normal(part) => clean.push(part),
+            Component::Normal(part) if portable_component(part.to_str()?) => clean.push(part),
             _ => return None,
         }
     }
@@ -504,6 +504,24 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
         ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
         _ => None,
     }
+}
+
+/// Whether Win32 opens `name` as the file of exactly that name. It drops a
+/// trailing dot or space, reads `:` as an alternate data stream and maps the
+/// reserved device names (with any extension) to devices, so such an entry
+/// would land on another file than the one that was checked.
+fn portable_component(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|d| stem.eq_ignore_ascii_case(d))
+        || (stem.len() == 4
+            && stem.is_ascii()
+            && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    !device
+        && !name.ends_with(['.', ' '])
+        && !name.contains(|c: char| c.is_control() || r#":*?"<>|"#.contains(c))
 }
 
 fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
@@ -929,6 +947,22 @@ mod tests {
         }
         assert_eq!(fs::read(&save_file).unwrap(), b"heat_haze=off\n");
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn release_entries_win32_would_rename_are_refused() {
+        for ok in ["vodka.exe", "scripts/a.lua", "scripts\\sub\\b.lua", "./licenses/MIT.txt", "shader-replace/0123456789abcdef.pixel.dxil", "scripts/console.lua", "scripts/a b.lua", "scripts/\u{e9}\u{e9}"] {
+            assert!(allowed_release_entry(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "scripts/.. /x", "scripts/x.lua.", "scripts/x.lua ", "scripts/sub./x", "scripts/sub /x",
+            "scripts/x.lua:stream", "scripts/C:x", "scripts/x.lua::$DATA",
+            "scripts/CON", "scripts/nul.lua", "scripts/COM1", "scripts/lpt9.txt", "scripts/aux/x.lua",
+            "scripts/prn .lua", "licenses/CONOUT$", "scripts/a?.lua", "scripts/a*.lua", "scripts/a|b", "scripts/a<b", "scripts/a\"b",
+            "scripts/a\u{1}b", "scripts/\u{e9}\u{e9}:", "scripts/../x", "/scripts/x", "scripts//x/", "scripts/...",
+        ] {
+            assert!(allowed_release_entry(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]
