@@ -1831,7 +1831,7 @@ function renderAppearanceSection(): string {
     </button>`
   }).join('')
 
-  const currentLang = config.language ?? 'en'
+  const currentLang = config.language ?? 'auto'
   const langSelectHtml = `
     <div class="select-wrap">
       <select id="launcher-language" class="select-native" data-launcher-language="1">
