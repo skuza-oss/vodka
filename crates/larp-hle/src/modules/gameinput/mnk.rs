@@ -28,6 +28,8 @@ use super::{
 use crate::native_actions::StickContext;
 use crate::vehicle::{AutoCenterMode, Seat};
 
+mod ime;
+
 /// The settings menu (F10) takes the input: the mouse rests and the cursor
 /// is left free. Set by the poll (`menu_input`).
 pub(super) static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -1110,8 +1112,8 @@ pub(crate) fn set_prompt_mode(mode: PromptMode) -> Result<PathBuf, String> {
 }
 
 /// Maps `bindings.ini` bindings to `PadControl` (first choice first) for
-/// `larp_game::prompts::use_bound_keys`. Right-stick directions are omitted
-/// so camera-look prompts keep the stick/mouse picture.
+/// `larp_game::prompts::use_bound_keys_source`, including keyboard stick
+/// directions. Mouse-only look keeps the original stick/mouse picture.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let Some(b) = load_bindings() else {
         return Vec::new();
@@ -1168,6 +1170,10 @@ fn bound_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         (C::LeftStickRight, axis(3)),
         (C::LeftStickDown, axis(4)),
         (C::LeftStickUp, axis(5)),
+        (C::RightStickLeft, axis(6)),
+        (C::RightStickRight, axis(7)),
+        (C::RightStickDown, axis(8)),
+        (C::RightStickUp, axis(9)),
     ]
 }
 
@@ -2004,6 +2010,7 @@ pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    ime::window_message(hwnd, message);
     if message == wm::WM_KILLFOCUS {
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
     } else if message == wm::WM_SETCURSOR && PAD_CURSOR_HIDDEN.load(Relaxed) {

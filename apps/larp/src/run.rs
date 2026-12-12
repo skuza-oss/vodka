@@ -174,7 +174,7 @@ pub fn run(
             },
         };
         if mnk::enabled() {
-            larp_game::prompts::use_bound_keys(mnk::bound_keys());
+            larp_game::prompts::use_bound_keys_source(mnk::bound_keys);
         }
         if let Some(b) = larp_game::identify(&hash) {
             match selected {
