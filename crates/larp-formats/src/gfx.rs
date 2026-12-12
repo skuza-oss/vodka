@@ -716,9 +716,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, Depth, END, Edge, Movie, PLACE_OBJECT,
-        PLACE_OBJECT_2, PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME,
-        SYMBOL_CLASS, ShapeBody, Sprite, SpriteCopy, Tag, names_movie, shape, tags,
+        Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, DO_ABC, Depth, END, EXPORT_ASSETS, Edge,
+        Movie, PLACE_OBJECT, PLACE_OBJECT_2, PLACE_OBJECT_3, Placement, Point, REMOVE_OBJECT_2,
+        SHOW_FRAME, SYMBOL_CLASS, ShapeBody, Sprite, SpriteCopy, Tag, names_movie, shape, tags,
     };
 
     fn tag(code: u16, body: &[u8]) -> Vec<u8> {
@@ -1033,6 +1033,89 @@ mod tests {
             assert_eq!(parsed.sprites(), None);
             assert_eq!(parsed.with_sprite_copies(&[copy], &[]), None);
         }
+    }
+
+    #[test]
+    fn a_sprite_copy_brings_its_shapes_under_new_ids_before_the_first_frame() {
+        let shape = tag(DEFINE_SHAPE_3, &[2, 0, 0xAA]);
+        // Shape 2 placed twice, at depths 1 and 2, then the first one moved.
+        let own = |shape: u8| {
+            [
+                tag(PLACE_OBJECT_2, &[0b10, 1, 0, shape, 0]),
+                tag(PLACE_OBJECT, &[shape, 0, 2, 0]),
+                tag(PLACE_OBJECT_2, &[0b101, 1, 0, 0]),
+                tag(END, &[]),
+            ]
+            .concat()
+        };
+        let sprite = tag(DEFINE_SPRITE, &[&[3, 0, 1, 0][..], &own(2)].concat());
+        let original = movie(&[
+            shape.clone(),
+            sprite.clone(),
+            tag(SHOW_FRAME, &[]),
+            tag(END, &[]),
+        ]);
+        let parsed = Movie::parse(&original).unwrap();
+        let copy = SpriteCopy {
+            from: &parsed,
+            sprite: 3,
+            class: b"icons.Copy".to_vec(),
+        };
+        let abc = [0xAB; 70];
+
+        let copied = parsed.with_sprite_copies(&[copy], &abc).unwrap();
+
+        // The shape is copied once as 4 and the sprite as 5, which the
+        // tables name; a body of 63 bytes or more has a long header.
+        let table = [&[1, 0, 5, 0][..], b"icons.Copy\0"].concat();
+        let expected = movie(&[
+            shape,
+            sprite,
+            tag(DEFINE_SHAPE_3, &[4, 0, 0xAA]),
+            tag(DEFINE_SPRITE, &[&[5, 0, 1, 0][..], &own(4)].concat()),
+            tag(EXPORT_ASSETS, &table),
+            long_tag(DO_ABC, &abc),
+            tag(SYMBOL_CLASS, &table),
+            tag(SHOW_FRAME, &[]),
+            tag(END, &[]),
+        ]);
+        assert_eq!(copied, expected);
+    }
+
+    #[test]
+    fn a_sprite_copy_of_anything_but_once_defined_shapes_is_refused() {
+        let sprite = |id: u8, own: Vec<u8>| {
+            let own = [own, tag(END, &[])].concat();
+            tag(DEFINE_SPRITE, &[&[id, 0, 1, 0][..], &own].concat())
+        };
+        let movie = movie(&[
+            tag(DEFINE_SHAPE_3, &[2, 0, 0xAA]),
+            tag(DEFINE_SHAPE_3, &[7, 0]),
+            tag(DEFINE_SHAPE_3, &[7, 0]),
+            // Places a sprite, a shape defined twice, and with PlaceObject3.
+            sprite(3, tag(PLACE_OBJECT_2, &[0b10, 1, 0, 6, 0])),
+            sprite(4, tag(PLACE_OBJECT_2, &[0b10, 1, 0, 7, 0])),
+            sprite(5, tag(PLACE_OBJECT_3, &[0b10, 0, 1, 0, 2, 0])),
+            sprite(6, tag(PLACE_OBJECT_2, &[0b10, 1, 0, 2, 0])),
+            tag(END, &[]),
+        ]);
+        let parsed = Movie::parse(&movie).unwrap();
+        let copied = |sprite, class: &[u8]| {
+            let copy = SpriteCopy {
+                from: &parsed,
+                sprite,
+                class: class.to_vec(),
+            };
+            parsed.with_sprite_copies(&[copy], &[])
+        };
+
+        assert!(copied(6, b"icons.Copy").is_some());
+        assert_eq!(copied(3, b"icons.Copy"), None);
+        assert_eq!(copied(4, b"icons.Copy"), None);
+        assert_eq!(copied(5, b"icons.Copy"), None);
+        // No such sprite; a class name that would end its table entry early.
+        assert_eq!(copied(8, b"icons.Copy"), None);
+        assert_eq!(copied(6, b"icons\0Copy"), None);
     }
 
     #[test]
