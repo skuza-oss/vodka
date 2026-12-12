@@ -52,7 +52,9 @@ $ErrorActionPreference = 'Stop'
 if ($pushed -ne 0) { throw "git push failed ($pushed)" }
 
 # Title and notes from the GitHub release.
-$gh = gh release view $Tag -R skuza-oss/vodka --json name,body | ConvertFrom-Json
+$ghJson = gh release view $Tag -R skuza-oss/vodka --json name,body
+if ($LASTEXITCODE -ne 0 -or -not $ghJson) { throw "Could not read the GitHub release $Tag (gh exit $LASTEXITCODE)." }
+$gh = $ghJson | ConvertFrom-Json
 
 $release = $null
 try { $release = Invoke-RestMethod -Headers $headers "$api/releases/tags/$Tag" } catch { }
