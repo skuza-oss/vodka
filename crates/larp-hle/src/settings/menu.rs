@@ -1,4 +1,4 @@
-//! The settings menu over the game: toggled with F10, driven by a pad's
+//! The settings menu over the game: toggled with F10 or a controller chord, driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
@@ -132,7 +132,7 @@ pub(super) struct Menu {
 /// at the launch alone.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch())
+        .filter(|&i| s.opts[i].def.page == PAGES[page] && !s.opts[i].def.at_launch() && !s.opts[i].def.ini_only())
         .collect()
 }
 
@@ -144,13 +144,12 @@ fn pick(index: usize) -> Pick {
     index.checked_sub(1)
 }
 
-/// Whether the menu leaves out choice `index` (as [`index`] counts) of
-/// `def`: Native / DLAA on a Series S, where the title asserts at a native
-/// render size (`larp_gpu::dlss` answers it as Quality there anyway).
+/// Hide Native when the active profile, output or backend cannot use it.
+/// Recheck on confirmation too, in case the backend changed while editing.
 fn hidden(def: &larp_game::settings::Setting, index: usize) -> bool {
     matches!(def.target, Target::UpscalerScale)
-        && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
-        && larp_gpu::console::current() == larp_gpu::console::Console::SeriesS
+        && pick(index).is_some_and(|i| def.choices[i].value == 1.0)
+        && !larp_gpu::dlss::native_available()
 }
 
 /// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
@@ -180,15 +179,21 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return false;
     };
 
+    // A controller toggle has no raw virtual key. Let it close the menu
+    // during capture and while waiting for a new binding to be released.
+    if s.menu.open
+        && (s.menu.rebind.is_some() || s.menu.rebind_swallow)
+        && held & !s.menu.held & TOGGLE != 0
+    {
+        close(s);
+        s.menu.held = held;
+        return true;
+    }
+
     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
     if s.menu.open
         && let Some(mut rb) = s.menu.rebind
     {
-        if held & !s.menu.held & TOGGLE != 0 {
-            close(s);
-            s.menu.held = held;
-            return true;
-        }
         if rb.wait_release {
             mnk::set_capturing_rebind(false);
             let _ = mnk::take_rebind_mouse_vk();
@@ -568,7 +573,17 @@ fn act_on(s: &mut State, act: u32) {
                     "Fixed by {var} in the environment: not changed here."
                 ))
             }
-            None => s.menu.edit = Some(index(s.opts[o].wanted)),
+            None => {
+                let opt = &s.opts[o];
+                let current = index(opt.wanted);
+                // A saved Native may have come from a different profile.
+                // Open on the effective choice without overwriting the file.
+                s.menu.edit = Some(if hidden(opt.def, current) {
+                    index(opt.def.choices.iter().position(|c| c.text == "quality"))
+                } else {
+                    current
+                });
+            }
         }
     } else if act & BACK != 0 {
         close(s);
@@ -920,7 +935,11 @@ fn show(s: &State) {
             (Some((text, _)), Some(var)) => (
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,
-                String::new(),
+                if o.def.target == Target::UpscalerScale {
+                    super::ours_status(o.def.target)
+                } else {
+                    String::new()
+                },
             ),
             _ => {
                 let when = o.when(s.live);
