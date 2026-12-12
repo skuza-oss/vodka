@@ -655,6 +655,8 @@ export default {
   "Perf": "성능",
   "Performance": "성능",
   "Performance Overlay": "성능 오버레이",
+  "Performance overlay size": "성능 오버레이 크기",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "F9 성능 오버레이의 크기입니다. 작을수록 HUD를 덜 가립니다.",
   "Pick folder": "폴더 선택",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.": "게임 프레임 사이에 1–3장의 프레임을 생성합니다 (2×–4×; FSR은 2×). DLSS, FSR 또는 XeSS 업스케일링이 필요합니다.",
   "Pipelines": "파이프라인",

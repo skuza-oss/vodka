@@ -644,6 +644,8 @@ export default {
   "Perf": "性能",
   "Performance": "性能",
   "Performance Overlay": "性能监控面板",
+  "Performance overlay size": "性能监控面板大小",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "F9 性能监控面板的大小。越小，遮挡的游戏界面越少。",
   "Pick folder": "选择文件夹",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.": "在游戏渲染帧之间插入 1 至 3 帧（2× 至 4×，FSR 插入 1 帧）。需要启用 DLSS 或 FSR 超分辨率。",
   "Pipelines": "管线",

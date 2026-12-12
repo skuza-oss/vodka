@@ -677,6 +677,8 @@ export default {
   "Perf": "Производ.",
   "Performance": "Производительность",
   "Performance Overlay": "Панель производительности",
+  "Performance overlay size": "Размер панели производительности",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "Размер панели производительности F9. Чем она меньше, тем меньше закрывает интерфейс.",
   "Pick folder": "Выберите папку",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR is 2x; XeSS is 2x on NVIDIA/AMD and up to 4x on Intel Arc). Needs DLSS, FSR or XeSS upscaling.": "Добавляет от одного до трёх кадров между кадрами игры (2×–4×). FSR поддерживает 2×, XeSS — 2× на NVIDIA и AMD и до 4× на Intel Arc. Требуется масштабирование DLSS, FSR или XeSS.",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.": "Добавляет от одного до трёх кадров между кадрами игры (2×–4×, FSR добавляет один). Требуется масштабирование DLSS или FSR.",

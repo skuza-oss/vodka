@@ -521,6 +521,8 @@ export default {
   "Perf": "Prest.",
   "Performance": "Prestazioni",
   "Performance Overlay": "Overlay prestazioni",
+  "Performance overlay size": "Dimensione overlay prestazioni",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "Dimensione dell’overlay prestazioni (F9). Più piccolo copre meno l’HUD.",
   "Pick folder": "Scegli cartella",
   "Pipelines": "Pipeline",
   "Play": "Gioca",

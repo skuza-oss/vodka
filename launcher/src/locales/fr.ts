@@ -676,6 +676,8 @@ export default {
   "Perf": "Performances",
   "Performance": "Performances",
   "Performance Overlay": "Affichage des performances",
+  "Performance overlay size": "Taille de l’affichage des performances",
+  "Size of the F9 performance overlay. Smaller covers less of the HUD.": "Taille de l’affichage des performances (F9). Plus petit, il cache moins le HUD.",
   "Pick folder": "Choisir un dossier",
   "Pictures generated between the title's frames: one, two or three to each (2x to 4x; FSR makes one). Needs DLSS or FSR upscaling.": "Images générées entre celles du jeu : une, deux ou trois pour chacune (2x à 4x ; FSR en génère une). Nécessite la mise à l’échelle DLSS ou FSR.",
   "Pipelines": "Pipelines",
