@@ -231,6 +231,26 @@ pub(crate) fn label(text: String) {
     LABEL.with(|l| *l.borrow_mut() = text);
 }
 
+/// Blobs whose loading faulted in the AMD compiler this run
+/// (`make::compiler_guard`): their pipelines are made without them.
+static FORGOTTEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Drops the cached blob `name`: out of the index, and never read again this
+/// run, so the pipeline is made from its shaders and its entry replaced.
+pub(super) fn forget_faulted(name: &str) {
+    invalidate_indexed(name);
+    FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(name.to_owned());
+}
+
+fn forgotten(name: &str) -> bool {
+    FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(name))
+}
+
+/// A guarded driver call never returns to drop its diagnostic entry.
+pub(super) fn remove_calls(thread: u32) {
+    CALLS.lock().unwrap_or_else(|e| e.into_inner()).retain(|call| call.0 != thread);
+}
+
 /// The pipeline this thread is making ([`label`]).
 fn label_now() -> String {
     LABEL.with(|l| l.borrow().clone())
@@ -638,12 +658,13 @@ pub(crate) fn pipeline(
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
-    let (found, replace) = match read(name) {
+    let cached = if forgotten(name) { Found::Absent } else { read(name) };
+    let (found, replace) = match cached {
         Found::Blob(blob) => {
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                super::make::compiler_guard::driver_load(name, || create(Some(&blob)))
             };
             match made {
                 Ok(pso) => {
@@ -695,7 +716,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        super::make::compiler_guard::driver_call(|| create(None))?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
@@ -1167,6 +1188,15 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_faulted_blob_is_not_read_again_this_run() {
+        let name = "00000000000000000000000000000000faulted";
+        assert!(!super::forgotten(name));
+        super::forget_faulted(name);
+        assert!(super::forgotten(name));
+        assert!(!super::forgotten("another"));
+    }
+
     use super::*;
 
     #[test]
