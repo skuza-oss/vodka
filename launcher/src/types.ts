@@ -91,6 +91,7 @@ export interface Bootstrap {
   config: Config
   configPath: string
   defaultLaunch: LaunchOptions
+  singleKeyActions: string[]
   definitions: Definition[]
   notice: string | null
 }
