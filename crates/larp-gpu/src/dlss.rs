@@ -579,6 +579,7 @@ impl Map {
 /// The core's functions and what init gave.
 pub(crate) struct Ngx {
     pub(crate) allocate: GetParams,
+    pub(crate) capability: GetParams,
     pub(crate) destroy: DestroyParams,
     pub(crate) create: CreateFeature,
     pub(crate) evaluate: EvaluateFeature,
@@ -596,6 +597,7 @@ unsafe impl Sync for Ngx {}
 
 static NGX: OnceLock<Ngx> = OnceLock::new();
 
+/// NGX's core, once [`prepare`] has made it ready.
 pub(crate) fn ngx() -> Option<&'static Ngx> {
     NGX.get()
 }
@@ -623,6 +625,15 @@ pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
 /// A UTF-16 string, terminated.
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// The folder `LARP_DLSS_NR_PATH` names (DLSS 5 Neural Rendering's runtime,
+/// `crate::dlssnr`: the DLL or its folder), if set.
+fn nr_folder() -> Option<String> {
+    let named = std::env::var("LARP_DLSS_NR_PATH").ok().filter(|p| !p.trim().is_empty())?;
+    let path = std::path::Path::new(named.trim());
+    let folder = if path.is_file() { path.parent()? } else { path };
+    Some(folder.to_string_lossy().into_owned())
 }
 
 /// The folders the registry names for NGX's core, in the order NVIDIA's
@@ -799,13 +810,16 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder (plus any Reflex 2 latewarp folder), searched after the program's own.
+    // The model's folder, searched after the program's own; DLSS 5 Neural
+    // Rendering's, where NGX finds its runtime to report Feature 18; and any
+    // Reflex 2 latewarp folder.
     let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     let mut search_dirs: Vec<String> = Vec::new();
     if let Some(ref p) = model {
         search_dirs.push(p.clone());
     }
     for extra in [
+        nr_folder(),
         std::env::var("LARP_LATEWARP_PATH").ok(),
         std::env::var("LARP_STREAMLINE_DIR").ok(),
         crate::framewarp::latewarp_search_dir(),
@@ -884,6 +898,7 @@ pub fn prepare() -> Result<String, String> {
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         allocate,
+        capability: get_capability,
         destroy,
         create,
         evaluate,
