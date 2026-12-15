@@ -133,10 +133,19 @@ pub(crate) fn base_dir(
 }
 
 pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
-    let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-    [root.join("shader-replace"), source_shaders]
-        .into_iter()
-        .find(|p| p.is_dir())
+    let packaged = root.join("shader-replace");
+    if packaged.is_dir() {
+        return Some(packaged);
+    }
+    // The source folder contains HLSL, not the compiled DXIL pack. It is a
+    // convenient fallback for debug development, but silently selecting it in
+    // a release build leaves the game with zero usable replacements.
+    if cfg!(debug_assertions) {
+        let source_shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+        source_shaders.is_dir().then_some(source_shaders)
+    } else {
+        None
+    }
 }
 
 pub(crate) use crate::config::validate_path as check_path;
