@@ -603,6 +603,8 @@ static FAILED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static NO_INPUTS: AtomicU64 = AtomicU64::new(0);
 static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
 static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
+/// Title frames with inputs presented as they are by [`start_held`].
+static HELD_AT_START: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static LATE: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -1428,6 +1430,104 @@ impl Presenting {
     }
 }
 
+/// Frames without the title's inputs (a menu, a loading screen) after which the next frames
+/// with inputs are held back again by [`start_held`].
+const HOLD_GAP: u64 = 30;
+
+/// Where [`start_held`] stands: frames without inputs in a row, and frames with inputs still
+/// to hold back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hold {
+    gap: u64,
+    left: u64,
+}
+
+impl Hold {
+    /// Before the first frame: as after a long stretch without inputs.
+    const START: Hold = Hold { gap: HOLD_GAP + 1, left: 0 };
+
+    /// One title frame, with inputs or not: whether it is held back. A frame with inputs after
+    /// more than [`HOLD_GAP`] frames without starts a hold of `frames` frames with inputs.
+    fn step(&mut self, inputs: bool, frames: u64) -> bool {
+        if !inputs {
+            self.gap = self.gap.saturating_add(1);
+            return false;
+        }
+        if self.gap > HOLD_GAP {
+            self.left = frames;
+        }
+        self.gap = 0;
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+
+    /// A title frame presented with frame generation off: no hold runs on, and none starts
+    /// when it is turned on later in the world (only after a new stretch without inputs).
+    fn off(&mut self) {
+        *self = Hold { gap: 0, left: 0 };
+    }
+}
+
+/// `LARP_FSR_FG_HOLD_FRAMES`: a number of frames, `0` off; anything else (or unset) is the
+/// default, 120 on an AMD host and 0 elsewhere.
+fn hold_frames(asked: Option<&str>, amd: bool) -> u64 {
+    asked.and_then(|v| v.trim().parse().ok()).unwrap_or(if amd { 120 } else { 0 })
+}
+
+static HOLD_STATE: Mutex<Hold> = Mutex::new(Hold::START);
+
+/// The `LARP_FSR_FG_HOLD_FRAMES` frame count, read once.
+fn start_hold_frames() -> u64 {
+    static FRAMES: OnceLock<u64> = OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        hold_frames(std::env::var("LARP_FSR_FG_HOLD_FRAMES").ok().as_deref(), larp_shader::emit::host_is_amd())
+    })
+}
+
+/// A title frame presented with frame generation off ([`Hold::off`]).
+fn start_hold_off() {
+    if start_hold_frames() > 0 {
+        HOLD_STATE.lock().unwrap_or_else(|e| e.into_inner()).off();
+    }
+}
+
+/// Whether FSR frame generation stands aside on this title frame (`inputs`: the frame has
+/// the upscaler's inputs) because the world has only just started to draw: the first
+/// `LARP_FSR_FG_HOLD_FRAMES` frames with inputs after start or a loading screen.
+///
+/// On Radeon (RX 6700 XT, 6650 XT, 9070 XT; #2775, #2977, #2750) the device hung
+/// (`DXGI_ERROR_DEVICE_HUNG`) within ~40 ms of the first world frame when frame generation
+/// was on from the start: its context was made inside that frame's long stall (`dlssfg_ms`
+/// ~110, `thin_wait_ms` 500-630), the frame in which the title's first ray-tracing structures
+/// are built and traced. With frame generation turned on later in the layer's menu, the same
+/// context (same version, sizes and flags) runs without a hang. Holding it back for the first
+/// frames does the same by itself: the frames are presented as they are, then the context
+/// is made and generation starts.
+fn start_held(inputs: bool) -> bool {
+    let frames = start_hold_frames();
+    if frames == 0 {
+        return false;
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            frames,
+            "FSR frame generation: held back for the first frames of the world after start or a loading \
+             screen (LARP_FSR_FG_HOLD_FRAMES=0 turns this off)"
+        );
+    });
+    let mut state = HOLD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let was = state.left;
+    let held = state.step(inputs, frames);
+    if held && was == 0 {
+        tracing::info!(frames, "FSR frame generation: held back while the world starts to draw");
+    }
+    held
+}
+
 /// Makes FSR's context for `made`.
 fn make_feature(made: Made) -> Option<Feature> {
     let _zone = larp_tracy::zone!("frame generation: make the feature");
@@ -1606,6 +1706,8 @@ pub(crate) fn present(
     let mut presenting = held(&PRESENTING);
     if target.1 == 0 && generated_each() == 0 {
         drop_finished(&mut presenting);
+        // Turned on later in the world, frame generation is not held back (#3140).
+        start_hold_off();
         return false;
     }
     let _zone = larp_tracy::zone!("frame generation: present");
@@ -1644,10 +1746,16 @@ pub(crate) fn present(
         p.earlier = None;
         false
     };
+    // The first world frames after a stretch without inputs (start, loading screen): no
+    // context is made and nothing is generated yet (`LARP_FSR_FG_HOLD_FRAMES`).
+    let hold = start_held(inputs.is_some());
     if plain {
         return aside(p, &STEPPED_ASIDE);
     }
     let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+    if hold {
+        return aside(p, &HELD_AT_START);
+    }
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -2694,5 +2802,80 @@ mod tests {
         in_flight.pop();
         assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
         assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
+    }
+}
+
+#[cfg(test)]
+mod start_hold_tests {
+    use super::{HOLD_GAP, Hold, hold_frames};
+
+    /// Runs [`Hold::step`] over frames (`true`: with inputs), returning which were held.
+    fn run(frames: impl IntoIterator<Item = bool>, n: u64) -> Vec<bool> {
+        let mut hold = Hold::START;
+        frames.into_iter().map(|inputs| hold.step(inputs, n)).collect()
+    }
+
+    #[test]
+    fn frames_with_generation_off_start_no_hold_when_it_is_turned_on() {
+        let mut hold = Hold::START;
+        for _ in 0..10 {
+            hold.off();
+        }
+        assert!(!hold.step(true, 120), "turned on in the world: not held");
+        // A loading screen after that holds again.
+        for _ in 0..=HOLD_GAP {
+            assert!(!hold.step(false, 120));
+        }
+        assert!(hold.step(true, 120));
+    }
+
+    #[test]
+    fn the_first_n_frames_with_inputs_are_held() {
+        let menu = std::iter::repeat_n(false, 200);
+        let world = std::iter::repeat_n(true, 300);
+        let r = run(menu.chain(world), 120);
+        assert!(r[..200].iter().all(|&h| !h), "frames without inputs are never held");
+        assert!(r[200..320].iter().all(|&h| h));
+        assert!(r[320..].iter().all(|&h| !h));
+    }
+
+    #[test]
+    fn held_from_the_very_first_frame_without_a_menu_before() {
+        let r = run(std::iter::repeat_n(true, 10), 4);
+        assert_eq!(r, [true, true, true, true, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_short_gap_does_not_hold_again() {
+        let frames = std::iter::repeat_n(true, 20)
+            .chain(std::iter::repeat_n(false, HOLD_GAP as usize))
+            .chain(std::iter::repeat_n(true, 20));
+        assert_eq!(run(frames, 5).iter().filter(|&&h| h).count(), 5);
+    }
+
+    #[test]
+    fn a_loading_screen_holds_again() {
+        let frames = std::iter::repeat_n(true, 20)
+            .chain(std::iter::repeat_n(false, HOLD_GAP as usize + 1))
+            .chain(std::iter::repeat_n(true, 20));
+        let r = run(frames, 5);
+        assert_eq!(r.iter().filter(|&&h| h).count(), 10);
+        let resumed = 20 + HOLD_GAP as usize + 1;
+        assert!(r[resumed..resumed + 5].iter().all(|&h| h));
+    }
+
+    #[test]
+    fn zero_frames_never_hold() {
+        assert!(run(std::iter::repeat_n(true, 50), 0).iter().all(|&h| !h));
+    }
+
+    #[test]
+    fn hold_frames_defaults_to_amd_only() {
+        assert_eq!(hold_frames(None, true), 120);
+        assert_eq!(hold_frames(None, false), 0);
+        assert_eq!(hold_frames(Some("0"), true), 0);
+        assert_eq!(hold_frames(Some(" 240 "), false), 240);
+        assert_eq!(hold_frames(Some("garbage"), true), 120);
+        assert_eq!(hold_frames(Some("-1"), false), 0);
     }
 }
