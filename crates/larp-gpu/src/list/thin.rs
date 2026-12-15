@@ -473,11 +473,45 @@ fn give_back_to(streams: Vec<Vec<u64>>, pool: &Mutex<Pool>) {
 struct ReadyQueue {
     queue: VecDeque<Arc<Recording>>,
     idle: usize,
+    serve_front: bool,
 }
 
 impl ReadyQueue {
     const fn new() -> Self {
-        Self { queue: VecDeque::new(), idle: 0 }
+        Self { queue: VecDeque::new(), idle: 0, serve_front: false }
+    }
+
+    // Outside a submission, let a long backlog start while other workers
+    // drain short lists. Bound the scan under READY and take the oldest
+    // item on the next ordinary pick. Never acquire a recording lock here.
+    fn pick(&mut self, submitting: bool, by_size: bool, early_large: bool) -> Option<Arc<Recording>> {
+        if submitting || !early_large || !by_size {
+            return take_ready(&mut self.queue, submitting, by_size);
+        }
+        if std::mem::take(&mut self.serve_front) || self.queue.len() < 2 {
+            return self.queue.pop_front();
+        }
+        let mut best = 0;
+        let mut threshold = (4 * CHUNK) as u64;
+        for (i, r) in self.queue.iter().take(8).enumerate() {
+            if r.required.load(Acquire) || r.waiters.load(Acquire) != 0 {
+                return self.queue.pop_front();
+            }
+            let words = r.handed_words.load(Relaxed).saturating_sub(r.translated_words.load(Relaxed));
+            if i == 0 {
+                threshold = threshold.max(words.saturating_mul(2));
+            } else if words >= threshold && !r.abandoned.load(Acquire) {
+                best = i;
+                threshold = words.saturating_add(1);
+            }
+        }
+        if best == 0 {
+            return self.queue.pop_front();
+        }
+        self.serve_front = true;
+        let picked = self.queue.remove(best)?;
+        picked.early_pick.store(true, Relaxed);
+        Some(picked)
     }
 }
 
@@ -485,7 +519,7 @@ impl ReadyQueue {
 static READY: Mutex<ReadyQueue> = Mutex::new(ReadyQueue::new());
 static WORK: Condvar = Condvar::new();
 
-// Ordinary hand-offs stay FIFO. When a blocking submission is waiting, a worker
+// Ordinary hand-offs default to FIFO. When a blocking submission is waiting, a worker
 // draining a non-required background list yields at the very next chunk boundary
 // (1 chunk) so required work never waits behind multi-chunk future-frame lists.
 const WORKER_QUANTUM: usize = 1;
@@ -873,6 +907,7 @@ pub(crate) struct Recording {
     done: AtomicBool,
     /// Set before submission closes this recording. A reset gets a fresh one.
     required: AtomicBool,
+    early_pick: AtomicBool,
     /// Number of threads currently waiting on [`Self::moved`]; avoids calling
     /// `Condvar::notify_all()` on every chunk when no submitter is waiting.
     waiters: std::sync::atomic::AtomicU32,
@@ -985,6 +1020,7 @@ impl Recording {
             }),
             done: AtomicBool::new(false),
             required: AtomicBool::new(false),
+            early_pick: AtomicBool::new(false),
             waiters: std::sync::atomic::AtomicU32::new(0),
             back_ptr: std::sync::atomic::AtomicUsize::new(0),
             moved: Condvar::new(),
@@ -1200,6 +1236,7 @@ impl Recording {
                     };
                     if let Some(t) = inner.trace_mut() {
                         tracing = true;
+                        t.early_pick = self.early_pick.load(Relaxed);
                         t.resume(std::time::Instant::now());
                     }
                     let existing_back = inner.back;
@@ -1339,6 +1376,7 @@ fn start() {
     let n = threads();
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
+    let early_large = std::env::var("LARP_THIN_EARLY_LARGE").as_deref() == Ok("1");
     let by_size = largest_first();
     for i in 0..n {
         let worker = move || {
@@ -1374,7 +1412,7 @@ fn start() {
                         ready = held(&READY);
                     }
                     loop {
-                        if let Some(r) = take_ready(&mut ready.queue, SUBMITTING.load(Acquire) != 0, by_size) {
+                        if let Some(r) = ready.pick(SUBMITTING.load(Acquire) != 0, by_size, early_large) {
                             break r;
                         }
                         ready.idle += 1;
@@ -1406,6 +1444,7 @@ fn start() {
         threads = n,
         early_priority = early_priority(),
         largest_first = by_size,
+        early_large,
         priority = prio_mode.label(),
         disable_throttling = prio_mode.disable_throttling(),
         cores = if fast_cores { "fast" } else { "all" },
@@ -2780,6 +2819,7 @@ mod scheduler_tests {
             let queue = Mutex::new(ReadyQueue {
                 queue: VecDeque::from([other.clone(), tie.clone(), small.clone(), big.clone()]),
                 idle: 4,
+                serve_front: false,
             });
             let (first, wake) = promote_pending(&mut pending, &queue, by_size);
             let first = first.unwrap();
@@ -2809,6 +2849,7 @@ mod scheduler_tests {
         let queue = Mutex::new(ReadyQueue {
             queue: VecDeque::from([tiny_one_chunk.clone(), heavy_one_chunk.clone(), multi_chunk.clone()]),
             idle: 1,
+            serve_front: false,
         });
         let (first, wake) = promote_pending(&mut pending, &queue, true);
         assert!(Arc::ptr_eq(&first.unwrap(), &multi_chunk));
@@ -2877,6 +2918,49 @@ mod scheduler_tests {
         // SAFETY: the scoped workers have joined. Reclaim the test fixture
         // here so the CPU-only list never enters the device recycling pool.
         unsafe { drop(Box::from_raw(back as *mut List)) };
+    }
+
+    #[test]
+    fn early_large_pick_is_bounded_stable_and_alternates_with_fifo() {
+        let mut ready = ReadyQueue::new();
+        let jobs: Vec<_> = (0..9).map(|_| job(false)).collect();
+        ready.queue.extend(jobs.iter().cloned());
+        let chunk = CHUNK as u64;
+        for (i, n) in [1, 2, 9, 5, 5, 3, 1, 1, 30].into_iter().enumerate() {
+            jobs[i].handed_words.store(n * chunk, Relaxed);
+        }
+        jobs[2].translated_words.store(8 * chunk, Relaxed);
+        // Skip the nearly finished list and break ties by age. The ninth
+        // element is outside the scan and must not displace the front next.
+        for i in [3, 0, 8, 1, 4, 2, 5, 6, 7] {
+            let next = ready.pick(false, true, true).unwrap();
+            assert!(Arc::ptr_eq(&next, &jobs[i]));
+        }
+        assert!(ready.queue.is_empty());
+        assert!(jobs[3].early_pick.load(Relaxed));
+        assert!(!jobs[0].early_pick.load(Relaxed));
+    }
+
+    #[test]
+    fn early_large_respects_submission_waiters_and_opt_out() {
+        for (submitting, by_size, enabled) in [(false, true, false), (false, false, true), (true, true, true)] {
+            let mut ready = ReadyQueue::new();
+            let [first, large, urgent] = [job(false), job(false), job(submitting)];
+            large.handed_words.store(12 * CHUNK as u64, Relaxed);
+            ready.queue.extend([first.clone(), large.clone(), urgent.clone()]);
+            let next = ready.pick(submitting, by_size, enabled).unwrap();
+            assert!(Arc::ptr_eq(&next, if submitting { &urgent } else { &first }));
+        }
+        for (front, big, waiting, abandoned) in [(1, 3, 0, false), (3, 5, 0, false), (1, 8, 1, false), (1, 8, 0, true)] {
+            let mut ready = ReadyQueue::new();
+            let [a, b] = [job(false), job(false)];
+            a.handed_words.store(front * CHUNK as u64, Relaxed);
+            b.handed_words.store(big * CHUNK as u64, Relaxed);
+            a.waiters.store(waiting, Relaxed);
+            b.abandoned.store(abandoned, Relaxed);
+            ready.queue.extend([a.clone(), b]);
+            assert!(Arc::ptr_eq(&ready.pick(false, true, true).unwrap(), &a));
+        }
     }
 
     #[test]

@@ -64,6 +64,7 @@ pub(super) struct Chunk {
 pub(super) struct RecordingTrace {
     pub(super) queued: Option<Instant>,
     pub(super) handoffs: usize,
+    pub(super) early_pick: bool,
     finished: Option<Instant>,
     queue_us: u64,
     translate_us: u64,
@@ -161,6 +162,7 @@ impl RecordingTrace {
             translate_us = self.translate_us,
             longest_chunk_us = self.longest_chunk_us,
             handoffs = self.handoffs,
+            early_pick = self.early_pick,
             chunks = self.overflow + self.history.len(),
             "deferred lists: lifetime of the last recording to finish in this batch"
         );
