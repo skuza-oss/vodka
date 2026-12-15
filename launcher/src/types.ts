@@ -55,6 +55,7 @@ export interface LaunchOptions {
   hidePipelineBanner: boolean
   autoMinimize: boolean
   gameLanguage: string
+  overlayLanguage: string
   ultrawide: boolean
   disableNativeMods: boolean
   allowTearing: boolean
@@ -71,6 +72,7 @@ export interface LaunchOptions {
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
+  customEnv: Values
 }
 
 export interface Theme {

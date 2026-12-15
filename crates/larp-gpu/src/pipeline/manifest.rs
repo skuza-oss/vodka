@@ -63,6 +63,9 @@ const RUNTIME_ONLY: &[&str] = &[
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "LARP_DATA_DIR",
+    // Frame pacing only times the title's frame waits.
+    "LARP_EVEN_PACING",
+    "LARP_KEEP_SRV_LAYOUT",
     "LARP_UPLOAD_ARENA_SHARED",
     "LARP_UPLOAD_ARENA_AHEAD",
     "LARP_HEAP_GROW_ONE",
@@ -222,6 +225,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LIGHTING_PROF",
     "LARP_P11_SPLIT",
     "LARP_RT_PHASE_BOOST",
+    "LARP_JOIN_WAKE",
+    "LARP_WAIT_SPIN_US",
+    "LARP_STAGING_IDLE_MS",
+    "LARP_DSTORAGE_STAGING_MB",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
@@ -954,7 +961,7 @@ mod tests {
             "LARP_CAPTURE_FRAMES",
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
-            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND",
+            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_EVEN_PACING",
             "LARP_FRAME_RATE", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",

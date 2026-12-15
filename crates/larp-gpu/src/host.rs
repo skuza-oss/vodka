@@ -2647,6 +2647,8 @@ pub(crate) struct HostList {
     /// What the title's list holds that this host list does not show, as
     /// [`Repeat`] bits; set when a submission takes it ([`HostList::mark`]).
     repeat: std::sync::atomic::AtomicU8,
+    /// The hudless copy this list recorded (`crate::hudless`), taken at its submission.
+    hudless: std::sync::atomic::AtomicU64,
     /// With [`fill_late`]: fills of this submission done on the card, in its
     /// prelude: the scratch chunk and the offset in it, the host copy and
     /// the offset in its buffer, the bytes.
@@ -8101,6 +8103,7 @@ impl Host {
                 rt_read: std::sync::atomic::AtomicBool::new(false),
                 rt_write: std::sync::atomic::AtomicBool::new(false),
                 repeat: std::sync::atomic::AtomicU8::new(0),
+                hudless: std::sync::atomic::AtomicU64::new(0),
                 card_fills: Mutex::default(),
                 card_declared: Mutex::default(),
                 card_closed: Mutex::default(),
@@ -11625,6 +11628,9 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((*list.list).clone()));
+                // Frame generation's colour without the interface: a copy this list recorded
+                // before the title's interface composite is the frame's (`crate::hudless`).
+                crate::hudless::submitted(list.take_hudless());
             }
             if send_title_list && can_append_prelude(unique && fold_barriers, write_mark, separate) && list.pending_close() {
                 title_tail = Some(*list);
@@ -12738,6 +12744,7 @@ impl HostList {
         self.rt_read.store(false, Ordering::Relaxed);
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
+        self.hudless.store(0, Ordering::Relaxed);
         if dirty & DIRTY_CARD_CONSTANTS != 0 {
             // Every submission of the list has run: return slabs to the global
             // spare pool so idle command lists pin zero `Pool::Bind` VRAM.
@@ -12987,6 +12994,55 @@ impl HostList {
     /// (`crate::draw`'s `Seen`).
     pub(crate) fn texture_writes(&self) -> u64 {
         self.texture_writes.load(Ordering::Relaxed)
+    }
+
+    /// Read-only check for [`crate::texture::alias`]: whether `placed` has not
+    /// been copied in this list yet or `source` was last used outside
+    /// `TEXTURE_READ`, without mutating `first_use` or `uses` bookkeeping.
+    pub(crate) fn needs_alias_copy(
+        &self,
+        placed: usize,
+        source: Option<&std::sync::Arc<crate::resource::HostTexture>>,
+    ) -> bool {
+        if !self.deferred().textures.contains(&placed) {
+            return true;
+        }
+        let Some(copy) = source else {
+            return false;
+        };
+        let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
+        let slot = used_lately_slot(copy_ptr);
+        if !cfg!(feature = "diagnostics")
+            && copy.rest().is_none()
+            && self.used_lately_copy[slot].load(Ordering::Relaxed) == copy_ptr
+            && use_class(self.used_lately_wanted[slot].load(Ordering::Relaxed)) == TEXTURE_READ
+        {
+            return false;
+        }
+        let named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+        named.get(&copy_ptr).is_none_or(|n| n.last != TEXTURE_READ)
+    }
+
+    /// Per-subresource host layouts of `copy` established by this command list's
+    /// own entries, for bracketing an in-list layer copy read while keeping
+    /// `LAYOUT_SHADER_RESOURCE` intact (`LARP_KEEP_SRV_LAYOUT=1`).
+    ///
+    /// Returns `None` if any subresource was not transitioned in this list
+    /// (its layout at execution time depends on submission order and cannot be
+    /// known at record time).
+    pub(crate) fn layouts_for_read_copy(
+        &self,
+        copy: &crate::resource::HostTexture,
+    ) -> Option<Vec<([u32; 6], u32)>> {
+        let in_list: Vec<([u32; 6], u32)> = {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries
+                .iter()
+                .filter(|(held, _, _)| std::ptr::eq(std::sync::Arc::as_ptr(held), copy))
+                .map(|(_, sub, stated)| (*sub, *stated))
+                .collect()
+        };
+        resolve_layouts_for_read_copy(copy.shape(), &in_list)
     }
 
     /// Notes that this list recorded a ray-tracing traversal read so cross-queue
@@ -13387,6 +13443,22 @@ impl HostList {
     fn repeat(&self) -> Repeat {
         let bits = self.repeat.load(Ordering::Relaxed);
         Repeat { syncs: bits & 1 != 0, again: bits & 2 != 0, worked: bits & 4 != 0 }
+    }
+
+    /// A hudless copy of the colour without the interface was recorded into the list
+    /// (`crate::hudless` `before_target_draw`): its id, taken at the submission.
+    pub(crate) fn mark_hudless(&self, id: u64) {
+        self.hudless.store(id, Ordering::Relaxed);
+    }
+
+    /// The hudless copy the list recorded, if any.
+    pub(crate) fn hudless(&self) -> u64 {
+        self.hudless.load(Ordering::Relaxed)
+    }
+
+    /// As [`HostList::hudless`], taken.
+    pub(crate) fn take_hudless(&self) -> u64 {
+        self.hudless.swap(0, Ordering::Relaxed)
     }
 
     /// Whether nothing recorded since the list was opened does any work:
@@ -15365,7 +15437,7 @@ impl Host {
 
 /// The swap chain formats a presented texture can be copied into: its own
 /// family's.
-fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format.0 {
         27..=32 => DXGI_FORMAT_R8G8B8A8_UNORM,
         87 | 90 | 91 => DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -16497,9 +16569,16 @@ impl Host {
             {
                 intel
             } else {
-                factory
+                let swap_chain = factory
                     .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                    .cast::<IDXGISwapChain3>()?
+                    .cast::<IDXGISwapChain3>()?;
+                match crate::fsrfg::wrap(swap_chain, &self.queues[crate::queues::GRAPHICS]) {
+                    Ok(amd) => amd,
+                    Err(Some(ours)) => ours,
+                    Err(None) => factory
+                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                        .cast::<IDXGISwapChain3>()?,
+                }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen
@@ -19722,5 +19801,122 @@ mod removal_report_tests {
         assert_eq!(plane_range(partial, shape), Some(partial));
         assert_eq!(plane_range(crate::barriers::WHOLE, shape), Some([0, 4, 0, 3, 0, 2]));
         assert_eq!(plane_range([3, 2, 0, 1, 0, 1], shape), None);
+    }
+}
+
+/// Pure subresource-layout resolver backing [`HostList::layouts_for_read_copy`].
+///
+/// Only uses transitions recorded in this command list (`in_list`). Returns
+/// `None` whenever any subresource's layout was not established in this list so
+/// callers never emit an enhanced barrier with a guessed `LayoutBefore`.
+fn resolve_layouts_for_read_copy(
+    shape: [u32; 3],
+    in_list: &[([u32; 6], u32)],
+) -> Option<Vec<([u32; 6], u32)>> {
+    if in_list.is_empty() {
+        return None;
+    }
+    let [mips, slices, planes] = shape;
+    let total = mips.checked_mul(slices)?.checked_mul(planes)? as usize;
+    if total == 0 {
+        return None;
+    }
+    let mut all: Option<u32> = None;
+    let mut each: Vec<Option<u32>> = Vec::new();
+    for &(sub, layout) in in_list {
+        if sub[1] == 0 && sub[0] == u32::MAX {
+            all = Some(layout);
+            each.clear();
+            continue;
+        }
+        if each.is_empty() {
+            if all == Some(layout) {
+                continue;
+            }
+            each = vec![all; total];
+            all = None;
+        }
+        if sub[1] == 0 {
+            if let Some(slot) = each.get_mut(sub[0] as usize) {
+                *slot = Some(layout);
+            }
+        } else {
+            for plane in sub[4]..sub[4].saturating_add(sub[5]).min(planes) {
+                for slice in sub[2]..sub[2].saturating_add(sub[3]).min(slices) {
+                    for mip in sub[0]..sub[0].saturating_add(sub[1]).min(mips) {
+                        let idx = (mip + slice * mips + plane * mips * slices) as usize;
+                        if let Some(slot) = each.get_mut(idx) {
+                            *slot = Some(layout);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !each.is_empty() {
+        let resolved: Option<Vec<_>> = each
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| l.map(|layout| ([i as u32, 0, 0, 0, 0, 0], layout)))
+            .collect();
+        resolved
+    } else {
+        all.map(|layout| vec![(crate::barriers::WHOLE, layout)])
+    }
+}
+
+#[cfg(test)]
+mod read_copy_layout_tests {
+    use super::*;
+    use crate::barriers::{LAYOUT_COPY_SOURCE, LAYOUT_SHADER_RESOURCE, WHOLE};
+
+    #[test]
+    fn layouts_for_read_copy_requires_known_in_list_transitions() {
+        const LAYOUT_GENERIC_READ: u32 = 1;
+
+        // No in-list transition: layout at execution time is unknown -> None.
+        assert_eq!(resolve_layouts_for_read_copy([1, 1, 1], &[]), None);
+
+        // Partial subresource transition without prior WHOLE -> None.
+        assert_eq!(
+            resolve_layouts_for_read_copy([2, 1, 1], &[([0, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE)]),
+            None,
+        );
+
+        // WHOLE transition establishes exact layout.
+        assert_eq!(
+            resolve_layouts_for_read_copy([2, 1, 1], &[(WHOLE, LAYOUT_SHADER_RESOURCE)]),
+            Some(vec![(WHOLE, LAYOUT_SHADER_RESOURCE)]),
+        );
+
+        // WHOLE followed by subresource range yields exact per-subresource layouts.
+        let range = [1, 1, 0, 2, 0, 1];
+        assert_eq!(
+            resolve_layouts_for_read_copy(
+                [2, 2, 1],
+                &[(WHOLE, LAYOUT_SHADER_RESOURCE), (range, LAYOUT_GENERIC_READ)],
+            ),
+            Some(vec![
+                ([0, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE),
+                ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
+                ([2, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE),
+                ([3, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
+            ]),
+        );
+
+        // Every subresource transitioned individually yields exact layouts.
+        assert_eq!(
+            resolve_layouts_for_read_copy(
+                [2, 1, 1],
+                &[
+                    ([0, 0, 0, 0, 0, 0], LAYOUT_COPY_SOURCE),
+                    ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
+                ],
+            ),
+            Some(vec![
+                ([0, 0, 0, 0, 0, 0], LAYOUT_COPY_SOURCE),
+                ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
+            ]),
+        );
     }
 }

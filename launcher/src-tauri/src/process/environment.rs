@@ -73,6 +73,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
     "LARP_OVERLAY_THEME",
+    "LARP_OVERLAY_LANG",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
     "LARP_DLSS_PRESET",
@@ -147,6 +148,32 @@ pub(crate) fn dry_check(mut config: Config) -> Result<String> {
 }
 
 pub(super) fn build(
+    ctx: &LaunchContext,
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    warp: Option<&std::ffi::OsStr>,
+    write: bool,
+) -> Result<Command> {
+    let mut child = build_base(ctx, config, root, kind, warp, write)?;
+    // Shader preparation gets them too (LARP_AMD_FAST_FP changes translation).
+    if kind != Kind::Profile {
+        apply_custom_env(&mut child, &config.launch);
+    }
+    Ok(child)
+}
+
+// User variables go last so they override the launcher's defaults. Entries that
+// fail validation (a hand-edited config) are skipped, never passed to the game.
+fn apply_custom_env(child: &mut Command, launch: &config::LaunchOptions) {
+    for (key, value) in &launch.custom_env {
+        if config::custom_env_error(key, value).is_none() {
+            child.env(key, value);
+        }
+    }
+}
+
+fn build_base(
     ctx: &LaunchContext,
     config: &Config,
     root: &Path,
@@ -262,6 +289,11 @@ pub(super) fn build(
             child.env("LARP_MNK_BINDINGS", bindings);
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
+        if !config.launch.overlay_language.is_empty() && config.launch.overlay_language != "auto" {
+            child.env("LARP_OVERLAY_LANG", &config.launch.overlay_language);
+        } else if config.language.len() >= 2 && config.language[..2].eq_ignore_ascii_case("zh") {
+            child.env("LARP_OVERLAY_LANG", &config.language);
+        }
     }
 
     // Balanced looks up Play's warm manifest before checking previously drawn shaders.
