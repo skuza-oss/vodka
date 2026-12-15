@@ -694,6 +694,7 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
+    let _zone = larp_tracy::zone_fine!("mips: take queued operations");
     std::mem::take(&mut *OPS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -2571,7 +2572,11 @@ impl Store {
         self.looked = Some(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
-        let Some(f) = crate::cardmem::figures() else {
+        let measured = {
+            let _zone = larp_tracy::zone_fine!("mips: check card memory budget");
+            crate::cardmem::figures()
+        };
+        let Some(f) = measured else {
             premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
             self.limit = 0;
             self.trim_to_limit(frame);
@@ -2584,7 +2589,11 @@ impl Store {
         if asked == 0 {
             return;
         }
-        let Some([heaps, taken]) = crate::texheap::bytes() else { return };
+        let measured = {
+            let _zone = larp_tracy::zone_fine!("mips: check texture heap usage");
+            crate::texheap::bytes()
+        };
+        let Some([heaps, taken]) = measured else { return };
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
@@ -2686,15 +2695,19 @@ fn try_trim(mips: &RwLock<Option<Mips>>, last: &AtomicU64, frame: u64) -> bool {
     if last.load(Relaxed) == frame {
         return false;
     }
-    let mut guard = match mips.try_write() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return false,
+    let mut guard = {
+        let _zone = larp_tracy::zone_fine!("mips: try store for submission");
+        match mips.try_write() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        }
     };
     if last.swap(frame, Relaxed) == frame {
         return false;
     }
     if let Some(m) = guard.as_mut() {
+        let _zone = larp_tracy::zone_fine!("mips: trim retained textures for submission");
         m.store.trim();
         if std::ptr::eq(mips, &MIPS) {
             sync_kept_bytes(m);
