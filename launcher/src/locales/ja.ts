@@ -1541,5 +1541,22 @@ export default {
   "{0}. VODKA is tuned and tested on NVIDIA only.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。",
   "{0}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。AMD のカードはシェーダーコンパイラーでクラッシュすることがよくあります。LarpCity には AMD 向けの別ビルドがあります。",
   "{0}/{1} runtimes verified": "{0}/{1} ランタイム検証済み",
-  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。"
+  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。",
+  "Enhanced": "強化",
+  "Light": "弱",
+  "Adaptive": "アダプティブ",
+  "Normal": "標準",
+  "Strong": "強",
+  "Firm": "硬め",
+  "Like the throttle": "アクセルと同じ",
+  "Triggers: style": "トリガー: スタイル",
+  "Triggers: weapon pull": "トリガー: 武器の引き具合",
+  "Triggers: firing vibration": "トリガー: 発射時の振動",
+  "Triggers: aiming (L2)": "トリガー: エイム（L2）",
+  "Triggers: car brake (L2)": "トリガー: 車のブレーキ（L2）",
+  "Triggers: car throttle (R2)": "トリガー: 車のアクセル（R2）",
+  "Triggers: brake end buzz": "トリガー: ブレーキ全踏みの振動",
+  "Triggers: car reverse (L2)": "トリガー: 車のバック（L2）",
+  "Triggers: throw click": "トリガー: 投擲のクリック",
+  "Triggers: free on weapon wheel": "トリガー: 武器ホイール中は抵抗なし"
 } satisfies Record<string, string>
