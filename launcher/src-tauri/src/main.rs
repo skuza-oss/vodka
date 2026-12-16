@@ -6,6 +6,7 @@ mod config;
 mod cpu;
 mod diagnostics;
 mod first_run;
+mod game_icon;
 mod hardware;
 mod instance;
 mod mods;
@@ -73,6 +74,7 @@ struct Bootstrap {
     system_language: Option<String>,
     config: Config,
     config_path: PathBuf,
+    game_icon: Option<String>,
     default_launch: LaunchOptions,
     single_key_actions: &'static [&'static str],
     definitions: Vec<settings::Definition>,
@@ -116,6 +118,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
         system_language: config::system_language(),
         config,
         config_path,
+        game_icon: game_icon::preview(&state.base),
         default_launch: LaunchOptions::default(),
         single_key_actions: bindings::SINGLE_KEY_ACTIONS,
         definitions: settings::definitions(),
@@ -705,6 +708,8 @@ fn main() {
             save_config,
             shortcut::create_desktop_shortcut,
             shortcut::remove_desktop_shortcut,
+            game_icon::set_game_icon,
+            game_icon::clear_game_icon,
             load_settings,
             save_settings,
             load_bindings,
