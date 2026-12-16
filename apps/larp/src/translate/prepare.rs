@@ -1,13 +1,15 @@
 //! Offline shader preparation. Scan large files in windows and send distinct
 //! containers to workers as they are decoded. Only the scanner owns the hash set.
-use std::collections::{HashSet, VecDeque};
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use larp_gpu::pipeline::MemoryLimit;
+use larp_gpu::pipeline::{CacheFlushFailures, MemoryLimit};
 use larp_hle::modules::d3d12x;
 use larp_shader::HwStage;
 use larp_shader::emit::{self, host};
@@ -18,9 +20,9 @@ use super::{VertexStubs, check_pipeline, lock, open_host, worker_threads};
 pub enum PrepareMode {
     /// Translate shaders without the additional D3D12 pipeline checks.
     Fast,
-    /// Also warm compute and shaders from previously drawn graphics pipelines.
+    /// Also prepare gameplay compute pipelines. WARP checks compute and previously drawn shaders.
     Balanced,
-    /// Request a host pipeline for every successfully translated shader.
+    /// Also prepare recorded quad pixel variants. WARP checks every translated shader.
     Full,
 }
 
@@ -72,9 +74,84 @@ fn byte_budget(slots: usize) -> usize {
     }
 }
 
+struct SizedJob {
+    len: usize,
+    seq: u64,
+    bytes: Vec<u8>,
+    hash: blake3::Hash,
+}
+
+impl PartialEq for SizedJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.seq == other.seq
+    }
+}
+
+impl Eq for SizedJob {}
+
+impl PartialOrd for SizedJob {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SizedJob {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        // Largest containers first (LPT), FIFO on ties.
+        self.len.cmp(&other.len).then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+enum Waiting {
+    Fifo(VecDeque<(Vec<u8>, blake3::Hash)>),
+    LargestFirst(BinaryHeap<SizedJob>),
+}
+
+impl Default for Waiting {
+    fn default() -> Self {
+        Self::Fifo(VecDeque::new())
+    }
+}
+
+impl Waiting {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Fifo(q) => q.is_empty(),
+            Self::LargestFirst(h) => h.is_empty(),
+        }
+    }
+
+    fn push(&mut self, bytes: Vec<u8>, hash: blake3::Hash, seq: u64) {
+        match self {
+            Self::Fifo(q) => q.push_back((bytes, hash)),
+            Self::LargestFirst(h) => h.push(SizedJob {
+                len: bytes.len(),
+                seq,
+                bytes,
+                hash,
+            }),
+        }
+    }
+
+    fn pop(&mut self) -> Option<(Vec<u8>, blake3::Hash)> {
+        match self {
+            Self::Fifo(q) => q.pop_front(),
+            Self::LargestFirst(h) => h.pop().map(|j| (j.bytes, j.hash)),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Fifo(q) => q.clear(),
+            Self::LargestFirst(h) => h.clear(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    waiting: VecDeque<(Vec<u8>, blake3::Hash)>,
+    waiting: Waiting,
+    next_seq: u64,
     // Includes containers being processed. Admit a single oversized item alone.
     bytes: usize,
     active: usize,
@@ -92,6 +169,19 @@ struct Queue {
 }
 
 impl Queue {
+    fn new(largest_first: bool) -> Self {
+        Self {
+            state: Mutex::new(State {
+                waiting: if largest_first {
+                    Waiting::LargestFirst(BinaryHeap::new())
+                } else {
+                    Waiting::Fifo(VecDeque::new())
+                },
+                ..State::default()
+            }),
+            ..Self::default()
+        }
+    }
     fn push(
         &self,
         bytes: Vec<u8>,
@@ -138,7 +228,9 @@ impl Queue {
                 .0;
         }
         q.bytes += size;
-        q.waiting.push_back((bytes, hash));
+        let seq = q.next_seq;
+        q.next_seq = q.next_seq.wrapping_add(1);
+        q.waiting.push(bytes, hash, seq);
         self.ready.notify_one();
         Ok(())
     }
@@ -171,7 +263,7 @@ impl Queue {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        let bytes = q.waiting.pop_front()?;
+        let bytes = q.waiting.pop()?;
         q.active += 1;
         Some(bytes)
     }
@@ -231,6 +323,16 @@ impl Queue {
         }
     }
 
+    fn abort(&self) {
+        let mut q = lock(&self.state);
+        q.closed = true;
+        q.aborted = true;
+        q.waiting.clear();
+        self.ready.notify_all();
+        self.space.notify_all();
+        self.limit_changed.notify_all();
+    }
+
     fn finish(&self, size: usize) {
         let mut q = lock(&self.state);
         q.bytes -= size;
@@ -274,6 +376,7 @@ struct Stats {
     pipeline_time: Duration,
     total: Option<usize>,
     last_reported: Option<usize>,
+    printing_ready: bool,
 }
 
 impl Stats {
@@ -350,6 +453,11 @@ fn check_read(path: &std::path::Path, result: std::io::Result<()>) -> Result<()>
     Ok(())
 }
 
+fn scanner_threads(files: usize, workers: usize) -> usize {
+    files.min(workers).clamp(1, 6)
+}
+
+#[cfg(test)]
 fn scan(
     paths: &[PathBuf],
     submit: impl FnMut(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()>,
@@ -358,6 +466,7 @@ fn scan(
     scan_with_interval(paths, SCAN_REPORT_INTERVAL, submit, report)
 }
 
+#[cfg(test)]
 fn scan_with_interval(
     paths: &[PathBuf],
     report_interval: Duration,
@@ -401,6 +510,122 @@ fn scan_with_interval(
     Ok((seen.len(), hashing))
 }
 
+fn scan_parallel_with_interval(
+    paths: &[PathBuf],
+    max_scanners: usize,
+    report_interval: Duration,
+    submit: &(impl Fn(Vec<u8>, blake3::Hash, &mut dyn FnMut()) -> Result<()> + Sync),
+    report: &(impl Fn(usize, usize) + Sync),
+) -> Result<(usize, Duration)> {
+    let mut files: Vec<(PathBuf, u64)> = super::input_files(paths)
+        .map(|e| {
+            let len = e.metadata().map_or(0, |m| m.len());
+            (e.into_path(), len)
+        })
+        .collect();
+    if files.is_empty() {
+        return Ok((0, Duration::ZERO));
+    }
+    // Scan largest files first (LPT) so large shader archives begin immediately
+    // across scanners without leaving a multi-GB archive as a late tail.
+    files.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+    let scanners = scanner_threads(files.len(), max_scanners);
+    let next_file = AtomicUsize::new(0);
+    let files_started = AtomicUsize::new(0);
+    let unique_count = AtomicUsize::new(0);
+    let hashing_us = AtomicU64::new(0);
+    let seen = Mutex::new(HashSet::new());
+    let last_report = Mutex::new(Instant::now());
+    let stop = AtomicBool::new(false);
+    let first_error: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+
+    let record_error = |err: anyhow::Error| {
+        stop.store(true, AtomicOrdering::Release);
+        let mut slot = lock(&first_error);
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+    };
+
+    let tick = || {
+        if stop.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let Ok(mut last) = last_report.try_lock() else {
+            return;
+        };
+        if last.elapsed() >= report_interval {
+            report(
+                files_started.load(AtomicOrdering::Acquire),
+                unique_count.load(AtomicOrdering::Acquire),
+            );
+            *last = Instant::now();
+        }
+    };
+
+    let worker = || {
+        larp_gpu::pipeline::disable_thread_power_throttling();
+        while !stop.load(AtomicOrdering::Acquire) {
+            let index = next_file.fetch_add(1, AtomicOrdering::Relaxed);
+            let Some((path, _)) = files.get(index) else {
+                break;
+            };
+            files_started.fetch_add(1, AtomicOrdering::Release);
+            let mut submitted = Ok(());
+            let read = super::discovery::visit(path, |bytes| {
+                if stop.load(AtomicOrdering::Acquire) {
+                    return false;
+                }
+                let before = Instant::now();
+                let hash = blake3::hash(&bytes);
+                let fresh = lock(&seen).insert(hash);
+                hashing_us.fetch_add(before.elapsed().as_micros() as u64, AtomicOrdering::Relaxed);
+                if fresh {
+                    // Increment unique before pushing so processed never exceeds unique.
+                    unique_count.fetch_add(1, AtomicOrdering::Release);
+                    let mut on_wait = || tick();
+                    submitted = submit(bytes.into_owned(), hash, &mut on_wait);
+                    if submitted.is_err() {
+                        return false;
+                    }
+                }
+                tick();
+                true
+            });
+            if let Err(err) = submitted {
+                record_error(err);
+                return;
+            }
+            if let Err(err) = check_read(path, read) {
+                record_error(err);
+                return;
+            }
+            tick();
+        }
+    };
+
+    if scanners == 1 {
+        worker();
+    } else {
+        std::thread::scope(|scope| {
+            for i in 1..scanners {
+                let _ = std::thread::Builder::new()
+                    .name(format!("larp-scan-{i}"))
+                    .spawn_scoped(scope, worker);
+            }
+            worker();
+        });
+    }
+
+    if let Some(err) = lock(&first_error).take() {
+        return Err(err);
+    }
+    Ok((
+        unique_count.load(AtomicOrdering::Acquire),
+        Duration::from_micros(hashing_us.load(AtomicOrdering::Relaxed)),
+    ))
+}
+
 /// Resolve the same profile as run.rs without mounting the title, creating
 /// storage or touching saves. Standalone archive scans use the configured title.
 fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
@@ -430,6 +655,57 @@ fn preparation_device<H>(
     open_host(pipelines, make_device)
 }
 
+#[derive(Default)]
+struct CompileGate {
+    active: Mutex<usize>,
+    available: Condvar,
+}
+
+impl CompileGate {
+    fn acquire(&self, budget: &impl Fn() -> usize) -> CompilePermit<'_> {
+        let mut active = lock(&self.active);
+        loop {
+            let slots = budget().max(1);
+            if *active < slots {
+                *active += 1;
+                return CompilePermit(self);
+            }
+            active = self
+                .available
+                .wait_timeout(active, LIMIT_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+struct CompilePermit<'a>(&'a CompileGate);
+
+impl Drop for CompilePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = lock(&self.0.active);
+        *active -= 1;
+        self.0.available.notify_one();
+    }
+}
+
+fn prepare_worker_counts(
+    jobs: Option<usize>,
+    logical: usize,
+    pipelines: bool,
+    hardware_real: bool,
+    amd: bool,
+    hardware_cap: usize,
+) -> (usize, usize) {
+    if hardware_real {
+        let translate_threads = jobs.unwrap_or(logical).clamp(1, logical.max(24));
+        let compile_cap = hardware_cap.clamp(1, translate_threads);
+        return (translate_threads, compile_cap);
+    }
+    let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
+    (threads, threads)
+}
+
 pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usize>) -> Result<()> {
     let failures_before = larp_gpu::shader_cache::store_failures();
     let pipelines = mode != PrepareMode::Fast;
@@ -438,119 +714,258 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     larp_hle::settings::prepare_screen_effects(&settings_path(&cfg, &paths));
     let cache_dir = cfg.cache_subdir("shaders")?;
     d3d12x::use_shader_cache(cache_dir.clone());
-    d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
-    let device = preparation_device(mode, d3d12x::prepare_host_for_cache, larp_gpu::shader_cache::pipeline_host)?
-        .map(|h| (h, host::stub_ps()));
-    let mesh_support = device
-        .as_ref()
-        .and_then(|(h, _)| larp_gpu::mesh_shader_support(&h.device));
-    #[cfg(feature = "diagnostics")]
-    if pipelines {
-        tracing::debug!(?mesh_support, "shader preparation: selected device validation capability");
-    }
 
-    println!("cache_dir    {}", cache_dir.display());
-    println!(
-        "host         wave32={} view_heap_limit={} view_title_limit={}",
-        larp_shader::emit::host_uses_wave32(),
-        larp_shader::emit::view_heap_limit(),
-        larp_shader::emit::view_title_limit()
-    );
-    println!("containers   scanning for shaders");
-    let _ = std::io::stdout().flush();
+    struct OfflinePreparingGuard;
+    impl Drop for OfflinePreparingGuard {
+        fn drop(&mut self) {
+            larp_gpu::pipeline::set_offline_preparing(false);
+        }
+    }
+    let _offline_guard = OfflinePreparingGuard;
 
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    // This pool starts before discovery, so unlike a batch it cannot cap
-    // an excessive --jobs value by the number of containers in advance.
-    let amd = emit::host_is_amd();
-    let threads = worker_threads(jobs, logical, pipelines, amd, |n| n).min(logical.max(24));
-    let slots = || larp_gpu::pipeline::compile_budget(threads);
-    let queue = Queue::default();
+    let scan_cap = jobs.unwrap_or(logical).clamp(1, logical.max(24));
+    let queue = Queue::new(true);
     let stats = Mutex::new(Stats::default());
-    // A failed stub pair does not identify a failing gameplay pipeline.
-    // Keep a small sample of actual check errors, even on software devices
-    // that bypass the native compiler guard.
-    #[cfg(feature = "diagnostics")]
-    let rejection_samples = std::sync::atomic::AtomicUsize::new(0);
-    let start = Instant::now();
-    let drawn = if mode == PrepareMode::Balanced {
-        larp_gpu::pipeline::drawn_shaders_to_prepare()
-    } else {
-        HashSet::new()
-    };
-    let history = start.elapsed();
-    let mut blocked = Duration::ZERO;
-    let ((total, hashing), discovery) = std::thread::scope(|scope| -> Result<_> {
-        let _producer = Close(&queue);
-        std::thread::Builder::new().name("larp-prepare-limits".into()).spawn_scoped(scope, || {
-            queue.report_status(PROGRESS_INTERVAL, print_status, || lock(&stats).report(print_status));
-        })?;
-        super::spawn_workers(scope, threads, || {
-            let _worker = Close(&queue);
-            let mut stubs = VertexStubs::default();
-            while let Some((bytes, hash)) = queue.take(&slots) {
-                let size = bytes.capacity();
-                let before = Instant::now();
-                let mut shader = d3d12x::warm_container(&bytes);
-                let shader_time = before.elapsed();
-                let mut pipeline_time = Duration::ZERO;
-                let mut check = PipelineCheck::NotRequested;
-                if let Some(device) = &device {
-                    let before = Instant::now();
-                    let hex = hash.to_hex();
-                    let name = &hex[..16];
-                    let used = !drawn.is_empty() && drawn.contains(name);
-                    // An untranslated program can still have a replacement with
-                    // its own interface. Only then do we learn its stage here.
-                    if (!amd || !larp_gpu::pipeline::left_out_on_amd(name))
-                        && shader.as_ref().map_or(true, |s| mode.wants_pipeline(s.stage, used))
-                    {
-                        shader = larp_gpu::pipeline::shader_for_preparation(&bytes, name, shader);
-                        if let Ok(s) = &shader {
-                            check = mode.check_resolved(s.stage, used, mesh_support, || {
-                                let result = check_pipeline(device, name, s, &mut stubs);
-                                #[cfg(feature = "diagnostics")]
-                                if let Err(error) = &result
-                                    && rejection_samples.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4
-                                {
-                                    tracing::debug!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
-                                }
-                                result.is_ok()
-                            });
+    let can_report = AtomicBool::new(false);
+    let blocked_us = AtomicU64::new(0);
+    let reporter = Mutex::new(ScanReporter::new(print_status));
+
+    // Overlap file discovery and replacement loading with D3D12 device
+    // initialization (~4.5s on NVIDIA). Progress output waits until the header
+    // lines are printed, and any initialization error aborts discovery cleanly.
+    let (hardware_real, threads, compile_cap, start, history, (total, hashing), discovery) =
+        std::thread::scope(|scope| -> Result<_> {
+            let replace_handle =
+                scope.spawn(|| d3d12x::shader_replace::open().map_err(anyhow::Error::msg));
+            let scanner_handle = scope.spawn(|| -> Result<_> {
+                let _producer = Close(&queue);
+                let scan_started = Instant::now();
+                let counts = scan_parallel_with_interval(
+                    &paths,
+                    scan_cap,
+                    SCAN_REPORT_INTERVAL,
+                    &|bytes, hash, on_wait| {
+                        let before = Instant::now();
+                        queue.push(
+                            bytes,
+                            hash,
+                            || byte_budget(larp_gpu::pipeline::compile_budget(scan_cap).0),
+                            on_wait,
+                        )?;
+                        blocked_us.fetch_add(
+                            before.elapsed().as_micros() as u64,
+                            AtomicOrdering::Relaxed,
+                        );
+                        Ok(())
+                    },
+                    &|files, unique| {
+                        if can_report.load(AtomicOrdering::Acquire) {
+                            lock(&reporter).report(files, unique, lock(&stats).done);
                         }
-                    }
-                    pipeline_time = before.elapsed();
-                }
-                drop(bytes);
-                queue.finish(size);
+                    },
+                )?;
+                let scan_wall = scan_started.elapsed();
                 let mut s = lock(&stats);
-                s.record(shader.as_ref().err().map(|why| (why.as_str(), hash)), check);
-                s.shader_time += shader_time;
-                s.pipeline_time += pipeline_time;
-                s.report_completion(print_status);
+                s.total = Some(counts.0);
+                if s.printing_ready {
+                    s.report(print_status);
+                }
+                Ok((counts, scan_wall))
+            });
+
+            let device_res = preparation_device(
+                mode,
+                d3d12x::prepare_host_for_cache,
+                larp_gpu::shader_cache::pipeline_host,
+            );
+            let replace_res = replace_handle
+                .join()
+                .expect("shader replacement loader panicked");
+            let device = match (replace_res, device_res) {
+                (Ok(()), Ok(device)) => device,
+                (Err(err), _) | (Ok(()), Err(err)) => {
+                    queue.abort();
+                    let _ = scanner_handle.join();
+                    return Err(err);
+                }
+            };
+            let hardware_real = device.is_some() && !larp_gpu::pipeline::offline_warp();
+            let warp = device.filter(|_| !hardware_real).map(|h| (h, host::stub_ps()));
+            if hardware_real {
+                larp_gpu::pipeline::set_offline_preparing(true);
+                larp_gpu::pipeline::start_driver_cache_trim();
             }
-        })?;
-        let mut reporter = ScanReporter::new(print_status);
-        let counts = scan(
-            &paths,
-            |bytes, hash, on_wait| {
-                let before = Instant::now();
-                queue.push(bytes, hash, || byte_budget(slots().0), on_wait)?;
-                blocked += before.elapsed();
+            let mesh_support = warp
+                .as_ref()
+                .and_then(|(h, _)| larp_gpu::mesh_shader_support(&h.device));
+            #[cfg(feature = "diagnostics")]
+            if pipelines {
+                tracing::debug!(?mesh_support, hardware_real, "shader preparation: selected device validation capability");
+            }
+
+            println!("cache_dir    {}", cache_dir.display());
+            println!(
+                "host         wave32={} view_heap_limit={} view_title_limit={}",
+                larp_shader::emit::host_uses_wave32(),
+                larp_shader::emit::view_heap_limit(),
+                larp_shader::emit::view_title_limit()
+            );
+            println!("containers   scanning for shaders");
+            let _ = std::io::stdout().flush();
+
+            can_report.store(true, AtomicOrdering::Release);
+            {
+                let mut s = lock(&stats);
+                s.printing_ready = true;
+                s.report(print_status);
+            }
+
+            // This pool starts while discovery runs, so unlike a batch it cannot cap
+            // an excessive --jobs value by the number of containers in advance.
+            let amd = emit::host_is_amd();
+            let hardware_cap = larp_gpu::pipeline::hardware_prepare_workers(logical, amd);
+            let (threads, compile_cap) =
+                prepare_worker_counts(jobs, logical, pipelines, hardware_real, amd, hardware_cap);
+            let slots = || larp_gpu::pipeline::compile_budget(threads);
+            let compile_slots = || larp_gpu::pipeline::compile_budget(compile_cap).0;
+            let compile_gate = CompileGate::default();
+            // A failed stub pair does not identify a failing gameplay pipeline.
+            // Keep a small sample of actual check errors, even on software devices
+            // that bypass the native compiler guard.
+            #[cfg(feature = "diagnostics")]
+            let rejection_samples = std::sync::atomic::AtomicUsize::new(0);
+            let start = Instant::now();
+            let drawn = if mode == PrepareMode::Balanced && !hardware_real {
+                larp_gpu::pipeline::drawn_shaders_to_prepare()
+            } else {
+                HashSet::new()
+            };
+            let history = start.elapsed();
+
+            let work_res = std::thread::scope(|work_scope| -> Result<_> {
+                std::thread::Builder::new()
+                    .name("larp-prepare-limits".into())
+                    .spawn_scoped(work_scope, || {
+                        queue.report_status(PROGRESS_INTERVAL, print_status, || {
+                            lock(&stats).report(print_status)
+                        });
+                    })?;
+                super::spawn_workers(work_scope, threads, || {
+                    larp_gpu::pipeline::disable_thread_power_throttling();
+                    let _worker = Close(&queue);
+                    let mut stubs = VertexStubs::default();
+                    while let Some((bytes, hash)) = queue.take(&slots) {
+                        let size = bytes.capacity();
+                        let before = Instant::now();
+                        let mut shader = d3d12x::warm_container(&bytes);
+                        let shader_time = before.elapsed();
+                        let before = Instant::now();
+                        let mut check = PipelineCheck::NotRequested;
+                        let failure = if hardware_real
+                            && shader.as_ref().map_or(true, |s| s.stage == HwStage::Cs)
+                        {
+                            // An untranslated container can still have an interface-only
+                            // replacement. Its stage is only known after resolution.
+                            let hex = hash.to_hex();
+                            let name = &hex[..16];
+                            let _permit = compile_gate.acquire(&compile_slots);
+                            match larp_gpu::pipeline::prepare_hardware_compute_pipeline(
+                                bytes, name, shader,
+                            ) {
+                                Ok(result) => {
+                                    if let Some(ok) = result {
+                                        check = PipelineCheck::Attempted(ok);
+                                    }
+                                    None
+                                }
+                                Err(err) => Some(err),
+                            }
+                        } else {
+                            if let Some(device) = &warp {
+                                let hex = hash.to_hex();
+                                let name = &hex[..16];
+                                let used = !drawn.is_empty() && drawn.contains(name);
+                                if (!amd || !larp_gpu::pipeline::left_out_on_amd(name))
+                                    && shader
+                                        .as_ref()
+                                        .map_or(true, |s| mode.wants_pipeline(s.stage, used))
+                                {
+                                    shader = larp_gpu::pipeline::shader_for_preparation(
+                                        &bytes, name, shader,
+                                    );
+                                    if let Ok(s) = &shader {
+                                        check =
+                                            mode.check_resolved(s.stage, used, mesh_support, || {
+                                                let result =
+                                                    check_pipeline(device, name, s, &mut stubs);
+                                                #[cfg(feature = "diagnostics")]
+                                                if let Err(error) = &result
+                                                    && rejection_samples.fetch_add(
+                                                        1,
+                                                        std::sync::atomic::Ordering::Relaxed,
+                                                    ) < 4
+                                                {
+                                                    tracing::debug!(container = name, stage = ?s.stage, %error, "shader preparation: pipeline check failed");
+                                                }
+                                                result.is_ok()
+                                            });
+                                    }
+                                }
+                            }
+                            drop(bytes);
+                            shader.err()
+                        };
+                        let pipeline_time = if pipelines {
+                            before.elapsed()
+                        } else {
+                            Duration::ZERO
+                        };
+                        queue.finish(size);
+                        let mut s = lock(&stats);
+                        s.record(failure.as_deref().map(|why| (why, hash)), check);
+                        s.shader_time += shader_time;
+                        s.pipeline_time += pipeline_time;
+                        s.report_completion(print_status);
+                    }
+                })?;
                 Ok(())
-            },
-            |files, unique| reporter.report(files, unique, lock(&stats).done),
-        )?;
-        let mut s = lock(&stats);
-        s.total = Some(counts.0);
-        s.report(print_status);
-        Ok((counts, start.elapsed().saturating_sub(blocked + history)))
-    })?;
+            });
+            if let Err(err) = work_res {
+                queue.abort();
+                let _ = scanner_handle.join();
+                return Err(err);
+            }
+            let (counts, scan_wall) = scanner_handle
+                .join()
+                .expect("shader discovery thread panicked")?;
+            Ok((
+                hardware_real,
+                threads,
+                compile_cap,
+                start,
+                history,
+                counts,
+                scan_wall,
+            ))
+        })?;
+    let blocked = Duration::from_micros(blocked_us.load(AtomicOrdering::Relaxed));
 
     if total == 0 {
         println!("prepared     0/0 shaders (no shader containers found)");
         return Ok(());
     }
+    let (hits, misses) = d3d12x::shader_cache_stats();
+    let quads = if hardware_real && mode == PrepareMode::Full {
+        larp_gpu::pipeline::warm_recorded_quad_shaders(threads)
+    } else {
+        0
+    };
+    let blob_errors = if hardware_real {
+        larp_gpu::pipeline::flush_pipeline_cache()
+    } else {
+        CacheFlushFailures::default()
+    };
     let s = stats.into_inner().unwrap();
     if s.unsupported_mesh != 0 {
         eprintln!(
@@ -564,9 +979,8 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
             s.failed_pipelines,
         );
     }
-    let (hits, misses) = d3d12x::shader_cache_stats();
     println!(
-        "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} mode={mode:?} history_ms={}",
+        "timing       wall_ms={} scan_ms={} dedup_ms={} enqueue_ms={} shader_worker_ms={} pipeline_worker_ms={} workers={threads} compile_workers={compile_cap} quad_shaders={quads} mode={mode:?} history_ms={} no_blob_from_host={} not_flushed={}",
         start.elapsed().as_millis(),
         discovery.as_millis(),
         hashing.as_millis(),
@@ -574,6 +988,8 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
         s.shader_time.as_millis(),
         s.pipeline_time.as_millis(),
         history.as_millis(),
+        blob_errors.no_blob_from_host,
+        blob_errors.not_flushed,
     );
     println!(
         "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
@@ -587,15 +1003,32 @@ pub fn prepare_shaders(paths: Vec<PathBuf>, mode: PrepareMode, jobs: Option<usiz
     // A usable shader in this process is not a warm entry for the next
     // launch. Finish all work and preserve the summary before failing.
     let failures = larp_gpu::shader_cache::store_failures().saturating_sub(failures_before);
-    check_cache_writes(failures)
+    check_cache_publication(failures, blob_errors, |message| eprintln!("{message}"))
 }
 
-fn check_cache_writes(failures: u64) -> Result<()> {
-    if failures != 0 {
-        eprintln!("Shader preparation: {failures} shader cache errors.");
-        anyhow::bail!(
-            "Shader preparation incomplete. Check free space and write access in the cache folder, then retry."
-        );
+fn check_cache_publication(
+    shader_errors: u64,
+    pipeline: CacheFlushFailures,
+    mut emit: impl FnMut(String),
+) -> Result<()> {
+    let failed_writes = shader_errors.saturating_add(pipeline.write_failed);
+    if failed_writes > 0 {
+        emit(format!("Shader preparation: {failed_writes} shader cache errors."));
+    }
+    if pipeline.no_blob_from_host > 0 {
+        emit(format!(
+            "Shader preparation: {} pipeline blobs unavailable from the driver.",
+            pipeline.no_blob_from_host
+        ));
+    }
+    if pipeline.not_flushed > 0 {
+        emit(format!("Shader preparation: {} pipeline cache flush failures.", pipeline.not_flushed));
+    }
+    if failed_writes > 0 {
+        anyhow::bail!("Shader preparation incomplete. Check free space and write access in the cache folder, then retry.");
+    }
+    if pipeline.no_blob_from_host > 0 || pipeline.not_flushed > 0 {
+        anyhow::bail!("Shader preparation incomplete. See the pipeline cache details above.");
     }
     Ok(())
 }
@@ -621,10 +1054,19 @@ mod tests {
 
     #[test]
     fn usable_translations_do_not_hide_cache_write_failures() {
-        check_cache_writes(0).unwrap();
+        check_cache_publication(0, CacheFlushFailures::default(), |_| unreachable!()).unwrap();
         for failures in [1, 12, u64::MAX] {
-            assert!(check_cache_writes(failures).unwrap_err().to_string().contains("write access"));
+            let error = check_cache_publication(failures, CacheFlushFailures::default(), |_| {}).unwrap_err();
+            assert!(error.to_string().contains("write access"));
         }
+        let mut lines = Vec::new();
+        let pipeline = CacheFlushFailures { write_failed: 0, no_blob_from_host: 2, not_flushed: 1 };
+        let error = check_cache_publication(0, pipeline, |line| lines.push(line)).unwrap_err();
+        assert!(!error.to_string().contains("write access"));
+        assert_eq!(lines, [
+            "Shader preparation: 2 pipeline blobs unavailable from the driver.",
+            "Shader preparation: 1 pipeline cache flush failures.",
+        ]);
     }
     use larp_shader::Container;
 
@@ -1469,5 +1911,105 @@ mod tests {
         assert_eq!(submitted.load(Ordering::Acquire), 2);
         assert_eq!(lock(&reports).len(), before_abort);
         Ok(())
+    }
+
+    #[test]
+    fn hardware_prepare_uses_full_translation_pool_and_gated_compile_cap() {
+        // Hardware Balanced/Full: translate at full logical cores, gate D3D12
+        // compute compiles to hardware_cap (e.g. 14 on 16T 32GB NVIDIA, 8 on AMD).
+        assert_eq!(prepare_worker_counts(None, 16, true, true, false, 14), (16, 14));
+        assert_eq!(prepare_worker_counts(None, 16, true, true, true, 8), (16, 8));
+        assert_eq!(prepare_worker_counts(Some(6), 16, true, true, false, 14), (6, 6));
+        assert_eq!(prepare_worker_counts(Some(20), 16, true, true, false, 14), (20, 14));
+        assert_eq!(prepare_worker_counts(Some(32), 32, true, true, true, 8), (32, 8));
+        assert_eq!(prepare_worker_counts(Some(0), 16, true, true, true, 8), (1, 1));
+        // WARP / Fast retain existing worker_threads rules.
+        assert_eq!(prepare_worker_counts(None, 16, true, false, false, 14), (12, 12));
+        assert_eq!(prepare_worker_counts(None, 16, true, false, true, 8), (8, 8));
+        assert_eq!(prepare_worker_counts(None, 16, false, false, false, 14), (16, 16));
+    }
+
+    #[test]
+    fn compile_gate_limits_concurrent_driver_compiles() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gate = CompileGate::default();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let _permit = gate.acquire(&|| 2);
+                    let now = active.fetch_add(1, Ordering::AcqRel) + 1;
+                    peak.fetch_max(now, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(10));
+                    active.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+        });
+        assert!(peak.load(Ordering::Relaxed) <= 2);
+        assert_eq!(active.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn largest_first_queue_schedules_heaviest_containers_first_with_fifo_ties() {
+        let queue = Queue::new(true);
+        for (len, tag) in [(32, 1u8), (256, 2), (128, 3), (256, 4), (64, 5)] {
+            let mut bytes = vec![0u8; len];
+            bytes[0] = tag;
+            let hash = blake3::hash(&bytes);
+            queue.push(bytes, hash, || 4096, || {}).unwrap();
+        }
+        drop(Close(&queue));
+        let mut order = Vec::new();
+        while let Some((bytes, _)) = queue.take(&|| (1, None)) {
+            order.push((bytes.len(), bytes[0]));
+            queue.finish(bytes.capacity());
+        }
+        assert_eq!(order, [(256, 2), (256, 4), (128, 3), (64, 5), (32, 1)]);
+    }
+
+    #[test]
+    fn parallel_scan_deduplicates_across_files_and_stops_on_worker_error() -> std::io::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("vodka-parscan-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let mut paths = Vec::new();
+        for i in 0..8u8 {
+            let p = root.join(format!("f{i}.bin"));
+            // Share fixture 1 across every file plus a unique fixture per file.
+            let mut data = Vec::new();
+            data.extend_from_slice(&dxbc_fixture(1));
+            data.extend_from_slice(&dxbc_fixture(10 + i));
+            std::fs::write(&p, data)?;
+            paths.push(p);
+        }
+
+        let submitted = Mutex::new(HashSet::new());
+        let (unique, _) = scan_parallel_with_interval(
+            &paths,
+            4,
+            Duration::from_millis(1),
+            &|bytes, hash, _| {
+                assert!(lock(&submitted).insert(hash), "duplicate hash submitted");
+                assert_eq!(bytes.len(), 32);
+                Ok(())
+            },
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(unique, 9);
+        assert_eq!(lock(&submitted).len(), 9);
+
+        let err = scan_parallel_with_interval(
+            &paths,
+            4,
+            Duration::from_secs(60),
+            &|_, _, _| anyhow::bail!("worker stopped"),
+            &|_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "worker stopped");
+
+        std::fs::remove_dir_all(&root)
     }
 }

@@ -449,7 +449,10 @@ impl Shader {
             }
             let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
-            let done = translate(&self.container, false, false, spill_cell);
+            let done = match self.translated.get().and_then(Option::as_ref) {
+                Some(base) => translate_with_native(&self.container, false, false, base),
+                None => translate(&self.container, false, false, spill_cell),
+            };
             drop(zone);
             match done {
                 Ok(mut t) => { t.store_dxil(); Some(t) },
@@ -481,7 +484,7 @@ impl Shader {
         let slot: &'static OnceLock<Option<Translated>> = {
             let mut map = UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner());
             let key = (self.hash.clone(), self.stage, quad);
-            *map.entry(key).or_insert_with(|| Box::leak(Box::new(OnceLock::new())))
+            map.entry(key).or_insert_with(|| Box::leak(Box::new(OnceLock::new())))
         };
         if let Some(t) = slot.get() {
             return t.as_ref();
@@ -504,7 +507,10 @@ impl Shader {
                 self.stage,
                 self.hash
             );
-            let done = translate(&self.container, quad, true, spill_cell);
+            let done = match self.translated.get().and_then(Option::as_ref) {
+                Some(base) => translate_with_native(&self.container, quad, true, base),
+                None => translate(&self.container, quad, true, spill_cell),
+            };
             drop(zone);
             match done {
                 Ok(mut t) => {
@@ -545,18 +551,20 @@ impl Shader {
         timed(
             &self.quad,
             || {
-                if self.stage != "pixel" || self.translated()?.replaced {
-                    if self.stage == "pixel" {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
-                             mask are drawn whole"
-                        );
-                    }
+                if self.stage != "pixel" || self.container.is_empty() {
+                    return None;
+                }
+                let base = self.translated()?;
+                if base.replaced {
+                    tracing::warn!(
+                        hash = %self.hash,
+                        "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
+                         mask are drawn whole"
+                    );
                     return None;
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true, false, None);
+                let done = translate_with_native(&self.container, true, false, base);
                 drop(zone);
                 match done {
                     Ok(mut t) => { t.store_dxil();
@@ -703,8 +711,13 @@ fn replace(
     host: &mut larp_shader::emit::HostShader,
     without: bool,
 ) -> Result<bool, String> {
+    // Most shaders have no replacement. Avoid re-parsing their container
+    // for effect exclusions when there is no alternate code to select.
+    if !without && !crate::shader_replace::has(hash, stage) {
+        return Ok(false);
+    }
     let stripped = !without && crate::shader_cache::postfx_strips(container).any();
-    if stripped && crate::shader_replace::has(hash, stage) {
+    if stripped {
         tracing::info!(
             stage,
             hash,
@@ -749,14 +762,26 @@ pub fn shader_for_preparation(
     hash: &str,
     translated: Result<larp_shader::emit::HostShader, String>,
 ) -> Result<larp_shader::emit::HostShader, String> {
+    shader_for_preparation_checked(container, hash, translated).map(|(host, _)| host)
+}
+
+/// Same as [`shader_for_preparation`], also returning whether a replacement
+/// supplied the final code (so offline hardware compute compilation can reuse
+/// the translation directly without double-reading the shader cache).
+fn shader_for_preparation_checked(
+    container: &[u8],
+    hash: &str,
+    translated: Result<larp_shader::emit::HostShader, String>,
+) -> Result<(larp_shader::emit::HostShader, bool), String> {
     let (mut host, without) = match translated {
         Ok(host) => (host, false),
         Err(e) => (untranslated(container, hash, None, None).ok_or(e)?.host, true),
     };
-    if let Some(stage) = crate::shader_replace::stage_name(host.stage) {
-        replace(container, hash, stage, &mut host, without)?;
-    }
-    Ok(host)
+    let replaced = match crate::shader_replace::stage_name(host.stage) {
+        Some(stage) => replace(container, hash, stage, &mut host, without)?,
+        None => false,
+    };
+    Ok((host, replaced))
 }
 
 /// For a program that does not translate, what its replacement binds when
@@ -810,6 +835,38 @@ fn translate(
         crate::shader_cache::host_shader(container)?
     };
     Ok(native_half(host, programs))
+}
+
+/// Translates `container` reusing the console-program metadata (`used`,
+/// `stores*`, `threads`) already decoded for `base` from the same container,
+/// avoiding duplicate DXBC parse, zlib inflate and GFX10 ISA decode.
+fn translate_with_native(
+    container: &[u8],
+    quad_masked: bool,
+    unpromoted: bool,
+    base: &Translated,
+) -> Result<Translated, String> {
+    crate::descriptor::host::probe_view_limit();
+    let host = if quad_masked && unpromoted {
+        crate::shader_cache::host_shader_quad_unpromoted(container)?
+    } else if quad_masked {
+        crate::shader_cache::host_shader_quad_masked(container)?
+    } else if unpromoted {
+        crate::shader_cache::host_shader_unpromoted(container)?
+    } else {
+        crate::shader_cache::host_shader(container)?
+    };
+    Ok(Translated {
+        host,
+        used: base.used.clone(),
+        stores: base.stores,
+        stores_by_address: base.stores_by_address,
+        stores_images: base.stores_images,
+        threads: base.threads,
+        replaced: false,
+        dxil: Mutex::new(None),
+        plan: OnceLock::new(),
+    })
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
@@ -1279,7 +1336,7 @@ pub(crate) extern "system" fn create_stream(
         }
         at += size;
     }
-    hand_out(shaders, Some(Arc::new(graphics)), record, iid, out)
+    hand_out(shaders, Some(graphics.into()), record, iid, out)
 }
 
 extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT {
@@ -1496,6 +1553,151 @@ fn worker_stack_override_preserves_zero_and_caps_large_requests() {
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();
+}
+
+/// Whether offline shader preparation selected the software WARP device.
+pub fn offline_warp() -> bool {
+    crate::shader_cache::offline_warp()
+}
+
+/// Hardware worker ceiling for offline pipeline compilation: matches startup
+/// burst sizing (`make::hardware_prepare_workers`, AMD capped at 8).
+pub fn hardware_prepare_workers(logical: usize, amd: bool) -> usize {
+    make::hardware_prepare_workers(logical, amd)
+}
+
+/// Starts the NVIDIA DXCache working-set trimmer during offline hardware
+/// preparation so large mapped caches do not starve physical RAM.
+pub fn start_driver_cache_trim() {
+    crate::drivercache::start();
+}
+
+/// Keeps pipeline blob writer threads at normal priority while offline
+/// preparation is running so they are not EcoQoS-starved behind compile workers.
+pub fn set_offline_preparing(active: bool) {
+    blobs::set_offline_preparing(active);
+}
+
+/// Opts the current offline worker thread out of Windows 11 EcoQoS throttling.
+pub fn disable_thread_power_throttling() {
+    crate::host::disable_thread_power_throttling();
+}
+
+/// Hardware preparation uses the same replacement, native resources, root
+/// signature, guarded driver calls and fallback paths as a gameplay dispatch.
+/// A checked PSO can still fail to persist. Check the writer at the end.
+pub fn prepare_hardware_compute_pipeline(
+    container: Vec<u8>,
+    hash: &str,
+    translated: Result<larp_shader::emit::HostShader, String>,
+) -> Result<Option<bool>, String> {
+    use larp_shader::{Container, FourCC, HwStage};
+    let (host, replaced) = shader_for_preparation_checked(&container, hash, translated)?;
+    // An interface-only replacement may have resolved a non-compute stage.
+    if host.stage != HwStage::Cs || left_out_on_amd(hash) {
+        return Ok(None);
+    }
+    let programs = Container::parse(&container)
+        .ok()
+        .and_then(|c| larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok())
+        .unwrap_or_default();
+    let spilled = programs.iter().any(larp_shader::spill::is_spilled);
+    if spilled {
+        return Ok(None);
+    }
+    let mut t = native_half(host, programs);
+    t.replaced = replaced;
+    t.store_dxil();
+    let shader = Arc::new(Shader {
+        stage: "compute",
+        hash: hash.to_owned(),
+        cull: crate::cullfirst::on() && crate::cullfirst::of_container("compute", &container),
+        container,
+        builder_spilled: OnceLock::from(spilled),
+        compile_started: Default::default(),
+        translated: OnceLock::from(Some(t)),
+        unreplaced: OnceLock::new(),
+        quad: OnceLock::new(),
+    });
+    if skipped_shader(std::slice::from_ref(&shader)).is_some() {
+        return Ok(None);
+    }
+    blobs::waits_for_room();
+    // Always validate the payload and try the cached PSO on the live device.
+    // The normal path rebuilds and atomically replaces only the failed entry.
+    Ok(Some(host::HostPipeline::new(&[shader], None, false).is_some()))
+}
+
+fn recorded_pixels(
+    list: Vec<created::Listed>,
+    drawn: &std::collections::HashSet<String>,
+    quads: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<String> {
+    list.into_iter()
+        .filter(|item| item.shaders.iter().any(|(stage, _)| *stage == "pixel"))
+        .filter(|item| make::drawn_history(&item.key(), drawn, quads).1)
+        .flat_map(|item| item.shaders)
+        .filter_map(|(stage, hash)| (stage == "pixel").then_some(hash))
+        .collect()
+}
+
+/// Translate only recorded mask variants, never speculative target sets.
+/// Use Play's pixel selection so an accepted replacement has no mask variant,
+/// while a stripped or refused replacement can still use the translation.
+pub fn warm_recorded_quad_shaders(threads: usize) -> usize {
+    let quads = created::quads();
+    let drawn = created::drawn();
+    if quads.is_empty() && drawn.is_empty() {
+        return 0;
+    }
+    let pixels = recorded_pixels(created::list(), &drawn, &quads);
+    if pixels.is_empty() {
+        return 0;
+    }
+    let wanted = pixels.iter().map(String::as_str).collect();
+    let mut shaders: Vec<_> = created::selected_containers(&wanted)
+        .into_values()
+        .map(|mut stored| stored.resolve("pixel"))
+        .collect();
+    if shaders.is_empty() {
+        return 0;
+    }
+    // Schedule largest quad pixel containers first (LPT) to minimize tail wait.
+    shaders.sort_unstable_by_key(|a| std::cmp::Reverse(a.container.len()));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let warmed = std::sync::atomic::AtomicUsize::new(0);
+    let workers = compile_budget(threads.min(shaders.len())).0;
+    std::thread::scope(|scope| {
+        let run = || {
+            disable_thread_power_throttling();
+            while let Some(shader) = shaders.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if shader.quad_translated().is_some() {
+                    warmed.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        };
+        for _ in 1..workers {
+            let _ = worker_builder().spawn_scoped(scope, run);
+        }
+        run();
+    });
+    let count = warmed.into_inner();
+    tracing::info!(requested = pixels.len(), stored = shaders.len(), warmed = count, "recorded quad pixel shaders");
+    count
+}
+
+/// Reasons offline preparation could not save pipeline cache entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheFlushFailures {
+    pub write_failed: u64,
+    pub no_blob_from_host: u64,
+    /// Entries still pending or refused by the writer queue.
+    pub not_flushed: u64,
+}
+
+/// Wait for offline writes and report any cache publication failures.
+pub fn flush_pipeline_cache() -> CacheFlushFailures {
+    blobs::flush_all()
 }
 
 /// At the end of a run: the pipelines' blobs still queued are written

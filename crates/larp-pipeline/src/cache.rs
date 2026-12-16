@@ -1,5 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 
@@ -38,6 +40,8 @@ impl CacheKey {
 #[derive(Debug, Clone)]
 pub struct Cache {
     root: PathBuf,
+    // Lock-free 256-bit bitmap tracking which `00`..`ff` bucket dirs exist.
+    created_buckets: Arc<[AtomicU64; 4]>,
 }
 
 impl Cache {
@@ -46,12 +50,41 @@ impl Cache {
         let root = root.into();
         larp_core::ensure_outside_repo(&root)?;
         std::fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
-        Ok(Cache { root })
+        Ok(Cache {
+            root,
+            created_buckets: Arc::new([const { AtomicU64::new(0) }; 4]),
+        })
+    }
+
+    fn ensure_bucket(&self, bucket: u8, dir: &Path) -> std::io::Result<()> {
+        let word = usize::from(bucket >> 6);
+        let mask = 1u64 << (bucket & 63);
+        if self.created_buckets[word].load(Ordering::Relaxed) & mask != 0 {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir)?;
+        self.created_buckets[word].fetch_or(mask, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn path_for(&self, key: &CacheKey) -> PathBuf {
-        let hex = key.to_hex();
-        self.root.join(&hex[..2]).join(&hex[2..])
+        let hex = hex_bytes(key.as_bytes());
+        let hex = std::str::from_utf8(&hex).expect("hex is ASCII");
+        let mut out = std::ffi::OsString::with_capacity(self.root.as_os_str().len() + 66);
+        out.push(&self.root);
+        let needs_sep = !self
+            .root
+            .as_os_str()
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|&b| b == b'/' || b == b'\\');
+        if needs_sep {
+            out.push(std::path::MAIN_SEPARATOR_STR);
+        }
+        out.push(&hex[..2]);
+        out.push(std::path::MAIN_SEPARATOR_STR);
+        out.push(&hex[2..]);
+        PathBuf::from(out)
     }
 
     /// Returns the cached output for `input`, converting it first if needed.
@@ -79,13 +112,28 @@ impl Cache {
         let path = self.path_for(key);
         let _zone = larp_tracy::zone!("cache: write");
         let dir = path.parent().expect("hashed path has a parent");
-        std::fs::create_dir_all(dir)?;
+        let bucket = key.as_bytes()[0];
+        self.ensure_bucket(bucket, dir)?;
         // Write-then-rename so readers never see partial output.
         let tmp = tempfile_in(dir);
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Bucket directory was removed externally; recreate and retry once.
+                let word = usize::from(bucket >> 6);
+                let mask = 1u64 << (bucket & 63);
+                self.created_buckets[word].fetch_and(!mask, Ordering::Relaxed);
+                self.ensure_bucket(bucket, dir)?;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)?
+            }
+            result => result?,
+        };
         let written = file.write_all(output);
         drop(file);
         if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
@@ -100,11 +148,33 @@ impl Cache {
     }
 }
 
+fn hex_bytes(bytes: &[u8; 32]) -> [u8; 64] {
+    const TABLE: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0u8; 64];
+    for (i, &b) in bytes.iter().enumerate() {
+        out[i * 2] = TABLE[(b >> 4) as usize];
+        out[i * 2 + 1] = TABLE[(b & 0x0f) as usize];
+    }
+    out
+}
+
 fn tempfile_in(dir: &Path) -> PathBuf {
+    use std::fmt::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp-{}-{n}", std::process::id()))
+    let mut out = std::ffi::OsString::with_capacity(dir.as_os_str().len() + 32);
+    out.push(dir);
+    let needs_sep = !dir
+        .as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|&b| b == b'/' || b == b'\\');
+    if needs_sep {
+        out.push(std::path::MAIN_SEPARATOR_STR);
+    }
+    let _ = write!(out, ".tmp-{}-{n}", std::process::id());
+    PathBuf::from(out)
 }
 
 #[cfg(test)]

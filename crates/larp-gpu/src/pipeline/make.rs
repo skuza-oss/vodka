@@ -393,16 +393,24 @@ unsafe impl Send for Pending {}
 // SAFETY: as above.
 unsafe impl Sync for Pending {}
 
+// An indirect mesh dispatch in the opening waterfront scene repeatedly
+// missed its first use, even with warm blobs. Keep only that exact state,
+// not every material of the mesh. Normal retention floors still apply.
+const OPENING_MESH: &str = "a19098f975384df4f5fcc600e5578f91";
+
+fn priority_graphics(key: &str, shaders: &[Arc<Shader>]) -> bool {
+    key == OPENING_MESH || shaders.iter().any(|s| {
+        s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str())
+    })
+}
+
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
         let is_compute = matches!(shaders.as_slice(), [only] if only.stage == "compute");
         let tier = if is_compute {
             TIER_NONE
-        } else if shaders
-            .iter()
-            .any(|s| s.cull || crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
-        {
+        } else if priority_graphics(&key, &shaders) {
             TIER_DRAWN
         } else if graphics
             .as_deref()
@@ -754,11 +762,11 @@ impl Pending {
             .or_else(|| self.base.as_deref().and_then(|b| b.graphics.as_deref()))
     }
 
-    /// Whether this pipeline is a non-lasting depth-tested world geometry,
-    /// depth-only/shadow, or quad-mask geometry pipeline that can compile
-    /// asynchronously without stalling the frame.
+    /// Depth-tested color geometry (including quad variants). Depth-only
+    /// shadows, culls and one-shot bakes must never use the async path.
     fn is_async_geometry(&self) -> bool {
         !self.lasting()
+            && !self.culls()
             && self
                 .graphics_state()
                 .is_some_and(GraphicsState::is_depth_tested_geometry)
@@ -1793,6 +1801,16 @@ fn preload_on_creation(lazy: bool, compute: bool, tier: u8) -> bool {
     !lazy || compute || matches!(tier, TIER_DRAWN | TIER_PREDICTED)
 }
 
+/// A live creation may precede the list reader or be the only source of
+/// a missing container. Both paths must apply history before queueing.
+fn queue_variant(p: &Arc<Pending>, exact: bool) {
+    let q = shared(Pending::quad_of(p));
+    if exact {
+        q.mark_preload_drawn();
+    }
+    queue(&q);
+}
+
 /// Compute dispatches are synchronous. Deferring them to their first
 /// dispatch can cost seconds of the opening sequence while its clock runs.
 /// In lazy mode use the title's own two creation batches, with the usual
@@ -1817,7 +1835,12 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     });
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    if !p.computes() && prior_draws().contains(p.key()) {
+    let (drawn, exact) = if p.computes() {
+        (false, false)
+    } else {
+        drawn_history(p.key(), prior_draws(), prior_quads())
+    };
+    if drawn {
         p.mark_preload_drawn();
     } else if plan.cuts {
         mark_prediction(&p, lazy, true, false, &CUTS);
@@ -1825,10 +1848,8 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     if preload_on_creation(lazy, p.computes(), p.preload_tier()) {
         queue(&p);
     }
-    if lazy && !p.computes() && prior_quads().contains(p.key()) {
-        let q = shared(Pending::quad_of(&p));
-        q.mark_preload_drawn();
-        queue(&q);
+    if exact {
+        queue_variant(&p, true);
     }
     p
 }
@@ -1847,8 +1868,8 @@ fn listed_quad_key<'a>(recorded: &[(&str, String)], p: &'a Pending) -> Cow<'a, s
 
 /// A quad draw also uses the base pipeline. Older histories may contain
 /// just the base in quad-pipelines.txt or just the variant's drawn key.
-fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
-    let variant = quads.contains(key) || drawn.contains(&quad_key(key));
+pub(super) fn drawn_history(key: &str, drawn: &HashSet<String>, quads: &HashSet<String>) -> (bool, bool) {
+    let variant = quads.contains(key) || (!drawn.is_empty() && drawn.contains(&quad_key(key)));
     (variant || drawn.contains(key), variant)
 }
 
@@ -1937,10 +1958,12 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
         } else {
             super::created::containers()
         };
+        let use_target_sets = !lazy && (!with_variant.is_empty() || !drawn_keys.is_empty());
         let selected = list.len();
         let stored_shaders = containers.len();
         let mut target_sets = HashSet::new();
         let [mut queued, mut variants, mut without_shader, mut drawn_marked] = [0u64; 4];
+        let mut related_preloads = 0;
         let resolved = list.into_iter().filter_map(|listed| {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
@@ -1949,8 +1972,8 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                 .collect();
             let Some(shaders) = shaders else {
                 // Even an unavailable shader can identify targets for other records.
-                if !lazy && !with_variant.is_empty()
-                    && with_variant.contains(&listed.key())
+                if use_target_sets
+                    && drawn_history(&listed.key(), drawn_keys, with_variant).1
                     && let Some(g) = listed.graphics()
                 {
                     target_sets.insert(g.target_set());
@@ -1959,23 +1982,26 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
                 return None;
             };
             let p = Pending::new(shaders, listed.graphics());
-            if lazy && listed_quad_key(&listed.shaders, &p).as_ref() != p.key() {
-                // A shared container resolved with a different stage.
-                // Let live creation supply this record instead.
+            let quad_base = listed_quad_key(&listed.shaders, &p);
+            let (drawn, exact) = if p.computes() {
+                (false, false)
+            } else {
+                drawn_history(&quad_base, drawn_keys, with_variant)
+            };
+            if use_target_sets && exact && let Some(g) = &p.graphics {
+                target_sets.insert(g.target_set());
+            }
+            if quad_base.as_ref() != p.key() {
+                // A shared container resolved with a different stage. Never
+                // transfer the record's history to a different pipeline.
                 without_shader += 1;
                 return None;
             }
-            if !lazy && !with_variant.is_empty()
-                && let Some(g) = &p.graphics
-                && with_variant.contains(listed_quad_key(&listed.shaders, &p).as_ref())
-            {
-                target_sets.insert(g.target_set());
-            }
-            Some(shared(p))
+            Some((p, drawn, exact))
         });
-        let mut related_preloads = 0;
-        let mut enqueue = |p: Arc<Pending>, variant: bool| {
-            if (lazy && variant) || drawn_keys.contains(p.key()) {
+        let mut enqueue = |p: Arc<Pending>, drawn: bool, exact: bool, related: bool| {
+            let variant = exact || related;
+            if drawn {
                 p.mark_preload_drawn();
                 drawn_marked += 1;
             } else if predict {
@@ -1991,31 +2017,22 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions) {
             queue(&p);
             queued += 1;
             if variant {
-                let q = shared(Pending::quad_of(&p));
-                if lazy || drawn_keys.contains(q.key()) {
-                    q.mark_preload_drawn();
-                    drawn_marked += 1;
-                }
-                queue(&q);
+                queue_variant(&p, exact);
+                drawn_marked += u64::from(exact);
                 variants += 1;
             }
         };
-        if lazy {
-            for p in resolved {
-                let (_, variant) = drawn_history(p.key(), drawn_keys, with_variant);
-                enqueue(p, variant);
+        if use_target_sets {
+            // A late record can select an earlier pipeline. Keep only the
+            // shared handles here, not a second copy of every Pending.
+            let pending: Vec<_> = resolved.map(|(p, drawn, exact)| (shared(p), drawn, exact)).collect();
+            for (p, drawn, exact) in pending {
+                let related = p.graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
+                enqueue(p, drawn, exact, related);
             }
-        } else if with_variant.is_empty() {
-            resolved.for_each(|p| enqueue(p, false));
         } else {
-            // A late record can select an earlier pipeline. Consume the list
-            // into shared handles, releasing its shader names as we go, then
-            // queue bases and variants in the original order.
-            let pending: Vec<_> = resolved.collect();
-            for p in pending {
-                let variant = !target_sets.is_empty()
-                    && p.graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
-                enqueue(p, variant);
+            for (p, drawn, exact) in resolved {
+                enqueue(shared(p), drawn, exact, false);
             }
         }
         tracing::info!(
@@ -2392,7 +2409,7 @@ fn progress_panel(made: u64, of: u64, pressure: Option<Pressure>) -> crate::over
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
     let count = format!("{made} / {of}");
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
+    let filled = (made * u64::from(u16::MAX)).checked_div(of).map_or(u16::MAX, |n| n as u16);
     let mut panel = Panel {
         columns: COLUMNS,
         rows: vec![
@@ -2491,8 +2508,9 @@ const MAKING: u8 = 3;
 
 /// How far into the graphics lane [`Queue::pop_any`] looks for a pipeline
 /// whose new shaders no other worker is compiling: a material's variants
-/// run to more than 64 in the world's load.
-const GRAPHICS_SCAN: usize = 256;
+/// often run to hundreds in the world's load, and compute LPT also scans
+/// this window so the slowest compute shaders start with all workers free.
+const GRAPHICS_SCAN: usize = 1024;
 
 struct Queue {
     /// Compute pipelines, made ahead of the graphics variants: the slowest
@@ -2706,10 +2724,58 @@ impl Queue {
         p.queue_state.store(MAKING, Ordering::Relaxed);
     }
 
+    /// Prefer fast warmed blob loads and critical compute/lasting/cull requests
+    /// ahead of cold un-warmed async/quad compiles so a 2 ms blob load never
+    /// sits seconds behind a cold background quad compile in `self.requested`.
+    fn pop_from_requested(requested: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
+        while requested.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != REQUESTED) {
+            requested.pop_front();
+        }
+        if requested.is_empty() {
+            return None;
+        }
+        let fast = |p: &Pending| {
+            p.warmed.load(Ordering::Relaxed) || p.computes() || p.lasting() || p.culls()
+        };
+        if fast(&requested[0]) {
+            return requested.pop_front();
+        }
+        let at = requested
+            .iter()
+            .take(64)
+            .position(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED && fast(p))
+            .unwrap_or(0);
+        requested.remove(at)
+    }
+
+    /// Schedule largest compute shader containers first (LPT) within a bounded
+    /// window so multi-second compute compiles start with every worker free
+    /// instead of straggling at the tail.
+    fn pop_from_compute(lane: &mut VecDeque<Arc<Pending>>) -> Option<Arc<Pending>> {
+        while lane.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
+            lane.pop_front();
+        }
+        if lane.len() <= 1 {
+            return lane.pop_front();
+        }
+        let mut best_idx = 0usize;
+        let mut best_size = lane[0].shaders.iter().map(|s| s.container.len()).sum::<usize>();
+        for (i, p) in lane.iter().enumerate().take(GRAPHICS_SCAN).skip(1) {
+            if p.queue_state.load(Ordering::Relaxed) != QUEUED {
+                continue;
+            }
+            let size = p.shaders.iter().map(|s| s.container.len()).sum::<usize>();
+            if size > best_size {
+                best_size = size;
+                best_idx = i;
+            }
+        }
+        lane.remove(best_idx)
+    }
+
     fn pop_requested(&mut self, worker: usize) -> Option<Arc<Pending>> {
         self.done(worker);
-        let p = std::iter::from_fn(|| self.requested.pop_front())
-            .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)?;
+        let p = Self::pop_from_requested(&mut self.requested)?;
         self.begin(worker, &p);
         Some(p)
     }
@@ -2722,17 +2788,13 @@ impl Queue {
     fn pop_any(&mut self, worker: usize) -> Option<(Arc<Pending>, bool)> {
         self.done(worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
-        let requested = std::iter::from_fn(|| self.requested.pop_front())
-            .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
+        let requested = Self::pop_from_requested(&mut self.requested);
         // Compute pipelines ahead of graphics preloads (drawn -> rts=0 shadows
         // -> other graphics_no_depth -> async depth-tested geometry), using
         // lookahead to avoid compiling the same brand-new shader on two workers.
         let is_requested = requested.is_some();
         let p = requested
-            .or_else(|| {
-                std::iter::from_fn(|| self.compute_queued.pop_front())
-                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-            })
+            .or_else(|| Self::pop_from_compute(&mut self.compute_queued))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_drawn, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_shadows, &self.compiling))
             .or_else(|| Self::pop_from_graphics(&mut self.preload_other, &self.compiling))
@@ -3125,15 +3187,14 @@ pub(crate) fn left_out_on_amd(hash: &str) -> bool {
     GLASS.skip(hash, larp_shader::emit::host_is_amd(), || std::env::var("LARP_AMD_GLASS_PREPASS"))
 }
 
-/// The most pipeline workers a PC's physical memory lets compile concurrently
-/// (~400–600 MB driver working set each; 32 GiB capped at 8 so PCs with
-/// background apps open do not exhaust physical RAM and thrash the pagefile, #239).
+/// Installed RAM ceiling for a startup burst. Keep the lower steady-state
+/// caps while gameplay and streaming are competing for the same memory.
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
         Some(gb) if gb <= 16 => 4,
-        Some(gb) if gb <= 24 => 6,
-        Some(gb) if gb <= 32 => 8,
-        Some(gb) if gb <= 64 => 16,
+        Some(gb) if gb <= 24 => 8,
+        Some(gb) if gb <= 32 => 14,
+        Some(gb) if gb <= 64 => 20,
         Some(_) => 24,
         None => 8,
     }
@@ -3141,39 +3202,74 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 
 /// Steady worker count: three quarters of logical processors, capped by RAM.
 fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
-    (logical * 3 / 4).clamp(2, 24).min(memory_cap(ram_gib)).max(2)
+    let cap = match ram_gib {
+        Some(17..=24) => 6,
+        Some(25..=32) => 8,
+        Some(33..=64) => 16,
+        _ => memory_cap(ram_gib),
+    };
+    (logical * 3 / 4).clamp(2, 24).min(cap)
 }
 
-/// Startup menu-hold burst worker count: up to 100% of logical processors
-/// (capped at 24 and by RAM) while the title waits at its menu; extra workers
-/// past `steady` exit once the hold ends (`larpcity/larp`).
+/// Startup menu-hold burst worker count: leaves 2 threads of headroom on 8+
+/// logical-core hosts for NVIDIA's internal compiler pool, blob writers, and
+/// OS/title work (capped at 24 and by RAM); extra workers past `steady` exit
+/// once the hold ends (`larpcity/larp`).
 fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
-    logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
+    let target = if logical >= 8 { logical.saturating_sub(2) } else { logical };
+    target.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
 // AMD's driver compiler can crash with more than eight jobs in flight
-// (larp #208). Keep explicit overrides and the lower memory caps.
+// (larp #208). Apply the ceiling to explicit requests as well.
 fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, amd: bool) -> (usize, usize) {
-    if let Some(n) = asked {
-        return (n, n);
-    }
     let cap = if amd { 8 } else { usize::MAX };
+    if let Some(n) = asked {
+        return (n.min(cap), n.min(cap));
+    }
     (default_workers_for(logical, ram_gib).min(cap), hold_workers_for(logical, ram_gib).min(cap))
 }
 
-/// Free physical RAM each pipeline worker is sized for at the start
-/// ([`fit_to_free_ram`]): a translation and the driver's compile, with the
-/// title loading alongside (#244: 8 workers on a 32 GiB PC still ran it
-/// out of physical RAM).
-const PHYS_PER_WORKER: u64 = 3 << 29;
+/// Offline `prepare-shaders` does not run the title alongside, and measured
+/// peak private bytes across 16 workers stay under 3 GiB (~180 MiB/worker).
+/// Use 512 MiB/worker headroom while keeping `memory_cap`, AMD's 8-worker cap,
+/// and `BulkLimit`'s 2 GiB / 1 GiB safety floors intact.
+const OFFLINE_PHYS_PER_WORKER: u64 = 512 << 20;
 
-/// `(steady, while_held)` worker counts fitted to `avail_phys` bytes of free
-/// physical RAM at the start: one per [`PHYS_PER_WORKER`] at most, never
+fn hardware_prepare_workers_for(
+    logical: usize,
+    ram_gib: Option<u64>,
+    amd: bool,
+    headroom: Option<u64>,
+) -> usize {
+    let ceiling = worker_limits(logical, ram_gib, None, amd).1;
+    let Some(avail) = headroom else {
+        return ceiling;
+    };
+    let cap = usize::try_from(avail / OFFLINE_PHYS_PER_WORKER)
+        .unwrap_or(usize::MAX)
+        .max(THROTTLED_WORKERS);
+    ceiling.min(cap)
+}
+
+/// Hardware concurrency ceiling for offline `prepare-shaders` pipeline builds:
+/// matches startup burst limits (`hold_workers_for`, capped at 8 on AMD).
+pub(super) fn hardware_prepare_workers(logical: usize, amd: bool) -> usize {
+    let headroom = avail_memory_headroom().map(|(commit, ram)| commit.min(ram));
+    hardware_prepare_workers_for(logical, total_ram_gib(), amd, headroom)
+}
+
+/// Initial headroom per worker. BulkLimit also clamps new starts under
+/// 2 GiB or 1 GiB of either physical RAM or Windows commit headroom.
+const PHYS_PER_WORKER: u64 = 1 << 30;
+
+/// Steady and burst worker counts fitted to the smaller of free RAM
+/// and commit headroom at the start: one per [`PHYS_PER_WORKER`] at most, never
 /// under [`THROTTLED_WORKERS`] (nor over the counts given); as given when
 /// it is not known.
-fn fit_to_free_ram(counts: (usize, usize), avail_phys: Option<u64>) -> (usize, usize) {
+fn fit_to_free_ram(counts: (usize, usize), headroom: Option<u64>) -> (usize, usize) {
     let (steady, while_held) = counts;
-    let Some(avail) = avail_phys else {
+    let Some(avail) = headroom else {
         return counts;
     };
     let cap = usize::try_from(avail / PHYS_PER_WORKER).unwrap_or(usize::MAX).max(THROTTLED_WORKERS);
@@ -3192,18 +3288,24 @@ fn worker_plan(
     ram_gib: Option<u64>,
     asked: Option<usize>,
     amd: bool,
-    avail_phys: Option<u64>,
+    headroom: Option<u64>,
     in_world: Option<usize>,
     recover: bool,
 ) -> WorkerPlan {
     let limits = worker_limits(logical, ram_gib, asked, amd);
-    let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, avail_phys) };
+    let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, headroom) };
     WorkerPlan {
         // Never let reserve threads raise the retirement threshold.
         steady: in_world.map_or(steady, |n| n.clamp(1, initial.max(1))),
         initial,
         spawn: if recover && asked.is_none() { limits.1 } else { initial },
     }
+}
+
+fn parse_pipeline_recovery(val: Option<&str>) -> bool {
+    !val.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
 }
 
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
@@ -3223,16 +3325,18 @@ fn worker_count() -> WorkerPlan {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let avail_phys = memory_status().map(|m| m.ull_avail_phys);
+    let available = avail_memory_headroom();
+    let headroom = available.map(|(commit, ram)| commit.min(ram));
     let in_world = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
         .ok().and_then(|n| n.trim().parse::<usize>().ok());
     let recover = startup_active()
-        && std::env::var_os("LARP_PIPELINE_RECOVERY").is_some_and(|v| v == "1")
+        && parse_pipeline_recovery(std::env::var("LARP_PIPELINE_RECOVERY").ok().as_deref())
         && !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).reserves_retired;
-    let plan = worker_plan(logical, ram_gib, asked, larp_shader::emit::host_is_amd(), avail_phys, in_world, recover);
+    let plan = worker_plan(logical, ram_gib, asked, larp_shader::emit::host_is_amd(), headroom, in_world, recover);
     tracing::info!(
         workers = plan.steady, while_held = plan.initial, logical,
-        ram_gib = ?ram_gib, avail_phys_mb = ?avail_phys.map(|b| b >> 20),
+        ram_gib = ?ram_gib, avail_phys_mb = ?available.map(|(_, ram)| ram >> 20),
+        avail_commit_mb = ?available.map(|(commit, _)| commit >> 20),
         "host pipeline workers: started"
     );
     plan
@@ -3242,8 +3346,34 @@ fn worker_count() -> WorkerPlan {
 /// physical free RAM (`ullAvailPhys`): monitoring both prevents high-core
 /// compile bursts from exhausting physical RAM and disk-thrashing a System
 /// Managed pagefile while virtual commit still looks healthy (#239).
+///
+/// Samples are cached briefly (50 ms) so hot queue loops avoid executing tens
+/// of thousands of `GlobalMemoryStatusEx` kernel calls under the queue lock.
 pub(crate) fn avail_memory_headroom() -> Option<(u64, u64)> {
-    memory_status().map(|m| (m.ull_avail_page_file, m.ull_avail_phys))
+    const TTL_US: u64 = 50_000;
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    static LAST_US: AtomicU64 = AtomicU64::new(0);
+    static LAST_COMMIT: AtomicU64 = AtomicU64::new(0);
+    static LAST_PHYS: AtomicU64 = AtomicU64::new(0);
+
+    let now_us = EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_micros()
+        .min(u128::from(u64::MAX - 1)) as u64
+        + 1;
+    let prev = LAST_US.load(Ordering::Acquire);
+    if prev != 0 && now_us.saturating_sub(prev) < TTL_US {
+        return Some((
+            LAST_COMMIT.load(Ordering::Relaxed),
+            LAST_PHYS.load(Ordering::Relaxed),
+        ));
+    }
+    let sample = memory_status().map(|m| (m.ull_avail_page_file, m.ull_avail_phys))?;
+    LAST_COMMIT.store(sample.0, Ordering::Relaxed);
+    LAST_PHYS.store(sample.1, Ordering::Relaxed);
+    LAST_US.store(now_us, Ordering::Release);
+    Some(sample)
 }
 
 const CRITICAL_BYTES: u64 = 1 << 30;
@@ -3834,11 +3964,11 @@ mod tests {
     }
 
     #[test]
-    fn amd_pipeline_exceptions_are_narrow_and_overridable() {
+    fn amd_compiler_ceiling_also_applies_to_overrides() {
         assert_eq!(worker_limits(32, Some(128), None, true), (8, 8));
         assert_eq!(worker_limits(32, Some(128), None, false), (24, 24));
         assert_eq!(worker_limits(32, Some(16), None, true), (4, 4));
-        assert_eq!(worker_limits(32, Some(128), Some(12), true), (12, 12));
+        assert_eq!(worker_limits(32, Some(128), Some(12), true), (8, 8));
     }
 
     #[test]
@@ -4273,7 +4403,7 @@ mod tests {
         let mut list = records();
         select_lazy(&mut list, None, &empty, true);
         assert_eq!(list.len(), 1);
-        let live = Pending::new(vec![mesh.clone()], Some(Arc::new(GraphicsState::default())));
+        let live = Pending::new(vec![mesh.clone()], Some(Arc::<GraphicsState>::default()));
         assert_eq!(list[0].key(), live.key());
         let mut list = records();
         let drawn = HashSet::from([list[0].key()]);
@@ -4302,7 +4432,7 @@ mod tests {
     fn lazy_transition_uses_one_base_slot_and_preserves_draw_history() {
         let mesh = || Arc::new(Pending::new(
             vec![test_shader("mesh", "308fb94acd6bff45")],
-            Some(Arc::new(GraphicsState::default())),
+            Some(Arc::<GraphicsState>::default()),
         ));
         let count = AtomicUsize::new(CUT_LIMIT - 1);
         let p = mesh();
@@ -4372,7 +4502,7 @@ mod tests {
     fn listed_quad_key_reuses_only_the_exact_recorded_names() {
         let vertex = "0123456789abcdef";
         let pixel = "fedcba9876543210";
-        let graphics = Arc::new(GraphicsState::default());
+        let graphics = Arc::<GraphicsState>::default();
         let p = Pending::new(
             vec![test_shader("vertex", vertex), test_shader("pixel", pixel)],
             Some(graphics.clone()),
@@ -4419,7 +4549,7 @@ mod tests {
     fn independently_reconstructed_graphics_share_base_and_quad() {
         let build = || shared(Pending::new(
             vec![test_shader("vertex", "39091efc022798de")],
-            Some(Arc::new(GraphicsState::default())),
+            Some(Arc::<GraphicsState>::default()),
         ));
         let prior = build();
         prior.mark_preload_drawn();
@@ -4441,10 +4571,33 @@ mod tests {
     }
 
     #[test]
+    fn recorded_pixels_union_both_histories_and_deduplicate_shared_programs() {
+        use super::super::created::{Record, replay_record};
+        let record = |vertex: &str, pixel: Option<&str>| {
+            let mut item = Record::new(true);
+            item.shader(&test_shader("vertex", vertex));
+            if let Some(hash) = pixel {
+                item.shader(&test_shader("pixel", hash));
+            }
+            replay_record(&item)
+        };
+        let a = "abcd000000000001";
+        let b = "abcd000000000002";
+        let c = "abcd000000000003";
+        let list = vec![
+            record(a, Some(a)), record(b, Some(a)), record(c, Some(b)),
+            record(c, Some(c)), record(c, None),
+        ];
+        let drawn = HashSet::from([quad_key(&list[2].key()), list[3].key()]);
+        let quads = HashSet::from([list[0].key(), list[1].key(), list[4].key()]);
+        assert_eq!(super::super::recorded_pixels(list, &drawn, &quads), HashSet::from([a.into(), b.into()]));
+    }
+
+    #[test]
     fn listed_quad_key_follows_graphics_state_changes() {
         let recorded = [("vertex", "0123456789abcdef".to_owned())];
         let shaders = vec![test_shader("vertex", &recorded[0].1)];
-        let mut state = Arc::new(GraphicsState::default());
+        let mut state = Arc::<GraphicsState>::default();
         let original = Pending::new(shaders.clone(), Some(state.clone()));
         let before = listed_quad_key(&recorded, &original).into_owned();
         drop(original);
@@ -4500,12 +4653,12 @@ mod tests {
         // Plenty free (or not known): as by CPU and installed RAM.
         assert_eq!(fit_to_free_ram((8, 8), None), (8, 8));
         assert_eq!(fit_to_free_ram((8, 8), Some(20 * GIB)), (8, 8));
-        assert_eq!(fit_to_free_ram((12, 16), Some(48 * GIB)), (12, 16));
-        assert_eq!(fit_to_free_ram((8, 8), Some(12 * GIB)), (8, 8));
-        // Less: one worker per 1.5 GiB free.
-        assert_eq!(fit_to_free_ram((8, 8), Some(9 * GIB)), (6, 6));
-        assert_eq!(fit_to_free_ram((12, 16), Some(16 * GIB)), (10, 10));
-        assert_eq!(fit_to_free_ram((8, 8), Some(6 * GIB - 1)), (3, 3));
+        assert_eq!(fit_to_free_ram((12, 14), Some(48 * GIB)), (12, 14));
+        assert_eq!(fit_to_free_ram((8, 8), Some(8 * GIB)), (8, 8));
+        // Less: one worker per 1 GiB free.
+        assert_eq!(fit_to_free_ram((8, 8), Some(6 * GIB)), (6, 6));
+        assert_eq!(fit_to_free_ram((12, 14), Some(10 * GIB)), (10, 10));
+        assert_eq!(fit_to_free_ram((8, 8), Some(4 * GIB - 1)), (3, 3));
         // Never under two, nor over what was given.
         assert_eq!(fit_to_free_ram((8, 8), Some(GIB)), (2, 2));
         assert_eq!(fit_to_free_ram((8, 8), Some(0)), (2, 2));
@@ -4513,7 +4666,7 @@ mod tests {
         assert_eq!(fit_to_free_ram((1, 1), Some(0)), (1, 1));
         // The burst count is never under the steady one.
         for avail in [0, GIB, 4 * GIB, 9 * GIB, 64 * GIB] {
-            let (steady, held) = fit_to_free_ram((12, 16), Some(avail));
+            let (steady, held) = fit_to_free_ram((12, 14), Some(avail));
             assert!(held >= steady, "{avail}");
         }
     }
@@ -4523,18 +4676,18 @@ mod tests {
         let plan = |asked, in_world, recover| {
             worker_plan(12, Some(31), asked, false, Some(5 * GIB), in_world, recover)
         };
-        assert_eq!(plan(None, None, false), WorkerPlan { steady: 3, initial: 3, spawn: 3 });
-        assert_eq!(plan(None, None, true), WorkerPlan { steady: 3, initial: 3, spawn: 8 });
+        assert_eq!(plan(None, None, false), WorkerPlan { steady: 5, initial: 5, spawn: 5 });
+        assert_eq!(plan(None, None, true), WorkerPlan { steady: 5, initial: 5, spawn: 10 });
         for n in [1, 4, 12] {
             assert_eq!(plan(Some(n), None, true), WorkerPlan { steady: n, initial: n, spawn: n });
         }
-        assert_eq!(plan(None, Some(12), true).steady, 3);
+        assert_eq!(plan(None, Some(12), true).steady, 5);
         let limited = plan(None, Some(2), true);
         for i in 0..limited.spawn {
             assert!(!leaves(i, limited.steady, true));
             assert_eq!(leaves(i, limited.steady, false), i >= 2);
         }
-        let amd = worker_plan(32, Some(128), None, true, Some(6 * GIB), None, true);
+        let amd = worker_plan(32, Some(128), None, true, Some(4 * GIB), None, true);
         assert_eq!(amd, WorkerPlan { steady: 4, initial: 4, spawn: 8 });
     }
 
@@ -4724,22 +4877,118 @@ mod tests {
 
     #[test]
     fn worker_counts_scale_with_cpu_and_ram() {
-        // 16 GB PCs cap at 4 workers even on high-core CPUs.
+        // 16 GB PCs stay capped at 4 workers even on high-core CPUs (#239).
         assert_eq!(default_workers_for(16, Some(15)), 4);
         assert_eq!(hold_workers_for(16, Some(15)), 4);
-        // 32 GB, 12-thread PC: capped at 8 workers (both steady and hold) to avoid RAM exhaustion (#239).
+        // 24 GB keeps its steady pool and can burst to eight.
+        assert_eq!(worker_limits(24, Some(24), None, false), (6, 8));
+        // 32 GB retains eight workers and leaves CPU headroom in a burst.
         assert_eq!(default_workers_for(12, Some(31)), 8);
-        assert_eq!(hold_workers_for(12, Some(31)), 8);
-        // 64 GB, 16-thread PC: 12 steady, 16 during startup menu hold.
+        assert_eq!(hold_workers_for(12, Some(31)), 10);
+        assert_eq!(default_workers_for(16, Some(31)), 8);
+        assert_eq!(hold_workers_for(16, Some(31)), 14);
+        // 64 GB, 16-thread PC: 12 steady, 14 hold (leaving 2 threads of headroom).
         assert_eq!(default_workers_for(16, Some(63)), 12);
-        assert_eq!(hold_workers_for(16, Some(63)), 16);
+        assert_eq!(hold_workers_for(16, Some(63)), 14);
+        // 64 GB, 24-thread PC: 16 steady, 20 hold (RAM-capped at 20).
+        assert_eq!(default_workers_for(24, Some(63)), 16);
+        assert_eq!(hold_workers_for(24, Some(63)), 20);
         // 128 GB, 32-thread PC: 24 steady and 24 hold.
         assert_eq!(default_workers_for(32, Some(127)), 24);
         assert_eq!(hold_workers_for(32, Some(127)), 24);
         // Burst workers only exit once menu hold ends.
-        assert!(!leaves(15, 12, true));
-        assert!(leaves(15, 12, false));
+        assert!(!leaves(13, 12, true));
+        assert!(leaves(13, 12, false));
         assert!(!leaves(11, 12, false));
+    }
+
+    #[test]
+    fn opening_mesh_retains_only_its_exact_state() {
+        let mesh = [test_shader("mesh", "unrelated")];
+        assert!(priority_graphics(OPENING_MESH, &mesh));
+        assert!(!priority_graphics("a19098f975384df4f5fcc600e5578f90", &mesh));
+    }
+
+    #[test]
+    fn requested_queue_prioritizes_warmed_loads_ahead_of_cold_quads() {
+        let mut state = GraphicsState::default();
+        state.targets.NumRenderTargets = 1;
+        let depth = [16u32, 40];
+        // SAFETY: complete depth format subobject.
+        assert!(unsafe { state.read(16, depth.as_ptr().cast()) });
+        let cold_base = Arc::new(Pending::new(vec![test_shader("pixel", "cold")], Some(state.into())));
+        let cold_quad = Arc::new(Pending::quad_of(&cold_base));
+        let warm_base = Arc::new(Pending::new(vec![test_shader("pixel", "warm")], None));
+        warm_base.warmed.store(true, Ordering::Relaxed);
+
+        let mut queue = Queue::new();
+        queue.push(&cold_quad, REQUESTED);
+        queue.push(&warm_base, REQUESTED);
+        assert!(Arc::ptr_eq(&queue.pop_requested(0).unwrap(), &warm_base));
+        assert!(Arc::ptr_eq(&queue.pop_requested(0).unwrap(), &cold_quad));
+    }
+
+    #[test]
+    fn compute_queue_schedules_largest_containers_first() {
+        let make_cs = |hash: &str, bytes: usize| {
+            let shader = Arc::new(Shader {
+                stage: "compute",
+                hash: hash.to_owned(),
+                cull: false,
+                container: vec![0u8; bytes],
+                builder_spilled: OnceLock::new(),
+                compile_started: Default::default(),
+                translated: OnceLock::new(),
+                unreplaced: OnceLock::new(),
+                quad: OnceLock::new(),
+            });
+            Arc::new(Pending::new(vec![shader], None))
+        };
+        let small = make_cs("0000000000000001", 1024);
+        let huge = make_cs("0000000000000002", 262_144);
+        let medium = make_cs("0000000000000003", 16_384);
+
+        let mut queue = Queue::new();
+        queue.push(&small, QUEUED);
+        queue.push(&huge, QUEUED);
+        queue.push(&medium, QUEUED);
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &huge));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &medium));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &small));
+    }
+
+    #[test]
+    fn cull_shadow_and_bake_are_never_async_geometry() {
+        let state = |targets| {
+            let mut g = GraphicsState::default();
+            g.targets.NumRenderTargets = targets;
+            let depth = [16u32, 40]; // D32_FLOAT
+            // SAFETY: complete depth format subobject, kind and u32 value.
+            assert!(unsafe { g.read(16, depth.as_ptr().cast()) });
+            Some(Arc::<GraphicsState>::from(g))
+        };
+        let color = Pending::new(vec![test_shader("pixel", "normal")], state(1));
+        assert!(color.is_async_geometry());
+        let shadow = Pending::new(vec![test_shader("vertex", "shadow")], state(0));
+        assert!(!shadow.is_async_geometry());
+        for hash in crate::draw::BAKE_PIXEL_SHADERS {
+            let bake = Arc::new(Pending::new(vec![test_shader("pixel", hash)], state(1)));
+            assert!(!bake.is_async_geometry() && !Pending::quad_of(&bake).is_async_geometry());
+        }
+        let mut cull = test_shader("pixel", "cull");
+        Arc::get_mut(&mut cull).unwrap().cull = true;
+        let cull = Arc::new(Pending::new(vec![cull], state(1)));
+        assert!(!cull.is_async_geometry() && !Pending::quad_of(&cull).is_async_geometry());
+    }
+
+    #[test]
+    fn startup_recovery_can_be_disabled() {
+        // Startup worker recovery is on by default and opt-outable.
+        assert!(parse_pipeline_recovery(None));
+        assert!(parse_pipeline_recovery(Some("1")));
+        for off in ["0", "off", "false", "no", " OFF "] {
+            assert!(!parse_pipeline_recovery(Some(off)));
+        }
     }
 
     #[test]
@@ -4992,5 +5241,18 @@ mod tests {
         assert!(!headroom_allows_preload(Some((3 * GIB, 8 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(!headroom_allows_preload(Some((8 * GIB, 3 * GIB)), PRELOAD_UNSEEN_FLOOR_BYTES));
         assert!(headroom_allows_preload(None, PRELOAD_UNSEEN_FLOOR_BYTES));
+    }
+
+    #[test]
+    fn hardware_prepare_workers_scales_to_512mib_headroom_and_respects_caps() {
+        // 32 GiB NVIDIA with 10 GiB free runs full 14 compile workers offline.
+        assert_eq!(hardware_prepare_workers_for(16, Some(31), false, Some(10 * GIB)), 14);
+        // Low headroom still throttles proportionally down to THROTTLED_WORKERS.
+        assert_eq!(hardware_prepare_workers_for(16, Some(31), false, Some(3 * GIB)), 6);
+        assert_eq!(hardware_prepare_workers_for(16, Some(31), false, Some(512 << 20)), THROTTLED_WORKERS);
+        // 16 GiB RAM cap and AMD 8-worker cap remain strictly enforced.
+        assert_eq!(hardware_prepare_workers_for(16, Some(16), false, Some(10 * GIB)), 4);
+        assert_eq!(hardware_prepare_workers_for(32, Some(64), true, Some(32 * GIB)), 8);
+        assert_eq!(hardware_prepare_workers_for(16, Some(31), false, None), 14);
     }
 }

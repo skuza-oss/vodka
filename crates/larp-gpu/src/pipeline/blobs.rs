@@ -47,7 +47,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{Sender, channel};
@@ -194,15 +194,26 @@ const APP_CACHE: &str = "pipeline_library_app_cache";
 /// data and the pipeline's SPIR-V (`vkd3d_serialize_pipeline_state`).
 /// vkd3d-proton reads `VKD3D_CONFIG` once, when the first
 /// device is made, from this process's environment.
+fn vkd3d_config_with_app_cache(existing: Option<&str>) -> Option<String> {
+    let config = existing.unwrap_or_default();
+    if config.split([',', ';']).any(|o| o.trim() == APP_CACHE) {
+        return None;
+    }
+    Some(if config.trim().is_empty() {
+        APP_CACHE.to_owned()
+    } else {
+        format!("{config},{APP_CACHE}")
+    })
+}
+
 pub(crate) fn prepare_host() {
     if DIR.get().is_none() || !crate::host::on_wine() {
         return;
     }
-    let config = std::env::var("VKD3D_CONFIG").unwrap_or_default();
-    if config.split([',', ';']).any(|o| o.trim() == APP_CACHE) {
+    let existing = std::env::var("VKD3D_CONFIG").ok();
+    let Some(config) = vkd3d_config_with_app_cache(existing.as_deref()) else {
         return;
-    }
-    let config = if config.trim().is_empty() { APP_CACHE.to_owned() } else { format!("{config},{APP_CACHE}") };
+    };
     // SAFETY: on Windows the standard library sets the variable under its
     // own lock with SetEnvironmentVariableW, which is safe to call while
     // other threads run; nothing holds a pointer into the environment.
@@ -369,11 +380,18 @@ fn parse_hex<const N: usize>(hex: &str) -> Option<[u8; N]> {
 
 /// The 256 pipeline key prefixes. The scan records candidate files from
 /// directory metadata; a normal load verifies the header and payload hash.
-struct DiskIndex([RwLock<HashSet<[u8; 16]>>; 256]);
+struct DiskIndex {
+    entries: [RwLock<HashSet<[u8; 16]>>; 256],
+    // Lock-free 256-bit bitmap tracking which `00`..`ff` bucket dirs exist.
+    created_buckets: [AtomicU64; 4],
+}
 
 impl DiskIndex {
     fn scan(dir: &Path) -> Self {
-        let index = Self(std::array::from_fn(|_| RwLock::new(HashSet::new())));
+        let index = Self {
+            entries: std::array::from_fn(|_| RwLock::new(HashSet::new())),
+            created_buckets: [const { AtomicU64::new(0) }; 4],
+        };
         let Ok(entries) = std::fs::read_dir(dir) else {
             return index;
         };
@@ -387,6 +405,10 @@ impl DiskIndex {
                 Some((prefix, entry.path()))
             })
             .collect();
+
+        for &(prefix, _) in &buckets {
+            index.mark_bucket(prefix);
+        }
 
         let next = AtomicUsize::new(0);
         let scan_buckets = || {
@@ -411,7 +433,7 @@ impl DiskIndex {
                         Some(key)
                     })
                     .collect();
-                index.0[usize::from(*prefix)]
+                index.entries[usize::from(*prefix)]
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
                     .extend(keys);
@@ -419,29 +441,52 @@ impl DiskIndex {
         };
         std::thread::scope(|scope| {
             for _ in 1..buckets.len().min(8) {
-                let _ = std::thread::Builder::new().spawn_scoped(scope, &scan_buckets);
+                let _ = std::thread::Builder::new().spawn_scoped(scope, scan_buckets);
             }
             scan_buckets();
         });
         index
     }
 
+    fn mark_bucket(&self, prefix: u8) {
+        let word = usize::from(prefix >> 6);
+        let mask = 1u64 << (prefix & 63);
+        self.created_buckets[word].fetch_or(mask, Relaxed);
+    }
+
+    fn clear_bucket(&self, prefix: u8) {
+        let word = usize::from(prefix >> 6);
+        let mask = 1u64 << (prefix & 63);
+        self.created_buckets[word].fetch_and(!mask, Relaxed);
+    }
+
+    fn ensure_bucket(&self, prefix: u8, parent: &Path) -> std::io::Result<()> {
+        let word = usize::from(prefix >> 6);
+        let mask = 1u64 << (prefix & 63);
+        if self.created_buckets[word].load(Relaxed) & mask != 0 {
+            return Ok(());
+        }
+        std::fs::create_dir_all(parent)?;
+        self.created_buckets[word].fetch_or(mask, Relaxed);
+        Ok(())
+    }
+
     fn contains(&self, key: &[u8; 16]) -> bool {
-        self.0[usize::from(key[0])]
+        self.entries[usize::from(key[0])]
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(key)
     }
 
     fn insert(&self, key: [u8; 16]) {
-        self.0[usize::from(key[0])]
+        self.entries[usize::from(key[0])]
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key);
     }
 
     fn remove(&self, key: &[u8; 16]) {
-        self.0[usize::from(key[0])]
+        self.entries[usize::from(key[0])]
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
@@ -493,15 +538,14 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
     (made, passed)
 }
 
-/// Whether [`pipeline`] passed over the creation it was last asked for on
-/// this thread ([`unless_on_disk`]): not a failure, and not to be tried
-/// another way.
+/// Whether a graphics pipeline was skipped for blob-only warming.
 pub(crate) fn passed_over() -> bool {
     WARMING.get().1
 }
 
-/// Record the name once for the manifest and check the cache when warming.
-/// A compute pipeline always needs its host object and never uses the manifest.
+/// Compute always goes through the driver, including offline preparation.
+/// Mixed driver generations can coexist, so one good blob cannot vouch for
+/// another. The manifest only covers unrequested graphics and mesh PSOs.
 fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
     if kind == "compute" {
         return false;
@@ -543,6 +587,9 @@ fn read(name: &str) -> Found {
         return Found::Blob(blob.clone());
     }
     let Some(dir) = entries() else { return Found::Absent };
+    // The index is only a snapshot for speculative warming. Do not turn
+    // a negative lookup into a cache miss here. Another process may have
+    // published the file, or a previous read may have invalidated the key.
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
     let bytes = std::fs::read(path_of(dir, name));
@@ -683,6 +730,58 @@ impl Counts {
             not_kept_no_room: self.no_room.load(Relaxed),
         }
     }
+
+    fn flush_failures(&self) -> super::CacheFlushFailures {
+        super::CacheFlushFailures {
+            write_failed: self.write_failed.load(Relaxed),
+            no_blob_from_host: self.blob_failed.load(Relaxed),
+            not_flushed: self.queue.load(Acquire) + self.no_room.load(Relaxed),
+        }
+    }
+}
+
+static OFFLINE_PREPARING: AtomicBool = AtomicBool::new(false);
+
+/// Keeps blob writer threads at normal priority while offline `prepare-shaders`
+/// runs (where `make::bulk_building()` is false), preventing EcoQoS starvation.
+pub(crate) fn set_offline_preparing(active: bool) {
+    OFFLINE_PREPARING.store(active, Release);
+}
+
+fn writer_bulk_priority() -> bool {
+    super::make::bulk_building() || OFFLINE_PREPARING.load(Acquire)
+}
+
+unsafe fn copy_cached_blob(ptr: *const u8, len: usize) -> Arc<[u8]> {
+    if len == 0 || ptr.is_null() {
+        return Arc::default();
+    }
+    // SAFETY: caller guarantees `ptr` points to `len` live bytes.
+    Arc::<[u8]>::from(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+fn record_host_blob(
+    counts: &Counts,
+    name: &str,
+    replace: bool,
+    blob: windows::core::Result<Arc<[u8]>>,
+    enqueue: impl FnOnce(&str, Arc<[u8]>, bool),
+) {
+    match blob {
+        Ok(blob) if !blob.is_empty() => enqueue(name, blob, replace),
+        Ok(_) => {
+            if counts.blob_failed.fetch_add(1, Relaxed) == 0 {
+                tracing::warn!(
+                    "pipeline blobs: the host returned an empty cached blob for a pipeline, it is compiled again by the next run"
+                );
+            }
+        }
+        Err(e) => {
+            if counts.blob_failed.fetch_add(1, Relaxed) == 0 {
+                tracing::warn!(error = %e, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run");
+            }
+        }
+    }
 }
 
 static COUNTS: Counts = Counts::new();
@@ -808,23 +907,12 @@ pub(super) fn pipeline(
     let getting = larp_tracy::zone!("pipeline blob: get from the host");
     // SAFETY: a live pipeline; the blob is copied out before it is let go.
     let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
-        // SAFETY: the blob's own bytes, alive until it is released.
-        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
-        Arc::<[u8]>::from(bytes)
+        // SAFETY: a live ID3DBlob. An empty blob need not have a data pointer.
+        unsafe { copy_cached_blob(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }
     });
     drop(getting);
     COUNTS.get_blob.add(asked.elapsed());
-    match blob {
-        Ok(blob) if !blob.is_empty() => queue(name, blob, replace),
-        Ok(_) => {
-            COUNTS.blob_failed.fetch_add(1, Relaxed);
-        }
-        Err(e) => {
-            if COUNTS.blob_failed.fetch_add(1, Relaxed) == 0 {
-                tracing::warn!(error = %e, "pipeline blobs: the host gave none for a pipeline, it is compiled again by the next run");
-            }
-        }
-    }
+    record_host_blob(&COUNTS, name, replace, blob, queue);
     Ok(pso)
 }
 
@@ -957,7 +1045,7 @@ static CREATED_DIRS: OnceLock<RwLock<HashSet<PathBuf>>> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn writer_count(logical: usize) -> usize {
-    (logical / 4).clamp(2, 4)
+    (logical / 2).clamp(2, 8)
 }
 
 fn shard(name: &str, count: usize) -> usize {
@@ -1030,6 +1118,7 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
     });
     drop(queued);
     if !sent {
+        COUNTS.write_failed.fetch_add(1, Relaxed);
         forget(name, &blob);
     }
 }
@@ -1068,12 +1157,12 @@ fn send(job: Job) -> bool {
                 // fast; below the title's threads in play
                 // (`super::make::sync_worker_priority`).
                 let mut current_bulk = None;
-                super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+                super::make::sync_worker_priority(writer_bulk_priority(), &mut current_bulk);
                 run_writer(
                     jobs,
                     &CREATED_WANTED,
                     |name, blob, replace| {
-                        super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+                        super::make::sync_worker_priority(writer_bulk_priority(), &mut current_bulk);
                         if let Some(dir) = entries() {
                             write(dir, disk_index(dir), &name, &blob, replace);
                         }
@@ -1107,7 +1196,10 @@ fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) 
     let _zone = larp_tracy::zone!("pipeline blob: write");
     let path = path_of(dir, name);
     let key = parse_hex(name);
-    if !replace && std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64) {
+    if !replace
+        && key.is_none_or(|k| index.contains(&k))
+        && std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
+    {
         if let Some(key) = key {
             index.insert(key);
         }
@@ -1118,14 +1210,26 @@ fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) 
     let tmp = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
     let written = (|| -> std::io::Result<()> {
         let parent = path.parent().expect("blob path has a parent");
-        ensure_parent_dir(parent)?;
+        let ensure_dir = |recreate: bool| -> std::io::Result<()> {
+            if let Some(key) = key {
+                if recreate {
+                    index.clear_bucket(key[0]);
+                }
+                index.ensure_bucket(key[0], parent)
+            } else {
+                if recreate {
+                    created_dirs()
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(parent);
+                }
+                ensure_parent_dir(parent)
+            }
+        };
+        ensure_dir(false)?;
         let mut file = match std::fs::File::create(&tmp) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                created_dirs()
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(parent);
-                ensure_parent_dir(parent)?;
+                ensure_dir(true)?;
                 std::fs::File::create(&tmp)?
             }
             result => result?,
@@ -1255,18 +1359,30 @@ fn request_save() {
     send(Job::Created);
 }
 
-/// At the end (`end_title`): waits up to 2 s for the
-/// writer's queue to be written, then says the counts.
-pub(crate) fn end() {
+fn end_with(timeout: Duration) {
     let (lock, done) = &FLUSH;
     let held = lock.lock().unwrap_or_else(|e| e.into_inner());
     drop(
-        done.wait_timeout_while(held, Duration::from_secs(2), |_| {
+        done.wait_timeout_while(held, timeout, |_| {
             COUNTS.queue.load(Acquire) > 0
         })
         .unwrap_or_else(|e| e.into_inner()),
     );
     say("the end");
+}
+
+/// At the end (`end_title`): waits up to 2 s for the
+/// writer's queue to be written, then says the counts.
+pub(crate) fn end() {
+    end_with(Duration::from_secs(2));
+}
+
+/// Preparation runs in its own process. A usable in-memory PSO can still
+/// be missing from the cache; preserve the reason for the caller.
+pub(crate) fn flush_all() -> super::CacheFlushFailures {
+    end_with(Duration::from_secs(30));
+    report_cache_reuse("preparation");
+    COUNTS.flush_failures()
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the
@@ -1400,6 +1516,14 @@ mod tests {
     }
 
     #[test]
+    fn even_while_warming_compute_requires_driver_validation() {
+        let _ = take_last_name();
+        let (skipped, passed) = unless_on_disk(true, || pass_over_if_on_disk("compute", "name"));
+        assert!(!skipped && !passed && !passed_over());
+        assert!(take_last_name().is_none());
+    }
+
+    #[test]
     fn scan_uses_metadata_and_load_validates_payload() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("larp-blob-scan-{}", std::process::id()));
         std::fs::create_dir(&root)?;
@@ -1448,14 +1572,30 @@ mod tests {
         let dir = entries().expect("pipeline cache has an entries directory");
         assert!(dir.starts_with(&root));
 
+        // A missing directory at the first scan must not hide later
+        // external writes or prevent damaged files being detected.
+        let index = disk_index(dir);
+        let external = "00000000000000000000000000000abc";
+        assert!(!index.contains(&parse_hex(external).unwrap()));
+        let path = path_of(dir, external);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let mut data = header(b"later").to_vec();
+        data.extend_from_slice(b"later");
+        std::fs::write(&path, &data)?;
+        assert!(matches!(read(external), Found::Blob(blob) if &*blob == b"later"));
+        data[HEADER] ^= 1;
+        std::fs::write(&path, &data)?;
+        assert!(matches!(read(external), Found::Damaged));
+        std::fs::remove_file(path)?;
+        assert!(matches!(read(external), Found::Absent));
+
         let keys: Vec<_> = (0..32).map(|i| format!("{i:032x}")).collect();
         for name in &keys {
             queue(name, Arc::from(name.as_bytes()), false);
         }
         let last = &keys[0];
         queue(last, Arc::from(b"replacement".as_slice()), true);
-        end();
-
+        assert_eq!(flush_all(), Default::default());
         assert_eq!(COUNTS.queue.load(Acquire), 0);
         for name in &keys {
             let path = path_of(dir, name);
@@ -1468,6 +1608,9 @@ mod tests {
             assert_eq!(validated_payload(&bytes), Some(expected));
             assert!(on_disk(name));
             assert!(valid_payload(name));
+            let (skip, passed) = unless_on_disk(true, || pass_over_if_on_disk("compute", name));
+            assert!(!skip && !passed);
+            assert!(matches!(read(name), Found::Blob(blob) if &*blob == expected));
             if name == last {
                 // A stale index entry or a file with the right length is not enough.
                 let mut damaged = bytes;
@@ -1479,8 +1622,157 @@ mod tests {
             assert!(!valid_payload(name));
         }
         std::fs::remove_dir(dir.join("00"))?;
+        // A successful compile cannot hide a failed asynchronous publication.
+        let blocked = dir.join("ff");
+        std::fs::write(&blocked, b"not a directory")?;
+        queue("ff000000000000000000000000000000", Arc::from(b"blob".as_slice()), false);
+        assert_eq!(flush_all(), super::super::CacheFlushFailures { write_failed: 1, ..Default::default() });
+        assert_eq!(COUNTS.queue.load(Acquire), 0);
+        std::fs::remove_file(blocked)?;
         std::fs::remove_dir(dir)?;
         std::fs::remove_dir(root)
+    }
+
+    #[test]
+    fn driver_without_serializable_blob_is_distinct_from_write_and_queue_failures() {
+        use super::super::CacheFlushFailures;
+        use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL};
+
+        let counts = Counts::new();
+        let mut enqueued = Vec::new();
+        // SAFETY: null/zero-length buffers are never dereferenced.
+        let empty_null = unsafe { copy_cached_blob(std::ptr::null(), 0) };
+        let non_zero_null = unsafe { copy_cached_blob(std::ptr::null(), 64) };
+        let sample = [1u8, 2, 3, 4];
+        let empty_non_null = unsafe { copy_cached_blob(sample.as_ptr(), 0) };
+        let valid = unsafe { copy_cached_blob(sample.as_ptr(), sample.len()) };
+        assert!(empty_null.is_empty() && non_zero_null.is_empty() && empty_non_null.is_empty());
+        assert_eq!(&*valid, &sample);
+
+        record_host_blob(&counts, "a", false, Ok(empty_null), |_, _, _| {
+            panic!("empty blob must not enqueue a filesystem write");
+        });
+        assert_eq!(
+            counts.flush_failures(),
+            CacheFlushFailures {
+                write_failed: 0,
+                no_blob_from_host: 1,
+                not_flushed: 0,
+            }
+        );
+
+        record_host_blob(&counts, "b", false, Err(E_NOTIMPL.into()), |_, _, _| {
+            panic!("GetCachedBlob error must not enqueue a filesystem write");
+        });
+        record_host_blob(&counts, "c", false, Err(E_FAIL.into()), |_, _, _| {
+            panic!("GetCachedBlob error must not enqueue a filesystem write");
+        });
+        assert_eq!(
+            counts.flush_failures(),
+            CacheFlushFailures {
+                write_failed: 0,
+                no_blob_from_host: 3,
+                not_flushed: 0,
+            }
+        );
+
+        record_host_blob(&counts, "d", true, Ok(valid), |name, blob, replace| {
+            enqueued.push((name.to_owned(), blob.to_vec(), replace));
+        });
+        assert_eq!(enqueued, vec![("d".to_owned(), vec![1, 2, 3, 4], true)]);
+        assert_eq!(
+            counts.flush_failures(),
+            CacheFlushFailures {
+                write_failed: 0,
+                no_blob_from_host: 3,
+                not_flushed: 0,
+            }
+        );
+
+        counts.write_failed.fetch_add(2, Relaxed);
+        counts.no_room.fetch_add(1, Relaxed);
+        counts.queue.fetch_add(1, Relaxed);
+        assert_eq!(
+            counts.flush_failures(),
+            CacheFlushFailures {
+                write_failed: 2,
+                no_blob_from_host: 3,
+                not_flushed: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn prepare_host_appends_vkd3d_app_cache_idempotently() {
+        assert_eq!(
+            vkd3d_config_with_app_cache(None).as_deref(),
+            Some("pipeline_library_app_cache")
+        );
+        assert_eq!(
+            vkd3d_config_with_app_cache(Some("   ")).as_deref(),
+            Some("pipeline_library_app_cache")
+        );
+        assert_eq!(
+            vkd3d_config_with_app_cache(Some("dxr,force_static_cbv")).as_deref(),
+            Some("dxr,force_static_cbv,pipeline_library_app_cache")
+        );
+        for existing in [
+            "pipeline_library_app_cache",
+            "dxr,pipeline_library_app_cache",
+            "dxr; pipeline_library_app_cache ,fault",
+        ] {
+            assert_eq!(vkd3d_config_with_app_cache(Some(existing)), None, "{existing}");
+        }
+    }
+
+    #[test]
+    fn refused_and_damaged_blobs_replace_existing_entries() -> std::io::Result<()> {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("larp-blob-upgrade-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let index = DiskIndex::scan(&root);
+        let name = "0a112233445566778899aabbccddeeff";
+        let key = parse_hex(name).unwrap();
+        let path = path_of(&root, name);
+
+        write(&root, &index, name, b"driver-560-blob", false);
+        assert!(index.contains(&key));
+        assert_eq!(
+            validated_payload(&std::fs::read(&path)?),
+            Some(b"driver-560-blob".as_slice())
+        );
+        write(&root, &index, name, b"should-not-overwrite", false);
+        assert_eq!(
+            validated_payload(&std::fs::read(&path)?),
+            Some(b"driver-560-blob".as_slice())
+        );
+        index.remove(&key);
+        write(&root, &index, name, b"driver-572-blob", true);
+        assert!(index.contains(&key));
+        assert_eq!(
+            validated_payload(&std::fs::read(&path)?),
+            Some(b"driver-572-blob".as_slice())
+        );
+
+        for corrupt in [
+            vec![0u8; 4],
+            [b"BADTAG00".as_slice(), &header(b"x")[8..], b"x"].concat(),
+            {
+                let mut b = header(b"driver-572-blob").to_vec();
+                b.extend_from_slice(b"driver-572-blob");
+                b[HEADER] ^= 0xff;
+                b
+            },
+        ] {
+            std::fs::write(&path, corrupt)?;
+            assert!(validated_payload(&std::fs::read(&path)?).is_none());
+            write(&root, &index, name, b"repaired-blob", true);
+            assert_eq!(
+                validated_payload(&std::fs::read(&path)?),
+                Some(b"repaired-blob".as_slice())
+            );
+        }
+        std::fs::remove_dir_all(&root)
     }
 
     const MIB: u64 = 1 << 20;
