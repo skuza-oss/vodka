@@ -408,7 +408,7 @@ fn hotkeys_and_menu(
     pad: PadState,
     keys: Vec<KeyState>,
     back: crate::settings::BackPads,
-    chord: bool,
+    chord: u32,
 ) -> (PadState, Vec<KeyState>) {
     let (pad, keys) = menu_input(pad, perf_key(keys), back, chord);
     (pad, alert_key(keys))
@@ -474,8 +474,8 @@ fn alert_key_waits_for_the_settings_menu() {
     let key = |virtual_key| KeyState { virtual_key, ..Default::default() };
     let press = |keys: &[u8]| {
         let keys = keys.iter().map(|&vk| key(vk)).collect();
-        let (_, left) = hotkeys_and_menu(PadState::default(), keys, Default::default(), false);
-        hotkeys_and_menu(PadState::default(), Vec::new(), Default::default(), false);
+        let (_, left) = hotkeys_and_menu(PadState::default(), keys, Default::default(), 0);
+        hotkeys_and_menu(PadState::default(), Vec::new(), Default::default(), 0);
         left.into_iter().map(|k| k.virtual_key).collect::<Vec<_>>()
     };
     // F10 open: F11 is the menu's (its key rebinding hears it), never
@@ -522,10 +522,31 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 }
 
 // Adapted from readmet3xt-lab/Beer-by-Foxhound 58ac30e (GPL-3.0-or-later).
-// Require both buttons on one routed pad. Report the held action just like
-// F10 so the menu owns the rising edge and the hold after closing.
-fn menu_chord(pads: &[Option<PadState>; PADS], hid: Option<PadState>) -> bool {
-    pads.iter().chain([&hid]).flatten().any(|pad| pad.buttons & (VIEW | MENU) == (VIEW | MENU))
+// Match each chord on a single routed controller before merging its buttons.
+// Keep ordinary shoulder input available when only View + Menu was used.
+fn menu_chord(pads: &[Option<PadState>; PADS], hid: Option<PadState>) -> u32 {
+    let mut mask = 0;
+    for pad in pads.iter().chain([&hid]).flatten() {
+        for chord in [VIEW | MENU, VIEW | LEFT_SHOULDER | RIGHT_SHOULDER] {
+            if pad.buttons & chord == chord {
+                mask |= chord;
+            }
+        }
+    }
+    mask
+}
+
+#[test]
+fn shoulder_shortcut_requires_one_controller_and_keeps_unrelated_buttons() {
+    let pad = |buttons| Some(PadState { buttons, ..Default::default() });
+    let mut pads = [None; PADS];
+    let shoulders = LEFT_SHOULDER | RIGHT_SHOULDER;
+    pads[0] = pad(VIEW | LEFT_SHOULDER);
+    assert_eq!(menu_chord(&pads, pad(RIGHT_SHOULDER)), 0);
+    pads[0] = pad(VIEW | MENU | LEFT_SHOULDER);
+    assert_eq!(menu_chord(&pads, None), VIEW | MENU);
+    pads[0] = None;
+    assert_eq!(menu_chord(&pads, pad(VIEW | shoulders | A)), VIEW | shoulders);
 }
 
 /// Menu inputs held on the host's pads (joined) and keyboard.
@@ -577,13 +598,13 @@ fn view_and_menu_have_the_same_toggle_edges_as_f10() {
     let pad = |buttons| Some(PadState { buttons, ..Default::default() });
     let mut pads = [None; PADS];
     pads[0] = pad(VIEW);
-    assert!(!menu_chord(&pads, pad(MENU)));
-    assert!(menu_chord(&pads, pad(VIEW | MENU)));
+    assert_eq!(menu_chord(&pads, pad(MENU)), 0);
+    assert_eq!(menu_chord(&pads, pad(VIEW | MENU)), VIEW | MENU);
     let both = VIEW | MENU;
     let mut previous = 0;
     let edges = [VIEW, MENU, both, both, both, VIEW, both, 0, both].map(|buttons| {
         pads[0] = pad(buttons);
-        let held = menu_held(&pads[0].unwrap(), &[], 0, menu_chord(&pads, None));
+        let held = menu_held(&pads[0].unwrap(), &[], 0, menu_chord(&pads, None) != 0);
         let keys = [KeyState { virtual_key: 0x79, ..Default::default() }];
         let f10 = if buttons == both { &keys[..] } else { &[] };
         assert_eq!(held, menu_held(&PadState::default(), f10, 0, false));
@@ -691,16 +712,15 @@ fn menu_input(
     mut pad: PadState,
     mut keys: Vec<KeyState>,
     back: crate::settings::BackPads,
-    chord: bool,
+    chord: u32,
 ) -> (PadState, Vec<KeyState>) {
-    let held = menu_held(&pad, &keys, back.held, chord);
-    let anything = !keys.is_empty() || pad.pressed();
+    // Consumed shoulders must not also turn a page on the opening poll.
+    pad.buttons &= !chord;
+    let held = menu_held(&pad, &keys, back.held, chord != 0);
+    let anything = chord != 0 || !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let (taken, closing) = crate::settings::input_with_pad_ids(held, anything, &raw_vks, back.ids);
     filter_menu_input(&mut pad, &mut keys, back.held, closing);
-    if chord && closing & crate::settings::TOGGLE != 0 {
-        pad.buttons &= !(VIEW | MENU);
-    }
     mnk::CLOSING_INPUTS.store(closing, Ordering::Release);
     mnk::MENU_OPEN.store(taken, Ordering::Release);
     mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
@@ -1888,7 +1908,7 @@ impl Hub {
         } else {
             Default::default()
         };
-        let chord = host_pad.buttons & (VIEW | MENU) == (VIEW | MENU) && menu_chord(&pads, hid_ps_pad);
+        let chord = if host_pad.buttons & VIEW != 0 { menu_chord(&pads, hid_ps_pad) } else { 0 };
         let (pad, keys) = hotkeys_and_menu(host_pad, keys, back, chord);
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
