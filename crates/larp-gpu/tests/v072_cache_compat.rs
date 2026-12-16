@@ -95,11 +95,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn translation_inputs() {
-    // build() hashes both the translator and shader_cache.rs itself.
-    pin(
-        "translator",
-        larp_shader::sources().iter().copied().chain([SHADER]),
-        "aba1603635fa847a1d9eab5da26648e0e869f393133aea6599a73d11b53b8bba",
+    // The encoder, zero folding and classifier updates change the global
+    // translator prefix. Pin the runtime stream after compatibility mapping.
+    assert_eq!(
+        larp_gpu::shader_cache::source_prefix().finalize().to_hex().as_str(),
+        "2c917819810bb57cbdc922d99ece38d71421b06c149745f8d9eef8323db71e20",
+        "translator inputs changed since the encoder and classifier updates",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
