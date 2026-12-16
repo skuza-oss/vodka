@@ -266,6 +266,61 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
+                // Older configs and hand-edited files can hold values this
+                // build rejects. Repair them here, as the language migrations
+                // above do, so one unknown value cannot block every save and
+                // the Play button.
+                let defaults = LaunchOptions::default();
+                if !matches!(config.launch.console.as_str(), "series-x" | "series-s") {
+                    config.launch.console = defaults.console;
+                    dirty = true;
+                }
+                if !resolution_supported(&config.launch.resolution) {
+                    config.launch.resolution = DEFAULT.into();
+                    dirty = true;
+                }
+                if !dlss_preset_supported(&config.launch.dlss_preset) {
+                    config.launch.dlss_preset = DEFAULT.into();
+                    dirty = true;
+                }
+                if !dlss_int8_supported(&config.launch.dlss_int8) {
+                    config.launch.dlss_int8 = defaults.dlss_int8;
+                    dirty = true;
+                }
+                if !prepare_mode_supported(&config.launch.prepare_mode) {
+                    config.launch.prepare_mode = defaults.prepare_mode;
+                    dirty = true;
+                }
+                if !theme_preset_supported(&config.theme.preset) {
+                    config.theme.preset = Theme::default().preset;
+                    dirty = true;
+                }
+                let colors = config.theme.colors.len();
+                config
+                    .theme
+                    .colors
+                    .retain(|key, value| valid_theme_color(key, value));
+                dirty |= config.theme.colors.len() != colors;
+                if config
+                    .launch
+                    .mip_bias
+                    .is_some_and(|value| !value.is_finite())
+                {
+                    config.launch.mip_bias = None;
+                    dirty = true;
+                }
+                if !budget_mb_supported(config.launch.stream_budget) {
+                    config.launch.stream_budget = None;
+                    dirty = true;
+                }
+                if !budget_mb_supported(config.launch.card_budget) {
+                    config.launch.card_budget = None;
+                    dirty = true;
+                }
+                if !dstorage_supported(config.launch.dstorage_cache_gb) {
+                    config.launch.dstorage_cache_gb = None;
+                    dirty = true;
+                }
                 if dirty {
                     let _ = config.save(base);
                 }
@@ -298,34 +353,15 @@ impl Config {
             "Choose a console"
         );
         ensure!(
-            options.resolution == DEFAULT
-                || SETTINGS.iter().any(|def| {
-                    def.key == "resolution"
-                        && def
-                            .choices
-                            .iter()
-                            .any(|choice| choice.text == options.resolution)
-                }),
+            resolution_supported(&options.resolution),
             "Choose a supported resolution"
         );
         ensure!(
-            matches!(
-                options.dlss_preset.as_str(),
-                "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
-            ),
+            dlss_preset_supported(&options.dlss_preset),
             "Choose a supported DLSS preset"
         );
         ensure!(
-            matches!(
-                options.dlss_int8.as_str(),
-                "off"
-                    | "auto-precision"
-                    | "auto-performance"
-                    | "m-int8"
-                    | "m-perf"
-                    | "l-int8"
-                    | "l-perf"
-            ),
+            dlss_int8_supported(&options.dlss_int8),
             "Choose a supported DLSS INT8 mode"
         );
         ensure!(
@@ -345,7 +381,7 @@ impl Config {
             "Mip bias must be a finite number"
         );
         ensure!(
-            matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
+            prepare_mode_supported(&options.prepare_mode),
             "Choose a supported shader preparation mode"
         );
         ensure!(
@@ -367,24 +403,56 @@ impl Config {
                 .is_none_or(|amount| amount <= (u64::MAX >> 30)),
             "DirectStorage cache cap is too large"
         );
-        ensure!(
-            matches!(
-                self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
-            ),
-            "Unknown theme"
-        );
+        ensure!(theme_preset_supported(&self.theme.preset), "Unknown theme");
         for (key, value) in &self.theme.colors {
-            let digits = value.strip_prefix('#').unwrap_or("");
-            ensure!(
-                THEME_TOKENS.contains(&key.as_str())
-                    && digits.len() == 6
-                    && digits.bytes().all(|digit| digit.is_ascii_hexdigit()),
-                "Invalid theme color {key}"
-            );
+            ensure!(valid_theme_color(key, value), "Invalid theme color {key}");
         }
         Ok(())
     }
+}
+
+fn resolution_supported(value: &str) -> bool {
+    value == DEFAULT
+        || SETTINGS.iter().any(|def| {
+            def.key == "resolution" && def.choices.iter().any(|choice| choice.text == value)
+        })
+}
+
+fn dlss_preset_supported(value: &str) -> bool {
+    matches!(
+        value,
+        "default" | "M" | "L" | "K" | "J" | "E" | "D" | "C" | "B" | "A"
+    )
+}
+
+fn dlss_int8_supported(value: &str) -> bool {
+    matches!(
+        value,
+        "off" | "auto-precision" | "auto-performance" | "m-int8" | "m-perf" | "l-int8" | "l-perf"
+    )
+}
+
+fn prepare_mode_supported(value: &str) -> bool {
+    matches!(value, "full" | "balanced" | "fast")
+}
+
+fn theme_preset_supported(value: &str) -> bool {
+    matches!(value, "ember" | "obsidian" | "paper" | "zinc" | "chalk")
+}
+
+fn valid_theme_color(key: &str, value: &str) -> bool {
+    let digits = value.strip_prefix('#').unwrap_or("");
+    THEME_TOKENS.contains(&key)
+        && digits.len() == 6
+        && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+}
+
+fn budget_mb_supported(amount: Option<u64>) -> bool {
+    amount.is_none_or(|amount| (1..=(u64::MAX >> 20)).contains(&amount))
+}
+
+fn dstorage_supported(amount: Option<u64>) -> bool {
+    amount.is_none_or(|amount| amount <= (u64::MAX >> 30))
 }
 
 pub fn absolute(path: &Path) -> Result<PathBuf> {
@@ -662,6 +730,45 @@ mod tests {
         .unwrap();
         let loaded = Config::load(dir.path()).unwrap();
         assert_eq!(loaded.launch.rt, "hardware");
+    }
+
+    #[test]
+    fn invalid_saved_values_are_repaired_before_they_block_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher-config.json");
+        fs::write(
+            &path,
+            r##"{"language":"obsolete","launch":{"console":"series-z","resolution":"9999x9999","prepareMode":"weird","dlssPreset":"Q","dlssInt8":"m-int4","mipBias":1e39,"streamBudget":0,"cardBudget":0,"dstorageCacheGb":18446744073709551615},"theme":{"preset":"neon","colors":{"accent":"#xyzxyz"}}}"##,
+        )
+        .unwrap();
+        let loaded = Config::load(dir.path()).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(loaded.language, "auto");
+        assert_eq!(loaded.launch.console, "series-s");
+        assert_eq!(loaded.launch.resolution, DEFAULT);
+        assert_eq!(loaded.launch.prepare_mode, "full");
+        assert_eq!(loaded.launch.dlss_preset, DEFAULT);
+        assert_eq!(loaded.launch.stream_budget, None);
+        assert_eq!(loaded.launch.dlss_int8, "off");
+        assert_eq!(loaded.launch.mip_bias, None);
+        assert_eq!(loaded.launch.card_budget, None);
+        assert_eq!(loaded.launch.dstorage_cache_gb, None);
+        assert_eq!(loaded.theme.preset, "ember");
+        assert!(loaded.theme.colors.is_empty());
+        // The repair is persisted, so the next launch starts from valid values.
+        let text = fs::read_to_string(&path).unwrap();
+        for stale in [
+            "xyzxyz",
+            "obsolete",
+            "9999x9999",
+            "series-z",
+            "weird",
+            "m-int4",
+            "18446744073709551615",
+        ] {
+            assert!(!text.contains(stale), "{stale} left in {text}");
+        }
+        assert_eq!(Config::load(dir.path()).unwrap(), loaded);
     }
 
     #[test]
