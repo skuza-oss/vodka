@@ -1,4 +1,4 @@
-import { bindingConflicts } from './settings/bindings'
+import { bindingConflicts, shortcutToken } from './settings/bindings'
 import { backendText } from '../backend-text'
 import {
   autoCenterOptions,
@@ -10,8 +10,8 @@ import {
 } from '../controls'
 import { flashSaved, setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
-import { reportSaveFailure, saveConfig } from '../persistence'
-import { el, tx } from '../render'
+import { reportSaveFailure, saveConfig, saveTitleSetting } from '../persistence'
+import { el, shortcutConflict, tx } from '../render'
 import { state } from '../state'
 import {
   type AutoCenterMode,
@@ -264,10 +264,42 @@ function scheduleBindingsSave(label = t('Saved'), delay = 180): void {
   }, delay)
 }
 
+export function captureNeuralShortcut(event: KeyboardEvent): void {
+  if (event.repeat) return
+  const key = 'neural_rendering_key'
+  const token = domKeyToToken(event)
+  if (token === 'Ctrl' || token === 'Shift' || token === 'Alt') return
+  const shortcut = [
+    event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift',
+    token ? shortcutToken(token) : event.code,
+  ].filter(Boolean).join('+')
+  const conflict = shortcutConflict(shortcut)
+  state.capturingBind = null
+  if (event.code === 'Delete' && !event.metaKey) {
+    saveTitleSetting(key, 'default')
+  } else if (conflict) {
+    state.hotkeyError = conflict
+  } else if (event.metaKey || !token || !state.definitions.get(key)?.choices.includes(shortcut)) {
+    state.hotkeyError = t('{0} is reserved or unsupported. Choose another key.', shortcut)
+  } else if (!state.bindingsState || state.bindingsLoading) {
+    state.hotkeyError = state.bindingsLoading ? t('Loading bindings.ini…') : t('Could not load bindings.ini.')
+  } else {
+    saveTitleSetting(key, shortcut)
+  }
+  views.drawSettingsTabContent()
+  el('setting-' + key)?.focus({ preventScroll: true })
+}
+
 function commitCapturedKey(token: string): void {
   if (!state.capturingBind || !state.bindingsState) return
   const { action, index } = state.capturingBind
   state.capturingBind = null
+  const shortcut = state.values?.neural_rendering_key
+  if (shortcut && shortcutToken(token) === shortcut.split('+').at(-1)) {
+    setNotice(t('{0} is used by {1}. Choose another key.', formatKeyLabel(token), t('Neural Rendering hotkey')), true)
+    views.drawSettingsTabContent()
+    return
+  }
   const current = [...(state.bindingsState.keys[action] ?? [])]
   const existingIdx = current.findIndex(k => k.toLowerCase() === token.toLowerCase())
   // Replacing a slot with a key that already belongs to the same action
@@ -503,6 +535,7 @@ function handleBindingClick(button: HTMLButtonElement): boolean {
     commitCapturedKey('Esc')
   } else if (button.dataset.kbCapture) {
     const action = button.dataset.kbCapture
+    if (action === 'neural_rendering_key') state.hotkeyError = undefined
     const index = button.dataset.kbIndex !== undefined ? Number.parseInt(button.dataset.kbIndex, 10) : null
     state.capturingBind = { action, index: Number.isNaN(index as number) ? null : index }
     views.drawSettingsTabContent()

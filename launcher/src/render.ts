@@ -10,6 +10,7 @@ import {
   friendlyDescriptions,
   icons,
   isBinarySwitchDef,
+  keybindGroups,
   launchFields,
   pathFields,
   renderDimensions,
@@ -19,6 +20,7 @@ import {
   type SegmentedOption,
 } from './controls'
 import { getLanguage, t } from './i18n'
+import { shortcutOwner } from './pages/settings/bindings'
 import { runtimePlan, vendor } from './runtimePlan'
 import { state } from './state'
 import { type Definition, type LaunchOptions, type Paths, type SetupCheck, type Values } from './types'
@@ -244,11 +246,12 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'frame_warp_reach' && !enabled) return { disabled: true }
   }
-  if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale' || key === 'neural_rendering_key') {
     // A stale preference must always be switchable off. The runtime checks
     // the selected adapter, model signature and driver before collecting guides.
     const enabled = settingValue('neural_rendering') === 'on'
     if (key === 'neural_rendering' && enabled) return { disabled: false }
+    if (key === 'neural_rendering_key' && settingValue(key) !== 'default') return { disabled: false }
     if (state.boot?.platform?.runnerChoices?.length !== 0) {
       return { disabled: true, offHint: t(friendlyDescriptions.neural_rendering) }
     }
@@ -430,6 +433,18 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
     </div>`
 }
 
+export function shortcutConflict(shortcut: string): string | undefined {
+  const primary = shortcut.split('+').at(-1)!
+  const builtIn: Record<string, string> = {
+    F5: 'Per-Seat Keyboard Driving & Aircraft', F6: 'Cursor lock', F7: 'First-person view',
+    F8: 'Vehicle Camera Auto-Center', F9: 'Performance Overlay', F10: 'Settings', F11: 'Perf Alerts',
+    '0xDB': '1:1 Aim Sensitivity', '0xDD': '1:1 Aim Sensitivity',
+  }
+  const owner = state.bindingsState && shortcutOwner(state.bindingsState.keys, shortcut)
+  const label = builtIn[primary] ?? keybindGroups.flatMap(g => g.actions).find(a => a.key === owner)?.label ?? owner
+  if (label) return t('{0} is used by {1}. Choose another key.', shortcut, t(label))
+}
+
 function renderTitleSettingRow(def: Definition): string {
   const isRes = def.launchOnly && def.key === 'resolution'
   const current = isRes ? state.config.launch.resolution : displayChoice(def.key)
@@ -441,6 +456,10 @@ function renderTitleSettingRow(def: Definition): string {
       ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
       : friendlyDescriptions[def.key] ?? def.description
 
+  const shortcut = current === 'default' ? def.defaultDetail : current
+  const hotkeyError = def.key === 'neural_rendering_key'
+    ? state.hotkeyError ?? (shortcut && shortcut !== 'off' && !state.capturingBind ? shortcutConflict(shortcut) : undefined)
+    : undefined
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
 
@@ -453,6 +472,17 @@ function renderTitleSettingRow(def: Definition): string {
           style="--fill:${sl.pct}%" aria-label="${tx(def.label)}" aria-valuetext="${esc(sl.text)}"${dim.disabled ? ' disabled' : ''}>
         <span class="slider-readout ${sl.isDefault ? 'is-default' : ''}" id="slider-readout-${esc(def.key)}">${esc(sl.text)}</span>
       </div>`
+  } else if (def.key === 'neural_rendering_key') {
+    const label = shortcut && shortcut !== 'off' ? shortcut : t('Off')
+    controlHtml = state.capturingBind?.action === def.key
+      ? `<span class="kb-capture-box">
+          <span class="kb-capture-prompt" role="status">${tx('Press a shortcut…')}</span>
+          <button type="button" class="btn sm ghost" id="${id}" data-kb-cancel="1">${tx('Cancel')}</button>
+        </span>`
+      : `<button type="button" class="btn sm" id="${id}" data-kb-capture="${def.key}"
+          title="${tx('Click to rebind ({0})', label)}"${dim.disabled ? ' disabled' : ''}>
+          <bdi dir="ltr">${esc(label)}</bdi>
+        </button>`
   } else if (def.key === 'upscaler_mode') {
     cellClass += ' wide'
     controlHtml = renderUpscalerModeSelectHtml(id, dim.disabled)
@@ -494,6 +524,8 @@ function renderTitleSettingRow(def: Definition): string {
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
         ${def.advanced || !desc ? '' : '<p class="setting-desc">' + tx(desc) + '</p>'}
+        ${hotkeyError
+          ? `<div class="kb-conflict" role="alert">${esc(hotkeyError)}</div>` : ''}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"

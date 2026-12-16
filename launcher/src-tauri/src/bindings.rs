@@ -663,6 +663,28 @@ fn parse_with_extras(text: &str, mut keep: impl FnMut(&str)) -> Result<Bindings>
     Ok(b)
 }
 
+/// A shortcut must not take even an alternate or contextual gameplay key.
+/// Check virtual keys too, since bindings.ini permits both P and 0x50.
+pub fn check_hotkey(b: &Bindings, shortcut: &str) -> Result<()> {
+    let Some(vk) = crate::settings::hotkey_vk(shortcut) else { return Ok(()) };
+    let primary = shortcut.rsplit('+').next().unwrap();
+    let normalized = normalize_key(primary)?;
+    let hex = format!("0x{vk:02X}");
+    for (action, keys) in &b.keys {
+        for key in keys {
+            let key = normalize_key(key)?;
+            ensure!(key != normalized && key != hex, "{primary} is used by {action} and Neural Rendering. Choose another key.");
+        }
+    }
+    let trigger = match vk {
+        b'U' | b'7' | b'8' => "LT",
+        b'O' | b'9' | b'0' => "RT",
+        _ => return Ok(()),
+    };
+    ensure!(b.keys.get(trigger).is_none_or(Vec::is_empty), "{primary} is used for {trigger} pressure. Choose another key.");
+    Ok(())
+}
+
 pub fn validate_and_normalize(mut b: Bindings) -> Result<Bindings> {
     ensure!(
         b.sensitivity.is_finite() && b.sensitivity > 0.0 && b.sensitivity <= 5.0,
@@ -904,6 +926,22 @@ mod tests {
 
     fn reset(path: &Path) -> Result<BindingsPayload> {
         edit(path, &load(path)?.source, None)
+    }
+
+    #[test]
+    fn neural_hotkey_checks_secondary_keys_hex_aliases_and_implicit_controls() {
+        let mut b = Bindings::default();
+        for shortcut in ["Ctrl+K", "W", "Alt+7", "O"] {
+            assert!(check_hotkey(&b, shortcut).is_err(), "{shortcut}");
+        }
+        check_hotkey(&b, "Ctrl+P").unwrap();
+        b.keys.insert("MoveUp".to_owned(), vec!["W".into(), "0x50".into(), "0x71".into(), "0xBC".into()]);
+        for key in ["Ctrl+P", "F2", "Shift+Comma"] {
+            assert!(check_hotkey(&b, key).unwrap_err().to_string().contains("MoveUp"));
+        }
+        check_hotkey(&b, "default").unwrap();
+        check_hotkey(&b, "Ctrl+F12").unwrap();
+        check_hotkey(&b, "Num7").unwrap();
     }
 
     #[test]

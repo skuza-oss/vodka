@@ -8,6 +8,7 @@ import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
 import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
 import {
+  captureNeuralShortcut,
   commitCapturedKey,
   domKeyToToken,
   handleBindingChange,
@@ -323,6 +324,10 @@ function wireEvents(): void {
           drawSettingsTabContent()
           return
         }
+        if (state.capturingBind.action === 'neural_rendering_key') {
+          captureNeuralShortcut(event)
+          return
+        }
         const token = domKeyToToken(event)
         if (token) commitCapturedKey(token)
         return
@@ -367,6 +372,12 @@ function wireEvents(): void {
     event => {
       state.capturedButton = null
       if (!state.capturingBind) return
+      if (state.capturingBind.action === 'neural_rendering_key') {
+        if (event.target instanceof Element && event.target.closest('[data-kb-cancel]')) return
+        state.capturingBind = null
+        drawSettingsTabContent()
+        return
+      }
       const target = event.target as HTMLElement | null
       if (target?.closest('[data-kb-cancel], [data-kb-bind-esc], #notice button')) return
       event.preventDefault()
@@ -396,7 +407,7 @@ function wireEvents(): void {
   document.addEventListener(
     'wheel',
     event => {
-      if (!state.capturingBind || event.deltaY === 0) return
+      if (!state.capturingBind || state.capturingBind.action === 'neural_rendering_key' || event.deltaY === 0) return
       if (event.target instanceof Element && event.target.closest('#notice button')) return
       event.preventDefault()
       event.stopPropagation()
@@ -404,6 +415,13 @@ function wireEvents(): void {
     },
     { capture: true, passive: false },
   )
+
+  window.addEventListener('blur', () => {
+    if (state.capturingBind?.action === 'neural_rendering_key') {
+      state.capturingBind = null
+      drawSettingsTabContent()
+    }
+  })
 
   window.addEventListener('focus', () => {
     if (state.tab === 'Mods') void refreshMods()

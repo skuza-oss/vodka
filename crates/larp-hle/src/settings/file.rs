@@ -114,6 +114,9 @@ impl File {
 
 /// The values an option takes, for its comment and for a warning.
 pub(super) fn values(setting: &Setting) -> String {
+    if setting.target == larp_game::settings::Target::NeuralRenderingKey {
+        return "default (off), or an unused shortcut such as Ctrl+F2".to_owned();
+    }
     let numbers: Vec<Option<i64>> = setting
         .choices
         .iter()

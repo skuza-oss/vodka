@@ -59,6 +59,10 @@ pub(crate) fn set_capturing_rebind(on: bool) {
     REBIND_MOUSE_VK.store(0, Relaxed);
 }
 
+pub(crate) fn capturing_rebind() -> bool {
+    REBIND_CAPTURING.load(Acquire)
+}
+
 pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
     match REBIND_MOUSE_VK.swap(0, Acquire) {
         0 => None,
@@ -917,6 +921,34 @@ fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
 }
 
 impl Bindings {
+    // Include secondary bindings and contextual actions. A modifier does not
+    // suppress the primary key in the game's keyboard-to-pad mapping.
+    fn key_owner(&self, vk: u8) -> Option<&'static str> {
+        if let Some((_, bit)) = self.buttons.iter().find(|(key, _)| *key == vk) {
+            return BUTTONS.iter().find(|(_, mask)| mask == bit).map(|&(name, _)| name);
+        }
+        if let Some(i) = self.axes.iter().position(|keys| keys.contains(&vk)) {
+            return Some(AXES[i]);
+        }
+        if self.sprint.contains(&vk) {
+            return Some("Sprint");
+        }
+        if self.focus.contains(&vk) {
+            return Some("Focus");
+        }
+        if self.light_triggers.contains(&vk) || self.trigger_trim.iter().any(|keys| keys.contains(&vk)) {
+            return Some("trigger pressure");
+        }
+        [
+            ("Horn", self.horn), ("Handbrake", self.handbrake),
+            ("AircraftYawLeft", self.aircraft_yaw_left), ("AircraftYawRight", self.aircraft_yaw_right),
+            ("AircraftGear", self.aircraft_gear), ("RightStickMouse", self.right_stick_mouse),
+            ("Headlights", self.native_actions.headlights), ("QuickThrow", self.native_actions.quick_throw),
+            ("SwitchShoulder", self.native_actions.switch_shoulder), ("Dive", self.native_actions.dive),
+            ("VehicleAim", self.native_actions.vehicle_aim),
+        ].into_iter().find_map(|(name, key)| (key == vk).then_some(name))
+    }
+
     fn same_keys(&self, stock: &Self) -> bool {
         let single = |b: &Self| [
             b.horn, b.handbrake, b.aircraft_yaw_left, b.aircraft_yaw_right, b.aircraft_gear,
@@ -1472,6 +1504,12 @@ fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBu
         edit(&disk)?
     };
     let bindings = parse_bindings(&text, true)?;
+    if let Some(shortcut) = crate::settings::neural_rendering_key() {
+        let vk = shortcut as u8;
+        if bindings.key_owner(vk).is_some() && key_owner(vk).is_none() {
+            return Err(format!("{} is used by Neural Rendering", vk_name(vk)));
+        }
+    }
     save_atomic(&live.path, &text).map_err(|e| e.to_string())?;
     live.publish(&mut raw, text, bindings);
     Ok(live.path.clone())
@@ -1747,6 +1785,11 @@ pub(crate) fn auto_pad_layout_enabled() -> bool {
 
 pub(crate) fn set_auto_pad_layout(on: bool) -> Result<PathBuf, String> {
     mutate_key("AutoPadLayout", &["auto_pad_layout"], if on { "1" } else { "0" })
+}
+
+pub(crate) fn key_owner(vk: u8) -> Option<&'static str> {
+    let name = load_bindings()?.key_owner(vk)?;
+    Some(CONTROLS.iter().find(|c| c.key == name).map_or(name, |c| c.label))
 }
 
 pub(crate) fn format_binding(control_key: &str) -> String {

@@ -515,6 +515,7 @@ export const upscalingTabFields: string[] = [
   'ray_reconstruction',
   'neural_rendering',
   'neural_rendering_scale',
+  'neural_rendering_key',
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',

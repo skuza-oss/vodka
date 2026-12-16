@@ -9,7 +9,7 @@ mod fov;
 
 use std::time::{Duration, Instant};
 
-use larp_game::settings::{Page, Target, When};
+use larp_game::settings::{Page, Target, When, hotkey};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone, advisor};
 
 use crate::modules::gameinput::mnk;
@@ -34,6 +34,7 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub(crate) const PAD_BACK: u32 = 0x400;
 pub(crate) const BACK_PADS: usize = 5;
 pub(crate) const SCRIPT_BACK: u32 = PAD_BACK << BACK_PADS;
+const NEURAL_RENDERING: u32 = SCRIPT_BACK << 1;
 const BACK_SOURCES: u32 = BACK | SCRIPT_BACK | (((1 << BACK_PADS) - 1) * PAD_BACK);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -118,9 +119,15 @@ fn nearest_idx(steps: &[f32], cur: f32) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum BindTarget {
+    Control(usize),
+    NeuralRendering(usize),
+}
+
 #[derive(Debug)]
 struct Rebind {
-    control_idx: usize,
+    target: BindTarget,
     /// Wait for the Enter/A press that started rebinding to be released first.
     wait_release: bool,
     /// A key already down when capture starts is not the player's next press.
@@ -155,6 +162,8 @@ pub(super) struct Menu {
     slider: Option<fov::Slider>,
     /// While listening for a key or Mouse1..Mouse5 click to rebind.
     rebind: Option<Rebind>,
+    /// Match once, on the primary key's down edge, even if modifiers change.
+    hotkey_down: Option<(u8, bool)>,
     /// What was held at the last poll.
     held: u32,
     back_ids: [u64; BACK_PADS],
@@ -237,15 +246,30 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     input_with_pad_ids(held, anything, raw_vks, [0; BACK_PADS]).0
 }
 
-/// Return full capture and the individual closing presses still hidden
-/// from gameplay together, using the same poll and connection identities.
-pub(crate) fn input_with_pad_ids(held: u32, anything: bool, raw_vks: &[u8], ids: [u64; BACK_PADS]) -> (bool, u32) {
+/// Return full capture, closing presses and the individual shortcut key
+/// still hidden from gameplay, using the same poll and connection identities.
+pub(crate) fn input_with_pad_ids(
+    mut held: u32, anything: bool, raw_vks: &[u8], ids: [u64; BACK_PADS],
+) -> (bool, u32, Option<u8>) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
-        return (false, 0);
+        return (false, 0, None);
     };
+    let primary = super::neural_rendering_key().filter(|&key| raw_vks.contains(&(key as u8)));
+    s.menu.hotkey_down = primary.map(|key| {
+        let vk = key as u8;
+        if let Some(previous) = s.menu.hotkey_down.filter(|&(last, _)| last == vk) {
+            return previous;
+        }
+        let matched = hotkey::chord(vk, raw_vks) == Some(key) && mnk::key_owner(vk).is_none();
+        (vk, matched)
+    });
+    let consumed = s.menu.hotkey_down.and_then(|(vk, matched)| matched.then_some(vk));
+    if consumed.is_some() {
+        held |= NEURAL_RENDERING;
+    }
     let taken = poll_with_pad_ids(s, held, anything, raw_vks, ids);
-    (taken, s.menu.swallow.as_ref().map_or(0, |hold| hold.sources))
+    (taken, s.menu.swallow.as_ref().map_or(0, |hold| hold.sources), consumed)
 }
 
 fn poll_with_pad_ids(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], ids: [u64; BACK_PADS]) -> bool {
@@ -262,6 +286,64 @@ fn poll_with_pad_ids(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], i
     poll(s, held, anything, raw_vks)
 }
 
+fn bind_control(s: &mut State, i: usize, vk: u8) {
+    let meta = mnk::CONTROLS[i];
+    if super::neural_rendering_key().is_some_and(|key| key as u8 == vk) {
+        s.menu.note = Some(format!("{} is used by Neural Rendering. Choose another key.", mnk::vk_name(vk)));
+        return;
+    }
+    if vk == 0x2E {
+        s.menu.note = Some(match mnk::set_binding(meta.key, None) {
+            Ok(path) => format!(
+                "Cleared {} (saved {}).",
+                meta.label,
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
+            ),
+            Err(e) => format!("Cleared {}, could not save ({e}).", meta.label),
+        });
+    } else {
+        let name = mnk::vk_name(vk);
+        s.menu.note = Some(match mnk::set_binding(meta.key, Some(vk)) {
+            Ok(path) => format!(
+                "Bound {} -> {name} ({}).",
+                meta.label,
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
+            ),
+            Err(e) => format!("Could not bind {} -> {name} ({e}).", meta.label),
+        });
+    }
+}
+
+fn bind_neural_rendering(s: &mut State, o: usize, vk: u8, raw_vks: &[u8]) {
+    if vk == 0x2E {
+        change(s, o, None);
+        return;
+    }
+    let key = hotkey::chord(vk, raw_vks);
+    let choice = s.opts[o].def.choices.iter().position(|c| Some(c.value as u16) == key);
+    let name = mnk::vk_name(vk);
+    let reserved = match vk {
+        0x74 => Some("keyboard driving"),
+        0x75 => Some("cursor lock"),
+        0x76 => Some("first-person view"),
+        0x77 => Some("camera auto-center"),
+        0x78 => Some("performance overlay"),
+        0x79 => Some("settings menu"),
+        0x7A => Some("performance alerts"),
+        0xDB | 0xDD => Some("aim sensitivity"),
+        _ => None,
+    };
+    if let Some(owner) = reserved.or_else(|| mnk::key_owner(vk)) {
+        s.menu.note = Some(format!("{name} is used by {owner}. Choose another key."));
+    } else if let Some(i) = choice {
+        change(s, o, Some(i));
+        // Do not toggle on the next input poll while the captured key is down.
+        s.menu.hotkey_down = Some((vk, false));
+    } else {
+        s.menu.note = Some(format!("{name} is reserved or unsupported. Choose another key."));
+    }
+}
+
 fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     // Switching between Escape and B without releasing both is still one
     // Back action, but a different button must not prolong the closing press.
@@ -272,9 +354,10 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     }
     s.menu.held = held;
 
-    // F10 is reserved even while waiting for Enter/A to go up or capturing
-    // a new binding. Neither a stuck key nor a simultaneous click can trap it.
-    if pressed & TOGGLE != 0 {
+    // Keep the Controls page's escape hatch. When recording the graphics
+    // shortcut, show why F10 cannot be assigned and end the capture.
+    let recording = matches!(s.menu.rebind.as_ref().map(|rb| rb.target), Some(BindTarget::NeuralRendering(_)));
+    if pressed & TOGGLE != 0 && !recording {
         if s.menu.open {
             close_with(s, TOGGLE);
         } else {
@@ -285,7 +368,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
-    // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
+    // Controls also accept mouse buttons. The rendering shortcut is keyboard-only.
     if s.menu.open
         && let Some(rb) = &mut s.menu.rebind
     {
@@ -303,41 +386,45 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             return true;
         }
         let mouse = mnk::take_rebind_mouse_vk();
-        let key_vk = if escape_pressed { Some(0x1b) } else { mouse.or_else(|| rb.next_key(raw_vks)) };
+        let key_vk = if escape_pressed {
+            Some(0x1b)
+        } else if recording {
+            rb.next_key(raw_vks).filter(|&vk| hotkey::modifier(vk) == 0)
+        } else {
+            mouse.or_else(|| rb.next_key(raw_vks))
+        };
         if let Some(vk) = key_vk {
             mnk::set_capturing_rebind(false);
-            let meta = mnk::CONTROLS[rb.control_idx];
+            let target = rb.target;
             // The next poll uses rising edges against this poll's held mask.
             // The captured key cannot navigate or repeat until pressed again.
             s.menu.rebind = None;
             s.menu.repeat = None;
             if vk == 0x1B /* Esc */ {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
-            } else if vk == 0x2E /* Delete */ {
-                s.menu.note = Some(match mnk::set_binding(meta.key, None) {
-                    Ok(path) => format!(
-                        "Cleared {} (saved {}).",
-                        meta.label,
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
-                    ),
-                    Err(e) => format!("Cleared {}, could not save ({e}).", meta.label),
-                });
-            } else {
-                let name = mnk::vk_name(vk);
-                s.menu.note = Some(match mnk::set_binding(meta.key, Some(vk)) {
-                    Ok(path) => format!(
-                        "Bound {} -> {name} ({}).",
-                        meta.label,
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
-                    ),
-                    Err(e) => format!("Could not bind {} -> {name} ({e}).", meta.label),
-                });
+            } else if let BindTarget::NeuralRendering(o) = target {
+                bind_neural_rendering(s, o, vk, raw_vks);
+            } else if let BindTarget::Control(i) = target {
+                bind_control(s, i, vk);
             }
             show(s);
         }
         return true;
     }
 
+    // Share the menu's rising edge, persistence and live application. While
+    // editing, leave the pending choice and captured keys to F10.
+    if pressed & NEURAL_RENDERING != 0
+        && s.menu.edit.is_none()
+        && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::NeuralRendering)
+    {
+        let enabled = s.opts[o].written() == Some(1.0);
+        change(s, o, Some(usize::from(!enabled)));
+        if s.menu.open {
+            show(s);
+        }
+    }
+    pressed &= !NEURAL_RENDERING;
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -600,7 +687,7 @@ fn act_on_controls(s: &mut State, act: u32) {
         }
         match row {
             ControlRow::Bind(i) => {
-                s.menu.rebind = Some(Rebind { control_idx: i, wait_release: true, ignored: Vec::new() });
+                s.menu.rebind = Some(Rebind { target: BindTarget::Control(i), wait_release: true, ignored: Vec::new() });
                 return;
             }
             ControlRow::ResetDefaults => {
@@ -674,6 +761,11 @@ fn act_on(s: &mut State, act: u32) {
                 s.menu.note = Some(format!(
                     "Fixed by {var} in the environment: not changed here."
                 ))
+            }
+            None if s.opts[o].def.target == Target::NeuralRenderingKey => {
+                s.menu.rebind = Some(Rebind {
+                    target: BindTarget::NeuralRendering(o), wait_release: true, ignored: Vec::new(),
+                });
             }
             None => {
                 let opt = &s.opts[o];
@@ -1047,6 +1139,9 @@ fn show(s: &mut State) {
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
+            (None, None) if selected && s.menu.rebind.is_some() => {
+                spans.push(span(VALUE_AT, "Press a shortcut...", Tone::Value));
+            }
             (None, None) => {
                 spans.push(span(VALUE_AT, opt.text(opt.wanted), Tone::Value));
                 let (w, t) = when_text(opt.when(s.live));
@@ -1102,7 +1197,11 @@ fn show(s: &mut State) {
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
     }
-    let line = s.menu.note.clone().unwrap_or(state_line);
+    let line = s.menu.note.clone().or_else(|| {
+        let opt = selected.filter(|o| o.def.target == Target::NeuralRenderingKey)?;
+        let owner = mnk::key_owner(opt.written()? as u16 as u8)?;
+        Some(format!("Shortcut blocked: {} is used by {owner}.", opt.text(opt.wanted)))
+    }).unwrap_or(state_line);
     rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
     if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
         let last = rows.len() - 1;
@@ -1116,7 +1215,9 @@ fn show(s: &mut State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
+    let hints = if s.menu.rebind.is_some() {
+        "Press a key with optional Ctrl/Alt/Shift   Esc cancel   Delete clear"
+    } else if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
         "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
@@ -1463,7 +1564,7 @@ mod tests {
     fn escape_cancels_even_when_confirm_releases_in_the_same_poll() {
         for confirm in [0, CONFIRM] {
             let mut s = open_menu();
-            s.menu.rebind = Some(Rebind { control_idx: 0, wait_release: true, ignored: Vec::new() });
+            s.menu.rebind = Some(Rebind { target: BindTarget::Control(0), wait_release: true, ignored: Vec::new() });
             assert!(poll(&mut s, CONFIRM, true, &[0x0d]));
             assert!(poll(&mut s, confirm | BACK, true, &[0x1b]));
             assert!(s.menu.open && s.menu.rebind.is_none());
@@ -1555,7 +1656,7 @@ mod tests {
     #[test]
     fn rebind_ignores_preexisting_keys_and_f10_can_always_close() {
         let mut s = open_menu();
-        s.menu.rebind = Some(Rebind { control_idx: 0, wait_release: true, ignored: Vec::new() });
+        s.menu.rebind = Some(Rebind { target: BindTarget::Control(0), wait_release: true, ignored: Vec::new() });
         assert!(poll(&mut s, CONFIRM, true, &[0x0d, b'W']));
         assert!(poll(&mut s, 0, true, b"W"));
         let rb = s.menu.rebind.as_mut().unwrap();
@@ -1573,7 +1674,7 @@ mod tests {
         assert!(!s.menu.open);
         for wait_release in [false, true] {
             let mut s = open_menu();
-            s.menu.rebind = Some(Rebind { control_idx: 0, wait_release, ignored: Vec::new() });
+            s.menu.rebind = Some(Rebind { target: BindTarget::Control(0), wait_release, ignored: Vec::new() });
             assert!(poll(&mut s, CONFIRM | TOGGLE, true, &[0x0d, 0x79]));
             assert!(!s.menu.open && s.menu.rebind.is_none());
             s.menu.swallow.as_mut().unwrap().deadline = Instant::now();
@@ -1780,7 +1881,8 @@ mod tests {
         let find = |target| s.opts.iter().position(|o| o.def.target == target).unwrap();
         let on = find(Target::NeuralRendering);
         let scale = find(Target::NeuralRenderingScale);
-        for index in [on, scale] {
+        let key = find(Target::NeuralRenderingKey);
+        for index in [on, scale, key] {
             let opt = &s.opts[index];
             assert!(on_page(&s, PICTURE_PAGE).contains(&index));
             assert!(wrap(opt.def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS);
@@ -1790,6 +1892,21 @@ mod tests {
         }
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 0.75);
+        assert_eq!(crate::settings::neural_rendering_key(), None);
+        assert_eq!(s.opts[key].text(None), "default (off)");
+        s.menu.cursor[PICTURE_PAGE] = on_page(&s, PICTURE_PAGE).iter().position(|&o| o == key).unwrap();
+        act_on(&mut s, CONFIRM);
+        poll(&mut s, 0, false, &[]);
+        poll(&mut s, 0, true, &[0x71]);
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        assert!(!nr::asked());
+        s.menu.edit = Some(0);
+        assert!(poll(&mut s, NEURAL_RENDERING, true, &[0x71]));
+        assert!(!nr::asked());
+        s.menu.edit = None;
+        assert!(poll(&mut s, NEURAL_RENDERING, true, &[0x71]));
+        assert!(!nr::asked(), "holding through edit must not trigger the shortcut");
+        poll(&mut s, 0, false, &[]);
         change(&mut s, on, Some(1));
         change(&mut s, scale, Some(2));
         assert!(nr::asked());
@@ -1800,6 +1917,34 @@ mod tests {
         let reread = options(&s.path, &file::File::parse(&saved));
         assert_eq!(reread[on].written(), Some(1.0));
         assert_eq!(reread[scale].written(), Some(0.5));
+        assert_eq!(reread[key].written(), Some(113.0));
+        poll(&mut s, NEURAL_RENDERING, true, &[0x71]);
+        assert!(!nr::asked());
+        assert_eq!(nr::scale(), 0.5);
+        act_on(&mut s, CONFIRM);
+        poll(&mut s, 0, false, &[]);
+        poll(&mut s, BACK, true, &[0x1B]);
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        for vk in [0x75, 0x78, 0x79, 0x7A] {
+            act_on(&mut s, CONFIRM);
+            poll(&mut s, 0, false, &[]);
+            poll(&mut s, if vk == 0x79 { TOGGLE } else { 0 }, true, &[vk]);
+            assert!(s.menu.open && s.menu.note.as_ref().unwrap().contains("is used by"));
+            assert_eq!(crate::settings::neural_rendering_key(), Some(0x71));
+        }
+        act_on(&mut s, CONFIRM);
+        poll(&mut s, 0, false, &[]);
+        poll(&mut s, 0, true, &[0xA2]);
+        assert!(s.menu.rebind.is_some());
+        poll(&mut s, 0, true, &[0xA2, 0x72]);
+        assert_eq!(crate::settings::neural_rendering_key(), Some(0x172));
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains("neural_rendering_key = Ctrl+F3"));
+        act_on(&mut s, CONFIRM);
+        poll(&mut s, 0, false, &[]);
+        poll(&mut s, 0, true, &[0x2E]);
+        assert_eq!(crate::settings::neural_rendering_key(), None);
+        let cleared = std::fs::read_to_string(&s.path).unwrap();
+        assert_eq!(options(&s.path, &file::File::parse(&cleared))[key].written(), None);
         change(&mut s, on, None);
         change(&mut s, scale, None);
         assert!(!nr::asked());

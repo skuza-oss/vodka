@@ -90,7 +90,8 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   const request = ++state.settingsRequest
   updateSyncPill()
   const dataDir = state.config.paths.dataDir
-  const write = state.settingsQueue.then(() => invoke<Values>('save_settings', { dataDir, changes: batch }))
+  const { bindings: bindingsPath, gameDir } = state.config.paths
+  const write = state.settingsQueue.then(() => invoke<Values>('save_settings', { dataDir, changes: batch, bindingsPath, gameDir }))
   let failed = false
   state.settingsQueue = write
     .then(result => {
@@ -120,6 +121,7 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
   if (state.config?.linux && Object.hasOwn(state.config.linux.pins, key)) return
   state.settingsRequest++ // Invalidate older reads and writes even while this edit is debounced.
+  if (key === 'neural_rendering_key') state.hotkeyError = undefined
   if (nextValue === 'default') delete state.values[key]
   else state.values[key] = nextValue
   state.pendingSettingWrites[key] = nextValue

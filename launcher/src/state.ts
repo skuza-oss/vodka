@@ -94,6 +94,7 @@ class LauncherState {
   bindingsQueue: Promise<void> = Promise.resolve()
   lastSaveFailure: { error: unknown } | undefined
   capturedButton: number | null = null
+  hotkeyError?: string
   capturingBind: { action: string; index: number | null } | null = null
   lookKeysOpen = false
   telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }

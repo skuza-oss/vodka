@@ -70,6 +70,32 @@ function codes(token: string): (number | string)[] {
   return [vk ?? token]
 }
 
+// F10 writes names for punctuation and navigation. The launcher records
+// virtual keys. Compare by key, including hexadecimal aliases.
+const hotkeyNames: Record<number, string> = {
+  0x23: 'End', 0x24: 'Home', 0x2d: 'Insert',
+  0xba: 'Semicolon', 0xbb: 'Equals', 0xbc: 'Comma', 0xbd: 'Minus', 0xbe: 'Period',
+  0xbf: 'Slash', 0xc0: 'Grave', 0xdc: 'Backslash', 0xde: 'Quote',
+}
+
+export function shortcutToken(token: string): string {
+  const code = codes(token)[0]
+  if (typeof code !== 'number') return token
+  if (code >= 0x41 && code <= 0x5a || code >= 0x30 && code <= 0x39) return String.fromCharCode(code)
+  if (code >= 0x70 && code <= 0x7b) return 'F' + (code - 0x6f)
+  if (code >= 0x60 && code <= 0x69) return 'Num' + (code - 0x60)
+  return code === 0x14 ? 'CapsLock' : hotkeyNames[code] ?? token
+}
+
+export function shortcutOwner(keys: Bindings['keys'], shortcut: string): string | undefined {
+  const primary = shortcut.split('+').at(-1)!
+  for (const [action, list] of Object.entries(keys)) {
+    if (list.some(key => shortcutToken(key) === primary)) return action
+  }
+  if (keys.LT?.length && ['U', '7', '8'].includes(primary)) return 'LT'
+  if (keys.RT?.length && ['O', '9', '0'].includes(primary)) return 'RT'
+}
+
 export type BindingConflict = { index: number; others: string[] }
 
 export function bindingConflicts(keys: Bindings['keys'], single: string[]): Map<string, BindingConflict[]> {

@@ -386,6 +386,20 @@ test('shader preparation modes are available in Advanced and use translated labe
   }
 })
 
+test('Neural Rendering hotkey help is localized and function key names are preserved', async () => {
+  const settings = read('../../crates/larp-game/src/settings.rs')
+  const [, label, help] = /key: "neural_rendering_key",[^}]*?label: "([^"]+)",\s*about: "([^"]+)"/.exec(settings)
+  for (const code of languages) {
+    await setLanguage(code, null)
+    assert.notEqual(t(label), label, code)
+    assert.notEqual(t(help), help, code)
+    for (const message of ['Press a shortcut…', '{0} is used by {1}. Choose another key.', '{0} is reserved or unsupported. Choose another key.']) {
+      assert.notEqual(t(message), message, code)
+    }
+    for (const key of ['F1', 'F2', 'F3', 'F12']) assert.equal(t(key), key, code)
+  }
+})
+
 test('segmented controls translate visible labels without changing stored values', async () => {
   const groups = [
     ...Object.entries(segmentedTitleControls).map(([key, options]) => ['setting', key, options]),
@@ -503,7 +517,7 @@ function requiredMessages() {
   const finished = completion.match(/format!\("([^"]+)", kind\.label\(\)\)/)[1]
   const kindLabels = processSource.match(/fn label\(self\).*?match self \{([^}]+)}/s)[1]
   for (const [, label] of kindLabels.matchAll(/Self::\w+ => "([^"]+)"/g)) required.add(finished.replace('{}', label))
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|F(?:[1-9]|1[0-2])|MB|GB|MiB|GiB|vodka\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 

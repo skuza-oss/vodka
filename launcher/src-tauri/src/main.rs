@@ -300,9 +300,47 @@ fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values>
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
+fn save_settings(
+    state: State<'_, Launcher>, data_dir: PathBuf, changes: Values,
+    bindings_path: Option<PathBuf>, game_dir: Option<PathBuf>,
+) -> Reply<Values> {
     let _lock = settings_write(&state.settings_io)?;
-    reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+    reply(config::data_dir(&data_dir).and_then(|dir| {
+        if let Some(key) = changes.get(settings::HOTKEY).filter(|key| *key != settings::DEFAULT) {
+            let path = bindings::resolve_path(
+                &bindings_path.context("Missing bindings path")?, &game_dir.context("Missing game path")?,
+                &data_dir, &state.base,
+            );
+            let current = bindings::load(&path)?.bindings.context("Could not load bindings.ini.")?;
+            bindings::check_hotkey(&current, key)?;
+        }
+        settings::save(&dir, &changes)
+    }))
+}
+
+// Run under the same write lock as save_settings, including resets. A
+// launcher opened before an in-game edit may have stale settings.
+fn check_binding_edit(data_dir: &Path, edited: &bindings::Bindings) -> Result<()> {
+    if !data_dir.as_os_str().is_empty()
+        && let Some(key) = settings::load(data_dir)?.get(settings::HOTKEY)
+    {
+        bindings::check_hotkey(edited, key)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn f2_is_available_for_gameplay_until_explicitly_bound() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let mut edited = bindings::Bindings::default();
+    edited.keys.insert("Horn".into(), vec!["F2".into()]);
+    check_binding_edit(dir, &edited).unwrap();
+    let set = |value: &str| settings::save(dir, &Values::from([(settings::HOTKEY.into(), value.into())])).unwrap();
+    set("Ctrl+F2");
+    assert!(check_binding_edit(dir, &edited).is_err());
+    set(settings::DEFAULT);
+    check_binding_edit(dir, &edited).unwrap();
 }
 
 #[tauri::command]
@@ -327,6 +365,7 @@ fn save_bindings(
     bindings: bindings::Bindings,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = settings_write(&state.settings_io)?;
+    reply(check_binding_edit(&data_dir, &bindings))?;
     reply(bindings::write_resolved(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
         |path| bindings::edit(path, &expected, Some(bindings.clone())),
@@ -342,6 +381,7 @@ fn reset_bindings(
     expected: bindings::Source,
 ) -> Reply<bindings::BindingsPayload> {
     let _lock = settings_write(&state.settings_io)?;
+    reply(check_binding_edit(&data_dir, &bindings::Bindings::default()))?;
     reply(bindings::write_resolved(
         &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
         |path| bindings::edit(path, &expected, None),

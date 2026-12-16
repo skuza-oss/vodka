@@ -55,6 +55,8 @@ pub enum Target {
     /// The size its model works at, each side as a part of the picture's
     /// (`larp_gpu::dlss::nr::ask_scale`): 1, 0.75, 0.5 or 0.25.
     NeuralRenderingScale,
+    /// Optional live toggle, stored as a Windows virtual key. Default is unbound.
+    NeuralRenderingKey,
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -112,6 +114,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            Target::NeuralRenderingKey => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
@@ -146,6 +149,7 @@ impl Target {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingKey
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -311,6 +315,7 @@ impl Setting {
     /// The launcher calls the profile-dependent upscaler default Auto.
     pub fn is_default_value(&self, value: &str) -> bool {
         value.eq_ignore_ascii_case("default")
+            || (self.target == Target::NeuralRenderingKey && value.eq_ignore_ascii_case("off"))
             || (self.target == Target::UpscalerScale && value.eq_ignore_ascii_case("auto"))
     }
 
@@ -337,6 +342,9 @@ const _: () = {
         i += 1;
     }
 };
+
+#[path = "hotkey.rs"]
+pub mod hotkey;
 
 const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
@@ -635,6 +643,16 @@ pub const SETTINGS: &[Setting] = &[
         about: "Sets the model resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
         target: Target::NeuralRenderingScale,
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_key",
+        page: Page::Picture,
+        label: "Neural Rendering hotkey",
+        about: "Press once to switch DLSS 5 Neural Rendering on or off during play. Choose a key not used by other controls or overlays.",
+        target: Target::NeuralRenderingKey,
+        choices: hotkey::CHOICES,
         when: When::Now,
         env: None,
     },
