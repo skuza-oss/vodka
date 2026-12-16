@@ -60,6 +60,60 @@ const RECORD: usize = 32;
 /// runtime knobs, logging, UI/presentation toggles, stall and crash
 /// diagnostics, and this switch itself.
 const RUNTIME_ONLY: &[&str] = &[
+    "VODKA_DESC_BATCH_CMP",
+    "VODKA_DESC_FASTPATH",
+    "VODKA_VRS",
+    "VODKA_VRS_MESH",
+    "VODKA_TWIN_PLANE_TILES",
+    "VODKA_TWIN_UAV_PRECISE",
+    "VODKA_SPLIT_FIT",
+    "VODKA_BLAS_FAST_TRACE_FIT",
+    "VODKA_TLAS_FAST_TRACE",
+    "VODKA_HEAP_NOT_ZEROED",
+    "VODKA_SMT_TOPOLOGY",
+    "VODKA_ASYNC_8W",
+    "VODKA_BARRIER_COALESCE_V2",
+    "VODKA_BULK_COPY_KB",
+    "VODKA_BULK_COPY_QUEUE",
+    "VODKA_CHAIN_SMALL_WORDS",
+    "VODKA_COMPUTE_HIGH_PRIO",
+    "VODKA_DIRECT_ALLOC",
+    "VODKA_DIRECT_ALLOC_CLASSES",
+    "VODKA_DIRECT_ALLOC_MAX_MB",
+    "VODKA_DIRECT_ALLOC_SLOTS",
+    "VODKA_DIRECT_ALLOC_STATS",
+    "VODKA_DIRECT_ALLOC_UAV",
+    "VODKA_DIRECT_ALLOC_UAV_MAX_MB",
+    "VODKA_DIRECT_ALLOC_WIDE",
+    "VODKA_DSTORAGE_FAST_WAIT",
+    "VODKA_FAST_PRESENT_ASYNC",
+    "VODKA_FAST_PRESENT_BYPASS",
+    "VODKA_FOLD_PRELUDE_BARRIERS",
+    "VODKA_HANDOFF_FAST_WAIT",
+    "VODKA_HEAP_DIRECT_V2",
+    "VODKA_LAZY_DEPTH_TWINS",
+    "VODKA_LAZY_DEPTH_TWINS_V2",
+    "VODKA_L_TWIN_RANGES",
+    "VODKA_MERGE_SUBMIT_CHUNKS",
+    "VODKA_MERGE_SUBMIT_LISTS",
+    "VODKA_NARROW_COPY_BARRIERS",
+    "VODKA_PRUNE_CROSS_QUEUE_WAITS",
+    "VODKA_PRUNE_TEX_CROSS_QUEUE",
+    "VODKA_RTAS_OPT",
+    "VODKA_RTAS_OPT_V2",
+    "VODKA_SCOPED_BARRIERS",
+    "VODKA_SCOPED_BUFFER_BARRIERS",
+    "VODKA_SENDPREP_SPLIT_LOW",
+    "VODKA_SENDPREP_SPLIT_READBACK",
+    "VODKA_SUBMIT_AHEAD_MAX_LAG_MS",
+    "VODKA_SUBMIT_AHEAD_MAX_LAG_US",
+    "VODKA_SUBRENDER_SMART_THREADS",
+    "VODKA_TABLE_CACHE",
+    "VODKA_THIN_QUANTUM_1",
+    "VODKA_TLAS_REFIT",
+    "VODKA_TLAS_REFIT_INTERVAL",
+    "VODKA_TPAGE_CURSOR",
+    "VODKA_TPAGE_TRACE",
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "LARP_DATA_DIR",
@@ -91,6 +145,21 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_THIN_LARGEST_FIRST",
     "LARP_THIN_STREAM_YIELD",
     "LARP_THIN_TRACE_MS",
+    "VODKA_THIN_BACKLOG_PRIO",
+    "VODKA_THIN_BACKLOG_THRESHOLD",
+    "VODKA_PREFIX_SCHED",
+    "VODKA_THIN_STREAM_SUBMIT",
+    "VODKA_THIN_STREAM_V2",
+    "VODKA_SUBMIT_PIPE",
+    "VODKA_PREP_AT_CLOSE",
+    "VODKA_SENDPREP_INDEX",
+    "VODKA_SENDPREP_STARVED_SPLIT",
+    "VODKA_SENDPREP_STARVED_DEPTH",
+    "VODKA_RT_OPAQUE_FAST",
+    "VODKA_RTAS_SCOPED_BARRIERS",
+    "VODKA_ASYNC_6W",
+    "VODKA_RTAS_ASYNC",
+    "VODKA_RTAS_ASYNC_DEFER_WAIT",
     "LARP_PSO_BIND_TRACE_US",
     "LARP_PSO_PREBIND",
     "LARP_BG_ECORES",
@@ -194,6 +263,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SUBRENDER_WORKERS",
     "LARP_ASYNC_COMPUTE",
     "LARP_HEAP_DIRECT",
+    "VODKA_HEAP_DIRECT_V3",
+    "VODKA_DIRECT_ALLOC_FULL",
+    "VODKA_DIRECT_VCOPY_MAX_MB",
     "LARP_OBJECT_DIRECT",
     "LARP_BARRIER_MERGE",
     "LARP_TRANSITION_RUNS",
@@ -218,6 +290,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
     "LARP_LATEWARP_PATH",
+    "VODKA_CHAIN_SMALL_LISTS",
+    "VODKA_CHAIN_SMALL_MAX",
     // CPU scheduling, audio, streaming and promoted-stage cache knobs.
     "LARP_DISABLE_ECOQOS",
     "LARP_PROMOTED_STAGE_CACHE",
@@ -735,10 +809,13 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 
 /// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
-    translation_settings_for(larp_shader::emit::host_float_bits())
+    translation_settings_for(
+        larp_shader::emit::host_float_bits(),
+        super::host::shadow_ps_strip_enabled(),
+    )
 }
 
-fn translation_settings_for(float_bits: u32) -> [u8; 32] {
+fn translation_settings_for(float_bits: u32, strip_ps: bool) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&larp_shader::emit::loop_limit().to_le_bytes());
     crate::descriptor::host::probe_view_limit();
@@ -747,6 +824,7 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
     hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
     hash.update(&float_bits.to_le_bytes());
+    hash.update(&[u8::from(strip_ps)]);
     crate::shader_cache::hash_amd_settings(&mut hash);
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
@@ -825,7 +903,11 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
-    (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
+    (key.starts_with("LARP_")
+        || key.starts_with("VKD3D_")
+        || key == "VODKA_ANISO_CAP"
+        || key == "VODKA_MESH_REPLACE_OPT"
+        || larp_shader::SWITCHES.contains(&key.as_str()))
         // translation_settings_for already hashes the selected pass mask.
         // For example, RX 9070 auto and an explicit "on" emit the same DXIL.
         && key != "LARP_AMD_FAST_FP"
@@ -846,6 +928,26 @@ fn blob_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(Vec<u8>, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_ps_changes_warm_identity() {
+        let mut parts = parts();
+        parts.translation = translation_settings_for(0, false);
+        let unstripped = parts.identity();
+        let key = [1; 16];
+        let unstripped_blob = [2; 16];
+        let stripped_blob = [3; 16];
+        let blobs_on_disk = [unstripped_blob, stripped_blob];
+        let manifest = encode(&unstripped, vec![(key, unstripped_blob)]);
+        let lookup = |identity| {
+            let blob = decode(&manifest, identity).and_then(|entries| entries.get(&key).copied());
+            warm_decision(Mode::On, true, blob.is_some(), blob.is_some_and(|name| blobs_on_disk.contains(&name)))
+        };
+
+        assert_eq!(lookup(&unstripped), Warm::Skip);
+        parts.translation = translation_settings_for(0, true);
+        assert_eq!(lookup(&parts.identity()), Warm::Normal);
+    }
 
     fn encode(identity: &[u8; IDENTITY], entries: Vec<([u8; 16], [u8; 16])>) -> Vec<u8> {
         let mut bytes = snapshot(identity, entries.into_iter());
@@ -885,9 +987,9 @@ mod tests {
 
     #[test]
     fn a_host_float_mode_changes_the_translation_identity() {
-        assert_ne!(translation_settings_for(0), translation_settings_for(1));
-        assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
-        assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
+        assert_ne!(translation_settings_for(0, false), translation_settings_for(1, false));
+        assert_ne!(translation_settings_for(1, false), translation_settings_for(0b111, false));
+        assert_eq!(translation_settings_for(0b101, false), translation_settings_for(0b101, false));
     }
 
     #[test]
@@ -1017,6 +1119,27 @@ mod tests {
         ] {
             assert!(with(key).is_none(), "{key} must stay in the identity");
         }
+    }
+
+    #[test]
+    fn batch_two_switches_are_runtime_only() {
+        for key in [
+            "VODKA_VRS", "VODKA_VRS_MESH", "VODKA_TWIN_PLANE_TILES", "VODKA_TWIN_UAV_PRECISE",
+            "VODKA_BLAS_FAST_TRACE_FIT", "VODKA_SPLIT_FIT",
+        ] {
+            assert!(RUNTIME_ONLY.contains(&key));
+            assert!(!affects_blobs(OsStr::new(key)));
+        }
+    }
+
+    #[test]
+    fn batch_one_switches_are_runtime_only() {
+        for key in ["VODKA_TLAS_FAST_TRACE", "VODKA_HEAP_NOT_ZEROED", "VODKA_SMT_TOPOLOGY"] {
+            assert!(RUNTIME_ONLY.contains(&key));
+            assert!(!affects_blobs(OsStr::new(key)));
+        }
+        assert!(!RUNTIME_ONLY.contains(&"VODKA_ANISO_CAP"));
+        assert!(affects_blobs(OsStr::new("VODKA_ANISO_CAP")));
     }
 
     #[test]
