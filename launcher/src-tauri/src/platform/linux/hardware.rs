@@ -87,7 +87,18 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
         ));
     }
     let count = cards.len();
-    if let [(name, _, vendor, vram)] = cards.as_slice() {
+    fn only_match<T>(mut iter: impl Iterator<Item = T>) -> Option<T> {
+        match (iter.next(), iter.next()) {
+            (Some(item), None) => Some(item),
+            _ => None,
+        }
+    }
+    let primary = match cards.as_slice() {
+        [single] => Some(single),
+        many => only_match(many.iter().filter(|(_, _, v, _)| *v == Some(0x10de)))
+            .or_else(|| only_match(many.iter().filter(|(_, _, v, _)| *v != Some(0x8086)))),
+    };
+    if let Some((name, _, vendor, vram)) = primary {
         hardware.arch = crate::hardware::architecture(Some(name));
         hardware.vendor_id = *vendor;
         hardware.vram_bytes = *vram;
@@ -221,4 +232,48 @@ fn vram_is_correlated_by_pci_address() {
     );
     assert_eq!(h.vram_bytes, Some(4096 * 1024 * 1024));
     assert!(h.gpu.unwrap().contains("Card"));
+}
+
+#[test]
+fn hybrid_intel_and_nvidia_selects_nvidia_card() {
+    let t = tempfile::tempdir().unwrap();
+    let igpu = t.path().join("sys/class/drm/card0/device");
+    let dgpu = t.path().join("sys/class/drm/card1/device");
+    fs::create_dir_all(&igpu).unwrap();
+    fs::create_dir_all(&dgpu).unwrap();
+    fs::write(
+        igpu.join("uevent"),
+        "DRIVER=xe\nPCI_ID=8086:7D51\nPCI_SLOT_NAME=0000:00:02.0\n",
+    )
+    .unwrap();
+    fs::write(
+        dgpu.join("uevent"),
+        "DRIVER=nvidia\nPCI_ID=10DE:2F58\nPCI_SLOT_NAME=0000:01:00.0\n",
+    )
+    .unwrap();
+    let mut h = Hardware {
+        arch: "unknown".into(),
+        gpu: None,
+        vendor_id: None,
+        vram_bytes: None,
+        logical_cores: 1,
+        os: String::new(),
+        driver: None,
+    };
+    assert_eq!(
+        describe(
+            &mut h,
+            t.path(),
+            "00000000:01:00.0, NVIDIA GeForce RTX 5070 Ti Laptop GPU, 12227"
+        ),
+        2
+    );
+    assert_eq!(h.vendor_id, Some(0x10de));
+    assert_eq!(h.arch, "blackwell");
+    assert_eq!(h.vram_bytes, Some(12227 * 1024 * 1024));
+    assert!(
+        h.gpu
+            .unwrap()
+            .contains("NVIDIA GeForce RTX 5070 Ti Laptop GPU")
+    );
 }
