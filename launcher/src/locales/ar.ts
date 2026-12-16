@@ -348,6 +348,7 @@ export default {
   "Air B": "الطائرة B",
   "Air X": "الطائرة X",
   "Aircraft Yaw Left": "توجيه مقدمة الطائرة يسارًا",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "أثناء الطيران يتحكم {0} في الانعراج. مع تعيينات المفاتيح الافتراضية، اضغط على مفتاح المسافة لتنفيذ إجراءات المهمة المرتبطة بزر RB. يبدّل F5 وضع القيادة بلوحة المفاتيح.",
   "Aircraft Yaw Right": "توجيه مقدمة الطائرة يمينًا",
   "All": "الكل",
   "All 14 CSS Tokens": "متغيرات CSS الـ14 كلها",

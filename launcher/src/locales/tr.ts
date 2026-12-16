@@ -348,6 +348,7 @@ export default {
   "Air B": "Hava aracı B",
   "Air X": "Hava aracı X",
   "Aircraft Yaw Left": "Hava aracının burnunu sola çevir",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "Uçuşta {0} dümeni kontrol eder. Varsayılan tuşlarla RB görev eylemleri için Boşluk tuşuna basın. F5 klavyeyle sürüşü açar veya kapatır.",
   "Aircraft Yaw Right": "Hava aracının burnunu sağa çevir",
   "All": "Tümü",
   "All 14 CSS Tokens": "14 CSS değişkeninin tümü",

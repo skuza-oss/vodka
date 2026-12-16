@@ -348,6 +348,7 @@ export default {
   "Air B": "Flug B",
   "Air X": "Flug X",
   "Aircraft Yaw Left": "Im Flug nach links drehen",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "Im Flug steuerst du mit {0} das Seitenruder. Bei Standardbelegung löst die Leertaste RB-Missionsaktionen aus. F5 schaltet die Tastatursteuerung für Fahrzeuge um.",
   "Aircraft Yaw Right": "Im Flug nach rechts drehen",
   "All": "Alle",
   "All 14 CSS Tokens": "Alle 14 CSS-Tokens",

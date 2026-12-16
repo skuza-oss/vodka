@@ -335,6 +335,7 @@ export default {
   "Air B": "航空機 B",
   "Air X": "航空機 X",
   "Aircraft Yaw Left": "航空機 左ヨー",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "飛行中は {0} でヨーを操作します。標準設定では RB のミッション操作にはスペースキーを使います。F5 でキーボードによる運転を切り替えます。",
   "Aircraft Yaw Right": "航空機 右ヨー",
   "All": "すべて",
   "All 14 CSS Tokens": "全 14 種の CSS トークン",

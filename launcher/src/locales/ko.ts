@@ -348,6 +348,7 @@ export default {
   "Air B": "항공기 B",
   "Air X": "항공기 X",
   "Aircraft Yaw Left": "항공기 왼쪽 방향타",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "비행 중에는 {0} 키로 기수를 좌우로 돌립니다. 기본 설정에서 RB 임무 동작은 스페이스바를 누르세요. F5로 키보드 운전을 켜거나 끕니다.",
   "Aircraft Yaw Right": "항공기 오른쪽 방향타",
   "All": "전체",
   "All 14 CSS Tokens": "전체 14개 CSS 토큰",

@@ -352,6 +352,7 @@ export default {
   "Air B": "飛行器 B",
   "Air X": "飛行器 X",
   "Aircraft Yaw Left": "飛行器向左偏航",
+  "In flight, {0} controls yaw. With default bindings, press Space for RB mission actions. F5 toggles keyboard driving.": "飛行時，{0} 控制偏航。使用預設按鍵時，按空白鍵執行 RB 任務動作。按 F5 切換鍵盤駕駛。",
   "Aircraft Yaw Right": "飛行器向右偏航",
   "All": "全部",
   "All 14 CSS Tokens": "全部 14 項 CSS 顏色",
