@@ -93,6 +93,8 @@ pub enum Target {
     PanelScale,
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
+    /// A with B and X with Y on the host's pads (`larp_hle` `gameinput`).
+    SwapFaceButtons,
     /// When the performance advisor shows alerts or its limiter bar
     /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
@@ -126,6 +128,7 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
+            Target::SwapFaceButtons => Some("off"),
             Target::PerfAlerts => Some("auto"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
         }
@@ -159,6 +162,7 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::SwapFaceButtons
             | Target::PerfAlerts => false,
         }
     }
@@ -912,6 +916,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "swap_face_buttons",
+        page: Page::Picture,
+        label: "Swap A/B and X/Y",
+        about: "For controllers with Nintendo button labels. PlayStation controllers are not affected.",
+        target: Target::SwapFaceButtons,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
@@ -1112,6 +1126,16 @@ mod tests {
         assert_eq!(def.choices, SWITCH);
         assert_eq!(def.env, None, "the launcher must not lock the F10 switch");
         assert_eq!(def.target.layer_default(), Some("launcher"));
+        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
+    }
+
+    #[test]
+    fn swapping_face_buttons_is_a_live_opt_in() {
+        let def = SETTINGS.iter().find(|s| s.key == "swap_face_buttons").unwrap();
+        assert_eq!((def.page, def.target, def.when), (Page::Picture, Target::SwapFaceButtons, When::Now));
+        assert_eq!(def.choices, SWITCH);
+        assert_eq!(def.target.layer_default(), Some("off"));
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
     }
