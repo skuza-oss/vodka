@@ -1541,5 +1541,7 @@ export default {
   "{0}. VODKA is tuned and tested on NVIDIA only.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。",
   "{0}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。AMD のカードはシェーダーコンパイラーでクラッシュすることがよくあります。LarpCity には AMD 向けの別ビルドがあります。",
   "{0}/{1} runtimes verified": "{0}/{1} ランタイム検証済み",
-  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。"
+  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。",
+  "Touchpad Map Speed": "タッチパッドでのマップ操作の速さ",
+  "How fast your fingers move and zoom the map, from 25 to 300%. Leave blank for the default, 100%.": "指でマップを動かしたり拡大縮小したりする速さ（25〜300%）。空欄にすると既定値の 100% になります。",
 } satisfies Record<string, string>

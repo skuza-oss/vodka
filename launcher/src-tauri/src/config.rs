@@ -111,11 +111,27 @@ pub struct LaunchOptions {
     pub ds_input: PlayStationInput,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
+    /// The touchpad's speed on the map, in percent (`LARP_DS_TOUCHPAD_MAP_SPEED` / 100).
+    #[serde(deserialize_with = "lenient_percent")]
+    pub ds_touchpad_map_speed: Option<u32>,
     pub ds_lightbar: String,
     pub ds_haptics: bool,
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+}
+
+/// The touchpad's map speed as a person may type it into
+/// launcher-config.json: `null` is unset, a fraction is rounded, and a
+/// negative number or one past `u32` saturates, so `validate()` names the
+/// row's range instead of the whole file failing to load (and being replaced
+/// with the defaults at the next save). Other types still fail.
+fn lenient_percent<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // `as` saturates, and a negative number becomes 0; JSON has no NaN.
+    Ok(Option::<f64>::deserialize(deserializer)?.map(|value| value.round() as u32))
 }
 
 impl Default for LaunchOptions {
@@ -151,6 +167,7 @@ impl Default for LaunchOptions {
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
+            ds_touchpad_map_speed: None,
             ds_lightbar: "dynamic".into(),
             ds_haptics: true,
             dstorage_cache_gb: None,
@@ -351,6 +368,12 @@ impl Config {
         ensure!(
             matches!(options.subrender_workers, 0 | 5..=8),
             "Choose Auto to match your CPU or select 5 to 8 rendering threads."
+        );
+        ensure!(
+            options
+                .ds_touchpad_map_speed
+                .is_none_or(|percent| (25..=300).contains(&percent)),
+            "Touchpad Map Speed must be between 25 and 300 %"
         );
         for (label, value) in [
             ("Stream budget", options.stream_budget),
@@ -677,6 +700,27 @@ mod tests {
         };
         assert!(migrate_core_exe(&mut paths, None));
         assert_eq!(paths.larp_exe, vodka);
+    }
+
+    #[test]
+    fn touchpad_map_speed_is_unset_in_old_configs_and_keeps_its_range() {
+        let mut config: Config = serde_json::from_str(r#"{"launch": {"dsTriggers": true}}"#).unwrap();
+        assert_eq!(config.launch.ds_touchpad_map_speed, None);
+        for (speed, fits) in [(24, false), (25, true), (100, true), (300, true), (301, false)] {
+            config.launch.ds_touchpad_map_speed = Some(speed);
+            assert_eq!(config.validate().is_ok(), fits, "{speed}");
+        }
+        // The name types.ts uses.
+        config.launch.ds_touchpad_map_speed = Some(150);
+        let saved = serde_json::to_value(&config.launch).unwrap();
+        assert_eq!(saved["dsTouchpadMapSpeed"], 150);
+        // A hand-typed number loads, and the range check names the row.
+        for (json, speed) in [("149.6", Some(150)), ("-5", Some(0)), ("1e12", Some(u32::MAX)), ("null", None)] {
+            let typed = format!(r#"{{"launch": {{"dsTouchpadMapSpeed": {json}}}}}"#);
+            let config: Config = serde_json::from_str(&typed).unwrap();
+            assert_eq!(config.launch.ds_touchpad_map_speed, speed, "{json}");
+        }
+        assert!(serde_json::from_str::<Config>(r#"{"launch": {"dsTouchpadMapSpeed": "fast"}}"#).is_err());
     }
 
     #[test]
