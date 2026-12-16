@@ -1803,7 +1803,10 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     let plan = predictions();
     START.call_once(|| {
         let replay_drawn = lazy
-            && std::env::var_os("LARP_LAZY_DRAWN_REPLAY").is_some_and(|v| v == "1")
+            && crate::victory::replay_drawn(
+                crate::victory::enabled(),
+                std::env::var_os("LARP_LAZY_DRAWN_REPLAY").as_deref(),
+            )
             && preload_floor_for(preload_no_depth_mode(), TIER_DRAWN).is_some()
             && (!prior_draws().is_empty() || !prior_quads().is_empty());
         let predict_list = plan.cuts || (plan.siblings && !prior_draws().is_empty());
