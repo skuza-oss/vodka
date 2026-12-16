@@ -34,6 +34,8 @@ export function searchAliases(key: string, def?: Definition): string[] {
     ...(segmentedTitleControls[key] ?? []).map(o => o.label),
   ]
   if (key.startsWith('runner-')) parts.push('Launch overrides', 'Inherit')
+  if (key === 'onFootShortcut') parts.push('F5', 'Toggle on-foot mode')
+  if (key === 'cursorShortcut') parts.push('F6', 'Release cursor or restore camera control')
   if (key === 'neural_rendering' || key === 'neural_rendering_scale') parts.push('DLSS5', 'DLSS 5')
   if (key === 'importSaves') parts.push('Import saves')
   if (key === 'version') parts.push('Other versions', 'Previous versions')
@@ -52,6 +54,8 @@ export function filterRow(row: HTMLElement, key: string, def: Definition | undef
   const aliases = searchAliases(key, def)
   const text = visible.map(item => item.textContent ?? '')
   const keys = [...row.querySelectorAll<HTMLElement>('.kb-pill-key')].map(item => item.textContent ?? '')
+  const shortcut = row.querySelector<HTMLSelectElement>('select[data-kb-shortcut]')
+  if (shortcut) keys.push(shortcut.value, shortcut.selectedOptions[0]?.textContent ?? '')
   if (!matchesTerms([...text, ...keys, ...heading, ...aliases], terms)) return false
   const buttons = [...row.querySelectorAll('button')].map(button => button.textContent ?? '')
   const hidden = terms.filter(term => !matchesTerms([...text, ...keys, ...buttons, t(section), group?.textContent ?? ''], [term]))

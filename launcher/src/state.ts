@@ -5,6 +5,7 @@ import { ShaderStats } from './shaderStats'
 import {
   type Bindings,
   type BindingsPayload,
+  type ControlScheme,
   type Bootstrap,
   type Config,
   type Definition,
@@ -87,6 +88,9 @@ class LauncherState {
   colorSaveTimer: number | undefined
   bindingsState: Bindings | undefined
   bindingsSource: BindingsPayload['source'] | undefined
+  scheme: ControlScheme = 'classic'
+  gameScheme: ControlScheme | null = null
+  switchingScheme = false
   bindingsLoading = false
   bindingsError: string | undefined
   bindingsSaveTimer: number | undefined

@@ -419,7 +419,8 @@ fn alert_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = keys.iter().any(|k| k.virtual_key == ALERT_KEY);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
-        TAKEN.store(larp_gpu::overlay::advisor::hotkey(), Ordering::Relaxed);
+        let taken = mnk::mode_shortcut_bound(ALERT_KEY, &keys) || larp_gpu::overlay::advisor::hotkey();
+        TAKEN.store(taken, Ordering::Relaxed);
     }
     if held && TAKEN.load(Ordering::Relaxed) {
         keys.retain(|k| k.virtual_key != ALERT_KEY);
@@ -449,7 +450,9 @@ fn alert_key_waits_for_the_settings_menu() {
     const CHILD: &str = "LARP_TEST_ALERT_KEY_MENU";
     if std::env::var(CHILD).is_err() {
         let path = std::env::temp_dir().join(format!("larp-alert-bindings-{}.ini", std::process::id()));
-        std::fs::File::create_new(&path).unwrap();
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        std::io::Write::write_all(&mut file, b"OnFootShortcut = Ctrl+F11\nCursorShortcut = Shift+F11\n").unwrap();
+        drop(file);
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
             .env(CHILD, "1")
@@ -490,6 +493,11 @@ fn alert_key_waits_for_the_settings_menu() {
     assert_eq!(advisor::status(), "");
     // F10 closed: the advisor takes it.
     assert_eq!(press(&[0x79]), Vec::<u8>::new());
+    // Bound chords toggle only their mode. Plain F11 still reaches the advisor.
+    for modifier in [0xA2, 0xA3, 0xA0, 0xA1, 0x10, 0x11] {
+        assert_eq!(press(&[modifier, ALERT_KEY]), [modifier]);
+        assert_eq!(advisor::status(), "");
+    }
     assert_eq!(press(&[ALERT_KEY, b'W']), [b'W']);
     assert!(advisor::status().contains("hidden"), "{}", advisor::status());
     std::fs::remove_file(path).unwrap();

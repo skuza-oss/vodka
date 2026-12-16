@@ -1,9 +1,8 @@
 //! Panels of text the layer draws over the frame it presents: the settings
 //! menu (`larp_hle::settings`) in the middle, the performance panel
-//! ([`perf`]) in the top left corner, the pipelines' progress
-//! (`crate::pipeline`) in the middle of the top, and the performance
-//! advisor's alert or limiter bar ([`advisor`]) under it, each shown and
-//! hidden on its own.
+//! ([`perf`]) in the top left, pipeline progress at the top centre,
+//! shortcut notices on the right and the advisor below the top panels.
+//! Each panel is shown and hidden independently.
 //! Drawn on the host side, at the output size, after the title's frame is
 //! copied into the swap chain's buffer.
 //!
@@ -21,6 +20,7 @@ mod font;
 pub mod perf;
 
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// The colour of a span of text.
@@ -93,22 +93,22 @@ pub struct Panel {
     pub rows: Vec<Row>,
 }
 
-/// A place a panel is drawn at, each with a panel of its own: the middle
-/// of the output (the menu's, [`show`]), its top left corner
-/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and,
-/// under that, the advisor's ([`show_alert`]): never over the F9 panel,
-/// made smaller to fit, and not drawn while the settings menu shows.
+/// Each panel has its own slot. The settings menu ([`show`]) is centred.
+/// The F9 panel ([`show_in_corner`]), pipeline progress ([`show_at_top`])
+/// and notices ([`show_notice`]) occupy the top left, centre and right.
+/// The advisor ([`show_alert`]) fits around them when the menu is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    Notice = 3,
     /// In the middle of the top too, below the panel at [`Place::Top`]
     /// while that one shows (the startup progress bar is never covered).
-    Alert = 3,
+    Alert = 4,
 }
 
-const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Alert];
+const PLACES: [Place; 5] = [Place::Middle, Place::Corner, Place::Top, Place::Notice, Place::Alert];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -117,7 +117,7 @@ struct Slot {
     panel: Mutex<Option<(u64, Panel)>>,
 }
 
-static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+static SLOTS: [Slot; PLACES.len()] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; PLACES.len()];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -190,6 +190,31 @@ pub(crate) fn show_at_top(panel: Panel) {
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+// A second shortcut replaces the previous notice and starts a fresh timeout.
+// Keep publication and expiration under the same lock so an older frame
+// cannot hide a new notice. No timer thread or input polling is needed.
+static NOTICE_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Display a non-interactive notice in the top right for three seconds.
+pub fn show_notice(panel: Panel) {
+    show_notice_at(panel, Instant::now());
+}
+
+fn show_notice_at(panel: Panel, now: Instant) {
+    let mut until = NOTICE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    *until = Some(now + Duration::from_secs(3));
+    put(Place::Notice, panel);
+}
+
+fn notice_visible(now: Instant) -> bool {
+    let mut until = NOTICE_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
+    if until.is_some_and(|end| now >= end) {
+        *until = None;
+        take_away(Place::Notice);
+    }
+    until.is_some()
 }
 
 /// Shows the advisor's `panel` under the top's from the next present on.
@@ -915,7 +940,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * asked * steps).round() / steps).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; PLACES.len()] = [const { Mutex::new(None) }; PLACES.len()];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1015,6 +1040,17 @@ mod copy {
         None
     }
 
+    // The top banner is centred. A wide F9 panel can also reach the right edge.
+    // Record the notice before the advisor so it can use the remaining space.
+    fn notice_at(width: u32, height: u32, room: Room, w: u32, h: u32, pad: u32) -> Option<(u32, u32)> {
+        let x = width.checked_sub(w + pad)?;
+        let mut y = pad.max(room.top_bottom + pad / 2);
+        if x < room.corner_right + pad {
+            y = y.max(room.corner_bottom + pad / 2);
+        }
+        (y + h <= height).then_some((x, y))
+    }
+
     /// Where the advisor's panel of `w` x `h` pixels goes in a `width` x
     /// `height` output at `spot`, `pad` from its edges; `None` if it does
     /// not fit there.
@@ -1098,6 +1134,7 @@ mod copy {
         for place in PLACES {
             let visible = match place {
                 Place::Middle => menu,
+                Place::Notice => shown(place) && super::notice_visible(std::time::Instant::now()),
                 Place::Alert => room.reserve_alert,
                 _ => shown(place),
             };
@@ -1110,7 +1147,7 @@ mod copy {
             };
             match place {
                 Place::Corner => (room.corner_right, room.corner_bottom) = (x + w, y + h),
-                Place::Top => room.top_bottom = y + h,
+                Place::Top | Place::Notice => room.top_bottom = y + h,
                 Place::Middle | Place::Alert => {}
             }
             buffers.push(buffer);
@@ -1170,7 +1207,7 @@ mod copy {
                 let s = scale(&d.source, output.width, output.height);
                 (s > 0).then(|| Look::menu(s))
             }
-            Place::Corner | Place::Top => corner_look(&d.source, output),
+            Place::Corner | Place::Top | Place::Notice => corner_look(&d.source, output),
             Place::Alert => {
                 let (dpi, client_height) = crate::host::shown_dpi().unwrap_or((96, output.height));
                 fit_alert(&d.source, output, room, dpi, client_height)
@@ -1207,6 +1244,7 @@ mod copy {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => (inset, corner_y(width, height, f.Width, f.Height, inset, room.reserve_alert)),
             Place::Top => ((width - f.Width) / 2, inset),
+            Place::Notice => notice_at(width, height, room, f.Width, f.Height, inset)?,
             Place::Alert => alert_at(width, height, room, f.Width, f.Height, inset).map(|(_, x, y)| (x, y))?,
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1252,12 +1290,13 @@ mod copy {
             assert_eq!(panel_scale(), 100);
             for (asked, kept) in [(50, 75), (75, 75), (125, 125), (200, 200), (900, 200), (100, 100)] {
                 ask_panel_scale(asked);
-                let [menu, corner, banner, alert] = PLACES.map(output);
+                let [menu, corner, banner, notice, alert] = PLACES.map(output);
                 assert_eq!(corner.panel_percent, Some(kept));
                 assert_eq!(corner == original[1], kept == 100);
                 assert_eq!(menu, original[0]);
                 assert_eq!(banner, original[2]);
-                assert_eq!(alert, original[3]);
+                assert_eq!(notice, original[3]);
+                assert_eq!(alert, original[4]);
             }
         }
 
@@ -1384,6 +1423,18 @@ mod copy {
         }
 
         #[test]
+        fn shortcut_notice_clears_the_banner_and_leaves_room_for_alerts() {
+            let mut room = Room { top_bottom: 80, corner_right: 280, corner_bottom: 210, ..Room::default() };
+            let (x, y) = notice_at(1280, 720, room, 300, 60, 12).unwrap();
+            assert_eq!((x, y), (968, 86));
+            assert_eq!(notice_at(560, 360, room, 300, 60, 12), Some((248, 216)));
+            assert_eq!(notice_at(560, 240, room, 300, 60, 12), None);
+            room.top_bottom = y + 60;
+            let (_, _, alert_y) = alert_at(1280, 720, room, 620, 80, 12).unwrap();
+            assert!(alert_y >= y + 60);
+        }
+
+        #[test]
         fn the_advisor_panel_shrinks_to_fit_and_never_covers_f9_or_the_top() {
             use super::super::advisor::{Cause, alert_panel};
             let alert = alert_panel(Cause::Shaders { left: 999_999 });
@@ -1486,6 +1537,19 @@ mod copy {
 #[cfg(test)]
 mod theme_tests {
     use super::*;
+
+    #[test]
+    fn new_notice_replaces_the_old_one_and_renews_its_timeout() {
+        let start = Instant::now();
+        let panel = |columns| Panel { columns, rows: vec![] };
+        show_notice_at(panel(10), start);
+        assert!(notice_visible(start + Duration::from_secs(2)));
+        show_notice_at(panel(20), start + Duration::from_secs(2));
+        assert!(notice_visible(start + Duration::from_secs(3)));
+        assert_eq!(changed_panel(Place::Notice, 0).unwrap().1, panel(20));
+        assert!(!notice_visible(start + Duration::from_secs(5)));
+        assert!(!SLOTS[Place::Notice as usize].shown.load(Ordering::Acquire));
+    }
 
     #[test]
     fn small_f9_glyphs_keep_the_last_partial_column() {
