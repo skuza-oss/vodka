@@ -375,6 +375,11 @@ fn build() -> Arc<BuildState> {
                 "verified table"
             };
             tracing::info!(?profile,signature=%key::hex(&signature),reason,"shader cache: translation identity");
+            // What host ray tracing off (`LARP_RT=off`) changes in translations, keyed in the
+            // settings (`larp_shader::emit::rt_off_translation`).
+            for line in state.settings.rt_off {
+                tracing::info!("{line}");
+            }
             *cache = Some(state.clone());
         }
         return state;

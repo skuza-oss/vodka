@@ -502,6 +502,12 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_F16_NATIVE"),
     ),
     ("emit/f16native.rs", "tls", "ATTEMPTS", ThreadScope),
+    ("emit/intersect.rs", "tls", "OCCLUSION", ThreadScope),
+    ("emit/intersect.rs", "rt_off", "OFF", EnvCache("LARP_RT")),
+    ("emit/intersect.rs", "bvh_miss", "ON", EnvCache("LARP_BVH_MISS")),
+    ("emit/intersect.rs", "no_hit", "ON", EnvCache("LARP_BVH_NO_HIT")),
+    ("emit/intersect.rs", "shadow_rays_blocked", "ON", EnvCache("LARP_SHADOW_RAYS_LIT")),
+    ("emit/intersect.rs", "rt_off_translation", "LINES", Memo),
     ("emit/f16native.rs", "module", "TALLY", Diagnostics),
     (
         "emit/interphigh.rs",
@@ -681,6 +687,8 @@ fn classified(path: &str, name: &str) -> bool {
         || matches!(
             (path, name),
             ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
+                // Host ray tracing off: keyed as `EffectiveSettings::rt_off`.
+                | ("emit/intersect.rs", "LARP_RT" | "LARP_BVH_MISS" | "LARP_BVH_NO_HIT" | "LARP_SHADOW_RAYS_LIT")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))
@@ -694,6 +702,7 @@ fn literal_switches_are_classified() {
         ("emit/by_hash.rs", "std::fs::read_to_string(path)"),
         ("emit/lower.rs", "std::env::var(name)"),
         ("emit/lower.rs", "std::env::var(name)"),
+        ("emit/intersect.rs", "std::env::var(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),

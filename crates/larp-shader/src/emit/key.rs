@@ -107,6 +107,9 @@ pub struct EffectiveSettings {
     pub switches: Vec<(&'static str, Option<OsString>)>,
     pub later: Vec<(&'static str, OsString)>,
     pub profile_file: Option<[u8; 32]>,
+    /// What host ray tracing off (`LARP_RT=off`) changes in translations
+    /// ([`super::rt_off_translation`]): none with it on, so those settings encode as before.
+    pub rt_off: &'static [&'static str],
 }
 
 pub fn effective_settings() -> EffectiveSettings {
@@ -146,6 +149,7 @@ pub fn effective_settings() -> EffectiveSettings {
                 .filter_map(|&name| std::env::var_os(name).map(|v| (name, v)))
                 .collect(),
             profile_file: by_hash::profile_file_digest(),
+            rt_off: super::rt_off_translation(),
         };
         if generation == settings_generation() {
             return s;
@@ -162,6 +166,8 @@ impl EffectiveSettings {
         self.switches.iter().any(|(_, v)| v.is_some())
             || !self.later.is_empty()
             || self.profile_file.is_some()
+            // Translations made with ray tracing off are not those the verified tables hold.
+            || !self.rt_off.is_empty()
             || EMULATION.iter().any(|name| std::env::var_os(name).is_some())
     }
     pub fn encode(&self) -> Vec<u8> {
@@ -192,6 +198,7 @@ impl EffectiveSettings {
             switches,
             later,
             profile_file,
+            rt_off,
         } = self;
         let TranslatorFacts {
             wine,
@@ -253,6 +260,14 @@ impl EffectiveSettings {
         out.push(u8::from(profile_file.is_some()));
         if let Some(hash) = profile_file {
             out.extend(hash)
+        }
+        // Only with ray tracing off, so every other encoding (and the verified tables' keys)
+        // stays as it was.
+        if !rt_off.is_empty() {
+            out.extend((rt_off.len() as u64).to_le_bytes());
+            for line in *rt_off {
+                bytes(&mut out, line.as_bytes())
+            }
         }
         out
     }

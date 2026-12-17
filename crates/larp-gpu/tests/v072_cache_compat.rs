@@ -96,10 +96,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn translation_inputs() {
     // build() hashes both the translator and shader_cache.rs itself.
+    // Moved by the port of host ray tracing off (`LARP_RT=off`): its translator hooks are in
+    // hashed files. With it on, translations are byte-for-byte as before.
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "84489667448adc8f620585c604c8ce3a124e623e561048bea47cee5e75f8ed4b",
+        "eb737ff6446ed205f16e2b3d9e58d0726c4a55c9104e603c16b9e59cc7fb2bf5",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");
@@ -213,6 +215,9 @@ fn replacement_inputs() {
             ]
         });
     let build = include_str!("../../../apps/larp/build.rs");
+    // Moved by the port of host ray tracing off: `build.rs` also compiles two shadow programs
+    // in their `LARP_SHADOW_RAYS_BLOCKED` form into `rt-off/`. The released files themselves are
+    // unchanged (`shipped_replacements`).
     pin(
         "replacement sources and compiler options",
         sources.chain([
@@ -220,7 +225,7 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        "2bdc31ad610f1b1252d46d5e030d7621a26129037e6a9c9a7736866b106a529d",
+        "f66be7a7a215ddba8926b180e8dfa5c3d3fe88c90fef8d5b3c8c8b4c0dda8a66",
     );
 }
 
@@ -302,6 +307,11 @@ fn shipped_replacements() {
         }
         // apps/larp builds retired shaders too. Only the packager excludes them.
         if package.is_none() && RETIRED.contains(&stem) {
+            continue;
+        }
+        // The forms taken only with host ray tracing off (`LARP_RT=off`, `rt-off/`): new
+        // files, never loaded with it on, so not part of the released set.
+        if name.starts_with("rt-off/") {
             continue;
         }
         assert!(
