@@ -1199,6 +1199,7 @@ mod tests {
             ),
             ("shader/emit/bitcode/opt.rs", "crate::emit::host_is_amd(),"),
             ("shader/emit/by_hash.rs", "asked.unwrap_or_else(super::host_is_amd)"),
+            ("shader/emit/by_hash.rs", "rounded_points: rounded_points_for(h, super::host_nvidia),"),
             (
                 "shader/emit/key.rs",
                 "pub fn set_translator_facts(facts: TranslatorFacts) {",
