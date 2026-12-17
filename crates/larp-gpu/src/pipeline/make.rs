@@ -2520,10 +2520,24 @@ fn progress(baseline: ProgressCounts) {
 }
 
 fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Pressure>) -> crate::overlay::Panel {
+    localized_progress(text, made, of, pressure, crate::overlay::russian())
+}
+
+fn localized_progress(text: ProgressText, made: u64, of: u64, pressure: Option<Pressure>, ru: bool) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
     let mut panel = Panel { columns: COLUMNS, rows: Vec::with_capacity(5) };
     for line in [Some(text.headline), text.detail].into_iter().flatten() {
+        let line = match (ru, line) {
+            (true, "Checking shader cache...") => "Проверка кэша шейдеров...",
+            (true, "Finishing startup...") => "Завершение запуска...",
+            (true, "Compiling missing shaders...") => "Компиляция недостающих шейдеров...",
+            (true, "Building pipelines...") => "Сборка конвейеров...",
+            (true, "Loading shaders from cache...") => "Загрузка шейдеров из кэша...",
+            (true, "Compiling shaders...") => "Компиляция шейдеров...",
+            (true, "Preparing pipelines...") => "Подготовка конвейеров...",
+            _ => line,
+        };
         panel.rows.push(Row {
             band: Band::Plain,
             spans: vec![Span { column: 0, text: line.into(), tone: Tone::Text }],
@@ -2540,7 +2554,7 @@ fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Press
         panel.rows.push(Row {
             band: Band::Plain,
             spans: vec![
-                Span { column: 0, text: "Pipelines".into(), tone: Tone::Text },
+                Span { column: 0, text: (if ru { "Конвейеры" } else { "Pipelines" }).into(), tone: Tone::Text },
                 Span { column: COLUMNS.saturating_sub(count.len() as u16), text: count, tone: Tone::Value },
             ],
         });
@@ -2550,16 +2564,25 @@ fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Press
         });
     }
     if let Some(Pressure { resource, slots }) = pressure {
-        let resource = match resource {
-            super::MemoryLimit::Commit => "Windows commit",
-            super::MemoryLimit::Ram => "available RAM",
+        let text = if ru {
+            let reason = match resource {
+                super::MemoryLimit::Commit => "Лимит памяти Windows",
+                super::MemoryLimit::Ram => "Мало свободной ОЗУ",
+            };
+            format!("{reason}. Потоков: до {slots}")
+        } else {
+            let resource = match resource {
+                super::MemoryLimit::Commit => "Windows commit",
+                super::MemoryLimit::Ram => "available RAM",
+            };
+            let workers = if slots == 1 { "worker" } else { "workers" };
+            format!("Low {resource} - up to {slots} {workers}")
         };
-        let workers = if slots == 1 { "worker" } else { "workers" };
         panel.rows.push(Row {
             band: Band::Plain,
             spans: vec![Span {
                 column: 0,
-                text: format!("Low {resource} - up to {slots} {workers}"),
+                text,
                 tone: Tone::Value,
             }],
         });
@@ -4151,7 +4174,7 @@ mod tests {
             meter: true,
         };
         for (made, of) in [(123_456, 654_321), (u64::MAX, u64::MAX)] {
-            let panel = progress_panel(text, made, of, None);
+            let panel = localized_progress(text, made, of, None, false);
             assert_eq!(panel.columns, 40);
             assert_eq!(panel.rows.len(), 4);
             assert_eq!(panel.rows[0].spans[0].text, text.headline);
@@ -4861,6 +4884,27 @@ mod tests {
     }
 
     #[test]
+    fn progress_russian_banner_fits() {
+        for resource in [crate::pipeline::MemoryLimit::Ram, crate::pipeline::MemoryLimit::Commit] {
+            let text = ProgressText {
+                headline: "Loading shaders from cache...",
+                detail: Some("Compiling missing shaders..."),
+                meter: true,
+            };
+            let panel = localized_progress(text, 102566, 102567, Some(Pressure { resource, slots: 16 }), true);
+            assert_eq!(panel.rows[0].spans[0].text, "Загрузка шейдеров из кэша...");
+            assert_eq!(panel.rows[1].spans[0].text, "Компиляция недостающих шейдеров...");
+            let spans = &panel.rows[2].spans;
+            assert_eq!(spans[0].text, "Конвейеры");
+            assert!(spans[0].text.chars().count() < usize::from(spans[1].column));
+            assert_eq!(spans[1].text, "102566 / 102567");
+            for span in panel.rows.iter().flat_map(|row| &row.spans) {
+                assert!(usize::from(span.column) + span.text.chars().count() <= usize::from(panel.columns));
+            }
+        }
+    }
+
+    #[test]
     fn progress_tracks_memory_pressure_even_when_counts_are_unchanged() {
         let mut queue = Queue::new();
         let p = Arc::new(Pending::new(Vec::new(), None));
@@ -4877,7 +4921,7 @@ mod tests {
             (6527, 2500, "Low available RAM - up to 2 workers"),
         ] {
             assert!(queue.pause_for_memory(2, || Some((commit << 20, phys << 20))));
-            let panel = progress_panel(text, 17, 42, queue.pressure(8));
+            let panel = localized_progress(text, 17, 42, queue.pressure(8), false);
             let low = panel.rows.iter().flat_map(|r| &r.spans).find(|s| s.text.starts_with("Low ")).unwrap();
             assert_eq!(low.text, message);
             assert!(message.len() <= usize::from(panel.columns));
@@ -4885,7 +4929,7 @@ mod tests {
         }
         assert_eq!(queue.pressure(2), None);
         assert!(!queue.pause_for_memory(2, || Some((3 * GIB, 3 * GIB))));
-        let panel = progress_panel(text, 17, 42, queue.pressure(8));
+        let panel = localized_progress(text, 17, 42, queue.pressure(8), false);
         assert!(!panel.rows.iter().flat_map(|r| &r.spans).any(|s| s.text.starts_with("Low ")));
         assert!(queue.pause_for_memory(2, || Some((GIB, GIB))));
         assert!(queue.pop(0).is_some());
