@@ -1716,10 +1716,7 @@ thread_local! {
 fn fast_cores_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        matches!(
-            std::env::var("LARP_THIN_CORES").ok().as_deref().map(str::trim),
-            Some("1" | "fast" | "pcores" | "FAST" | "PCORES")
-        )
+        std::env::var("LARP_THIN_CORES").ok().as_deref().is_some_and(requests_fast_cores)
     })
 }
 
@@ -1745,9 +1742,26 @@ fn threads_for(logical: usize, physical: usize, explicit: Option<usize>) -> usiz
 fn threads() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| {
-        let explicit = std::env::var("LARP_THIN_THREADS").ok().and_then(|s| s.trim().parse().ok());
-        threads_for(crate::host::effective_frame_threads(), TOPOLOGY.get().map_or(0, |t| t.0), explicit)
+        let setting = std::env::var("LARP_THIN_THREADS").ok();
+        translator_count(
+            setting.as_deref(),
+            crate::host::effective_frame_threads(),
+            TOPOLOGY.get().map_or(0, |t| t.0),
+            |n| !fast_cores_enabled() && crate::cpucores::tune(n),
+        )
     })
+}
+
+fn translator_count(setting: Option<&str>, logical: usize, physical: usize, tune: impl FnOnce(usize) -> bool) -> usize {
+    let explicit = setting.and_then(|s| s.trim().parse::<usize>().ok());
+    if explicit.unwrap_or(0) == 0 && tune(logical) {
+        return logical.saturating_sub(2).clamp(2, 8);
+    }
+    threads_for(logical, physical, explicit)
+}
+
+fn requests_fast_cores(value: &str) -> bool {
+    matches!(value.trim(), "1" | "fast" | "pcores" | "FAST" | "PCORES")
 }
 
 #[cfg(test)]
@@ -2168,8 +2182,7 @@ static LOCKS: [[Shard; SHARDS]; TABLES] = [const { [const { Shard(std::sync::RwL
 /// The locks a table has in use: one for each translating thread and one for
 /// the others.
 fn lanes() -> usize {
-    static LANES: OnceLock<usize> = OnceLock::new();
-    *LANES.get_or_init(|| threads().min(MOST_THREADS) + 1)
+    threads() + 1
 }
 
 thread_local! {
@@ -3205,6 +3218,31 @@ const MINE: [(usize, *const ()); 56] = [
 #[cfg(test)]
 mod scheduler_tests {
     use super::*;
+
+    #[test]
+    fn fast_core_aliases_and_table_shards_follow_worker_configuration() {
+        for setting in ["1", " fast ", "pcores", "FAST", "PCORES"] {
+            assert!(requests_fast_cores(setting));
+        }
+        for setting in ["", "0", "normal", "all", "off"] {
+            assert!(!requests_fast_cores(setting));
+        }
+        assert!((1..=MOST_THREADS).contains(&threads()));
+        assert_eq!(lanes(), threads() + 1);
+    }
+
+    #[test]
+    fn translator_sizing_keeps_overrides_and_frame_pool_defaults() {
+        let never = |_: usize| -> bool { panic!("explicit or unknown counts must skip topology detection") };
+        assert_eq!(translator_count(Some(" 3 "), 8, 0, never), 3);
+        assert_eq!(translator_count(Some("999"), 8, 0, never), MOST_THREADS);
+        assert_eq!(translator_count(None, 12, 4, |_| false), 2);
+        for (n, original, tuned) in [(6, 2, 4), (8, 3, 6), (10, 5, 8), (16, 8, 8)] {
+            assert_eq!(translator_count(None, n, 0, |_| false), original);
+            assert_eq!(translator_count(None, n, 0, |_| true), tuned);
+        }
+        assert_eq!(translator_count(Some("0"), 4, 0, |_| false), 2);
+    }
 
     #[test]
     fn normal_unthrottled_changes_only_priority() {
