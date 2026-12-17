@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2882,11 +2882,46 @@ pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
     }
 }
 
+/// Keeps the title's window off the IME: it has no text input, and a Chinese
+/// input method takes Shift for its Chinese/English switch. Its IMM context is
+/// detached; the process's IMM32 and TSF input methods are off already
+/// (`larp_hle::disable_ime`) and the keyboard layout is left untouched.
+fn disable_ime_window(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::UI::Input::Ime::ImmAssociateContextEx;
+    // SAFETY: plain Win32 call on the window's thread. The process's TSF is
+    // off already (`larp_hle::disable_ime`), so the layout stays untouched and
+    // no English keyboard is added for the window.
+    unsafe {
+        let _ = ImmAssociateContextEx(hwnd, std::ptr::null_mut(), 0);
+    }
+}
+
 /// The windows' message handler (`larp_gpu::on_window_input`): mouse
 /// buttons and the wheel noted, the buttons forgotten with the focus, and
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    // The title's window has no text input: keep the IME off it, once per
+    // window, again when it takes the focus and whenever the IME offers its
+    // context. A Chinese input method takes Shift for its Chinese/English
+    // switch and would open its window over the game.
+    static IME_WINDOW: AtomicUsize = AtomicUsize::new(0);
+    if IME_WINDOW.load(Relaxed) != hwnd as usize {
+        IME_WINDOW.store(hwnd as usize, Relaxed);
+        disable_ime_window(hwnd);
+    }
+    if message == wm::WM_SETFOCUS || message == wm::WM_IME_SETCONTEXT {
+        disable_ime_window(hwnd);
+        if message == wm::WM_IME_SETCONTEXT {
+            return Some(0);
+        }
+    }
+    if matches!(
+        message,
+        wm::WM_IME_STARTCOMPOSITION | wm::WM_IME_COMPOSITION | wm::WM_IME_ENDCOMPOSITION | wm::WM_IME_NOTIFY
+    ) {
+        return Some(0);
+    }
     if message == wm::WM_KILLFOCUS {
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
         super::menumouse::cancel();
@@ -3000,6 +3035,23 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ime_messages_are_swallowed_for_the_game_window() {
+        // A fake handle: ImmAssociateContextEx fails harmlessly for it; the
+        // message handling under test runs before any real window state.
+        let hwnd = 0x1001usize as *mut std::ffi::c_void;
+        for message in [
+            wm::WM_IME_SETCONTEXT,
+            wm::WM_IME_STARTCOMPOSITION,
+            wm::WM_IME_COMPOSITION,
+            wm::WM_IME_ENDCOMPOSITION,
+            wm::WM_IME_NOTIFY,
+        ] {
+            assert_eq!(window_message(hwnd, message, 0, 0), Some(0), "message {message:#x}");
+            assert_eq!(window_message(hwnd, message, 1, 0), Some(0), "message {message:#x} wparam");
+        }
+    }
 
     // GetAsyncKeyState is physical, window messages are logical: with the
     // buttons swapped, only the Mouse1/Mouse2 bits trade places.
