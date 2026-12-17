@@ -113,7 +113,11 @@ fn adapter_facts(
 #[cfg(windows)]
 pub(crate) fn facts() -> Facts {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut facts = adapter_facts(super::hardware::adapters(), live_hags);
+    let adapters = super::hardware::adapters();
+    // The card PC Setup shows: the first in high-performance order.
+    let shown = adapters.first().map(|card| card.luid);
+    let mut facts = adapter_facts(adapters, live_hags);
+    facts.raytracing_tier = shown.and_then(raytracing_tier);
     // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
     unsafe {
         let mut memory = MEMORYSTATUSEX {
@@ -125,6 +129,39 @@ pub(crate) fn facts() -> Facts {
         }
     }
     facts
+}
+
+/// The ray-tracing tier of the adapter `luid`, asked as the engine asks it
+/// (`larp_gpu::rt`): `CheckFeatureSupport(D3D12_OPTIONS5)` on a device made
+/// at feature level 12.0 for the query alone and dropped after it.
+fn raytracing_tier(luid: LUID) -> Option<i32> {
+    use windows::Win32::Graphics::{
+        Direct3D::D3D_FEATURE_LEVEL_12_0,
+        Direct3D12::{
+            D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12CreateDevice,
+            ID3D12Device,
+        },
+        Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4},
+    };
+    let mut device: Option<ID3D12Device> = None;
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+    // SAFETY: a device made on a live adapter, and a plain query into a
+    // struct of its size.
+    unsafe {
+        let adapter: IDXGIAdapter1 = CreateDXGIFactory1::<IDXGIFactory4>()
+            .ok()?
+            .EnumAdapterByLuid(luid)
+            .ok()?;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).ok()?;
+        device?
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS5,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .ok()?;
+    }
+    Some(options.RaytracingTier.0)
 }
 
 /// NVIDIA's version from the user-mode driver version `a.b.c.d` (e.g.
@@ -142,6 +179,13 @@ pub(crate) fn nvidia_version(umd: u64) -> Option<(u32, u32)> {
 
 /// The oldest NVIDIA driver the Setup tab is happy with.
 const MIN_NVIDIA_DRIVER: (u32, u32) = (572, 16);
+
+/// `D3D12_RAYTRACING_TIER_1_1`, the tier host ray tracing needs (inline ray
+/// queries): below it the engine makes no ray-tracing structures
+/// (`larp_gpu::rt`), and what the title's rays light stays dark.
+const RAYTRACING_TIER_1_1: i32 = 11;
+/// `D3D12_RAYTRACING_TIER_1_0`: DXR without inline ray queries.
+const RAYTRACING_TIER_1_0: i32 = 10;
 
 // ---------------------------------------------------------------------------
 // Checks
@@ -182,6 +226,33 @@ pub(crate) fn check_driver(facts: &Facts) -> Option<Check> {
             format!("{detail} Older than {}.{:02}: update for DLSS 4 / Frame Generation and fewer driver resets.", MIN_NVIDIA_DRIVER.0, MIN_NVIDIA_DRIVER.1),
         )
         .fix("Get the latest driver", false, false)
+    })
+}
+
+pub(crate) fn check_raytracing(facts: &Facts) -> Option<Check> {
+    if facts.gpu.is_empty() {
+        return None;
+    }
+    let title = "Ray tracing (DXR)";
+    // Whole sentences, so the launcher can translate them (`backend-text.ts`).
+    Some(match facts.raytracing_tier {
+        Some(tier) if tier >= RAYTRACING_TIER_1_1 => Check::new(
+            "raytracing",
+            title,
+            Status::Ok,
+            format!("DirectX Raytracing tier {}.{}: supported.", tier / 10, tier % 10),
+        ),
+        Some(tier) => Check::new(
+            "raytracing",
+            title,
+            Status::Warn,
+            if tier < RAYTRACING_TIER_1_0 {
+                "No DirectX Raytracing support. VODKA's ray tracing needs tier 1.1, so this GPU is not supported: shadowed sides of objects and interiors render very dark or black. No setting fixes this; it needs a GPU with DXR 1.1 (e.g. GeForce RTX, Radeon RX 6000 or newer, Intel Arc)."
+            } else {
+                "DirectX Raytracing tier 1.0 only. VODKA's ray tracing needs tier 1.1, so this GPU is not supported: shadowed sides of objects and interiors render very dark or black. No setting fixes this; it needs a GPU with DXR 1.1 (e.g. GeForce RTX, Radeon RX 6000 or newer, Intel Arc)."
+            },
+        ),
+        None => Check::new("raytracing", title, Status::Info, "Could not be checked."),
     })
 }
 
@@ -576,6 +647,7 @@ pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
+    checks.extend(check_raytracing(&facts));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
     if let Ok(exe) = setup_runner(&config.paths.larp_exe) {
@@ -696,6 +768,28 @@ mod tests {
             let facts = adapter_facts(cards, |_| panic!("unexpected live query"));
             assert!(check_hags(&facts).is_none());
         }
+    }
+
+    #[test]
+    fn raytracing_below_tier_1_1_warns_without_a_fix() {
+        use windows::Win32::Graphics::Direct3D12::{D3D12_RAYTRACING_TIER_1_0, D3D12_RAYTRACING_TIER_1_1};
+        assert_eq!(RAYTRACING_TIER_1_1, D3D12_RAYTRACING_TIER_1_1.0);
+        assert_eq!(RAYTRACING_TIER_1_0, D3D12_RAYTRACING_TIER_1_0.0);
+        let facts = |tier| Facts { gpu: "GPU".into(), raytracing_tier: tier, ..Facts::default() };
+        let ok = check_raytracing(&facts(Some(11))).unwrap();
+        assert_eq!(ok.status, Status::Ok);
+        assert!(ok.detail.contains("tier 1.1"), "{}", ok.detail);
+        for tier in [0, 10] {
+            let warn = check_raytracing(&facts(Some(tier))).unwrap();
+            assert_eq!(warn.status, Status::Warn);
+            assert!(warn.fix.is_none());
+            assert!(warn.detail.contains("not supported") && warn.detail.contains("black"), "{}", warn.detail);
+        }
+        assert!(check_raytracing(&facts(Some(10))).unwrap().detail.starts_with("DirectX Raytracing tier 1.0 only"));
+        assert!(check_raytracing(&facts(Some(0))).unwrap().detail.starts_with("No DirectX Raytracing support"));
+        assert_eq!(check_raytracing(&facts(Some(12))).unwrap().detail, "DirectX Raytracing tier 1.2: supported.");
+        assert_eq!(check_raytracing(&facts(None)).unwrap().status, Status::Info);
+        assert!(check_raytracing(&Facts::default()).is_none());
     }
 
     #[test]

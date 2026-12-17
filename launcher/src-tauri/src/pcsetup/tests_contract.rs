@@ -12,12 +12,14 @@ fn windows_check_ids_and_fix_metadata() {
         gpu: "NVIDIA".into(),
         vram_gb: 6.0,
         nvidia_driver: Some((572, 15)),
+        raytracing_tier: Some(10),
         ram_gb: 8.0,
         ..Default::default()
     };
     let checks = [
         check_gpu(&facts),
         check_driver(&facts).unwrap(),
+        check_raytracing(&facts).unwrap(),
         check_preset(&facts, "series-x", "default").unwrap(),
         pagefile_check(&facts, Some(String::new())),
         cpu_check("Unsupported CPU".into()),
@@ -37,6 +39,7 @@ fn windows_check_ids_and_fix_metadata() {
         [
             ("gpu", Ok, None, false, false),
             ("driver", Warn, Some("Get the latest driver"), false, false),
+            ("raytracing", Warn, None, false, false),
             ("preset", Warn, Some("Apply recommended"), false, false),
             ("pagefile", Bad, Some("Set to System Managed"), true, true),
             ("cpu", Bad, None, false, false),
@@ -64,6 +67,7 @@ fn unknown_or_satisfied_probes_do_not_offer_system_changes() {
     let empty = Path::new("");
     assert!(check_nvprofile(&facts, empty, empty).is_none());
     assert!(check_driver(&facts).is_none());
+    assert!(check_raytracing(&facts).is_none());
     assert!(check_gpu_preference(&facts, empty).is_none());
     assert!(check_hags(&facts).is_none());
     assert!(check_preset(&facts, "series-s", "default").is_none());
@@ -93,6 +97,7 @@ fn only_system_fix_ids_are_authorized_and_only_two_require_a_runner() {
     assert!(matches!(setup_fix("nvprofile", &exe), Ok(SetupFix::NvProfile(p)) if p == exe));
     for id in [
         "driver",
+        "raytracing",
         "preset",
         "cpu",
         "gpu",

@@ -1,8 +1,8 @@
 //! System: checks of the PC that the usual crashes and slowdowns come from
 //! (pagefile, NVIDIA shader heap profile, GPU choice, hardware scheduling,
-//! driver, game files, remappers and overlays, RAM and disk), each with its
-//! fix where one can be applied from here, and the import of saves from a
-//! LarpCity install.
+//! driver, ray-tracing tier, game files, remappers and overlays, RAM and
+//! disk), each with its fix where one can be applied from here, and the
+//! import of saves from a LarpCity install.
 //!
 //! The graphics preset by VRAM is decided here ([`recommended_preset`]) but
 //! applied by the frontend, which owns the launcher config and settings.ini.
@@ -412,6 +412,10 @@ pub(crate) struct Facts {
     /// Live scheduling state of the card shown by PC Setup.
     #[cfg(windows)]
     pub(crate) hags: Hags,
+    /// The `D3D12_RAYTRACING_TIER` of the card shown by PC Setup (0 none,
+    /// 10 tier 1.0, 11 tier 1.1), when a D3D12 device could be made on it.
+    #[cfg(windows)]
+    pub(crate) raytracing_tier: Option<i32>,
     #[cfg(windows)]
     pub(crate) ram_gb: f64,
 }
