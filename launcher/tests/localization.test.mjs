@@ -34,6 +34,7 @@ test('Windows display language, regional aliases and manual overrides', async ()
   ]) assert.equal(systemLocale([tag]), expected)
   assert.equal(systemLocale(['?', 'ko-KR']), 'ko')
   assert.equal(systemLocale(['ja-JP']), 'ja')
+  assert.equal(systemLocale(['uk-UA']), 'uk')
   assert.equal(await setLanguage('auto', 'ar-EG'), 'auto')
   assert.deepEqual(document.documentElement, { lang: 'ar', dir: 'rtl' })
   assert.match(t('Play'), /\p{Script=Arabic}/u)
@@ -119,7 +120,7 @@ test('localized Auto selection follows profile changes without overwriting the s
     refreshSettingsViewPreservingFocus() { html = state.renderUpscalerModeSelectHtml('quick-upscaler-mode') },
   }
   runInNewContext(launcherScript([cases, ...functions].map(node => node.getText()).join('\n')), state)
-  assert.equal(languages.length, 13)
+  assert.equal(languages.length, 14)
   for (const code of ['en', ...languages]) {
     await setLanguage(code, null)
     const hint = t(friendlyDescriptions.upscaler_mode)
@@ -396,12 +397,12 @@ test('the Play page keeps preparation results and cancellation available while t
   assert.doesNotMatch(state.renderPlay(), /QUICK|play-facts/)
 })
 
-test('shader progress toggle and drawer messages are translated in all 13 locales', async () => {
+test('shader progress toggle and drawer messages are translated in all 14 locales', async () => {
   const field = launchFields.find(field => field.key === 'hidePipelineBanner')
   assert.equal(field.control, 'toggle')
   assert.equal(field.label, 'Hide shader progress')
   assert.equal(field.description, 'Hide the progress bar while shaders and pipelines are prepared.')
-  assert.deepEqual([...languages].sort(), ['ar', 'de', 'es', 'fr', 'it', 'ja', 'ko', 'pl', 'pt-BR', 'ru', 'tr', 'zh-CN', 'zh-TW'])
+  assert.deepEqual([...languages].sort(), ['ar', 'de', 'es', 'fr', 'it', 'ja', 'ko', 'pl', 'pt-BR', 'ru', 'tr', 'uk', 'zh-CN', 'zh-TW'])
   const keys = [field.label, field.description, 'Preparing shaders', 'Translating shaders in compatibility mode', 'Finishing…']
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
@@ -1104,7 +1105,7 @@ test('updater lines without a version are translated whole, never as a file name
   await setLanguage('en', null)
 })
 
-test('profile labels, dialogs and errors use all 13 catalogs and keep stable option values', async () => {
+test('profile labels, dialogs and errors use all 14 catalogs and keep stable option values', async () => {
   const names = ['renderProfileSelect', 'renderProfileControls', 'profileLabel', 'profileError']
   const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
   const state = {
@@ -1115,7 +1116,7 @@ test('profile labels, dialogs and errors use all 13 catalogs and keep stable opt
   const source = read('../src/profiles.ts')
   const keys = [...source.matchAll(/\btx?\('([^']+)'/g)].map(match => match[1])
   keys.push('Manage profiles', 'Choose the settings to use next time you play.')
-  assert.equal(languages.length, 13)
+  assert.equal(languages.length, 14)
   for (const code of ['en', ...languages]) {
     await setLanguage(code, null)
     if (code !== 'en') {
