@@ -1632,5 +1632,10 @@ export default {
   "You're up to date": "최신 버전입니다",
   "Your settings, saves and shader cache are kept.": "설정, 저장 데이터, 셰이더 캐시는 유지됩니다.",
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× 프레임 생성",
-  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}"
+  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}",
+  "Not needed on this GPU": "이 GPU에서는 필요 없음",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "이 GPU에서는 필요하지 않습니다. 네이티브 DLSS 다중 프레임 생성이 이미 지원됩니다.",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "RTX 50에서 DLSS 프레임 생성을 사용하려면 Streamline이 필요합니다. 설치하기 전까지 게임에서 FSR을 사용합니다.",
+  "Reflex on": "Reflex 켜짐",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS Quality + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

@@ -121,8 +121,7 @@ impl Runner {
         let launcher = crate::shortcut::launcher_path(&app)?;
         let installation = crate::instance::lock_runner(&app, &root, &launcher)?;
         let hardware = crate::hardware::detect();
-        let vendor = hardware.vendor_id;
-        let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
+        let nvidia = configure_for_hardware(&mut config, kind, &hardware)?;
         self.check_cancelled()?;
         let first = planned(&ctx, &config, &root, kind, false)?;
         self.check_cancelled()?;
@@ -224,7 +223,7 @@ impl Runner {
                             "NVIDIA shader profile requires administrator rights".into()
                         } else {
                             let (message, startup_error, crash) =
-                                diagnose_exit(kind, &report, &root, &config.paths.data_dir, vendor);
+                                diagnose_exit(kind, &report, &root, &config.paths.data_dir, hardware.vendor_id);
                             output.status.startup_error = startup_error;
                             output.status.crash = crash;
                             if let Some(hint) =

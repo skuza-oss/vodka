@@ -798,3 +798,86 @@ fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
         "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'"
     );
 }
+
+#[test]
+fn native_dlss_mfg_gpu_skips_mfg_unlocker_injection_even_when_present() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("launcher");
+    let game = temp.path().join("game");
+    for (dir, file) in [
+        ("mfg", "MFGUnlocker.dll"),
+        ("streamline", "sl.interposer.dll"),
+        ("shader-replace", "x"),
+    ] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join(file), b"dll").unwrap();
+    }
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join(GAME_EXE), b"exe").unwrap();
+    fs::write(root.join("vodka.exe"), b"exe").unwrap();
+
+    let base_cfg = || {
+        let mut cfg = Config {
+            paths: config::Paths {
+                game_dir: game.clone(),
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        cfg.launch.dlss_preset = "K".into();
+        cfg.launch.dlss_int8 = "m-int8".into();
+        cfg.launch.mfg_unlocker = root.join("missing-custom.dll");
+        cfg
+    };
+
+    let make_hw = |vendor_id, gpu: &str| crate::hardware::Hardware {
+        arch: crate::hardware::architecture(Some(gpu)),
+        gpu: Some(gpu.into()),
+        vendor_id,
+        vram_bytes: None,
+        logical_cores: 8,
+        os: "Windows".into(),
+        driver: None,
+        driver_version: None,
+        additional_adapters: vec![],
+    };
+
+    // RTX 50 (Blackwell): skips MFG-Unlocker even if installed or custom DLL (missing or existing)
+    // is set, while keeping DLSS preset/INT8 options intact.
+    let rtx50 = make_hw(Some(0x10de), "NVIDIA GeForce RTX 5070 Ti");
+    let mut cfg50 = base_cfg();
+    assert!(configure_for_hardware(&mut cfg50, Kind::Play, &rtx50).unwrap());
+    assert!(!cfg50.launch.use_mfg_unlocker);
+    assert_eq!(cfg50.launch.dlss_preset, "K");
+    assert_eq!(cfg50.launch.dlss_int8, "m-int8");
+    let child50 = prepare_command(&cfg50, &root, Kind::Play).unwrap();
+    assert!(child_env(&child50, "LARP_MFG_UNLOCKER").is_none());
+    assert!(!root.join(MFG_UI_INI).exists());
+
+    let existing_custom = root.join("custom-mfg.dll");
+    fs::write(&existing_custom, b"dll").unwrap();
+    cfg50.launch.mfg_unlocker = existing_custom;
+    let child50_existing = prepare_command(&cfg50, &root, Kind::Play).unwrap();
+    assert!(child_env(&child50_existing, "LARP_MFG_UNLOCKER").is_none());
+    assert!(!root.join(MFG_UI_INI).exists());
+
+    // RTX 40 (Ada): keeps MFG-Unlocker enabled and injects it normally when valid.
+    let rtx40 = make_hw(Some(0x10de), "NVIDIA GeForce RTX 4080");
+    let mut cfg40 = base_cfg();
+    cfg40.launch.mfg_unlocker = PathBuf::new();
+    assert!(configure_for_hardware(&mut cfg40, Kind::Play, &rtx40).unwrap());
+    assert!(cfg40.launch.use_mfg_unlocker);
+    let child40 = prepare_command(&cfg40, &root, Kind::Play).unwrap();
+    assert!(child_env(&child40, "LARP_MFG_UNLOCKER").is_some());
+
+    // Non-NVIDIA: disables MFG-Unlocker and resets DLSS options.
+    let amd = make_hw(Some(0x1002), "AMD Radeon RX 7900 XTX");
+    let mut cfg_amd = base_cfg();
+    assert!(!configure_for_hardware(&mut cfg_amd, Kind::Play, &amd).unwrap());
+    assert!(!cfg_amd.launch.use_mfg_unlocker);
+    assert_eq!(cfg_amd.launch.dlss_int8, "off");
+    assert_eq!(cfg_amd.launch.dlss_preset, DEFAULT);
+}

@@ -13,6 +13,28 @@ export function vendor(gpu?: Hardware): 'nvidia' | 'amd' | 'intel' | 'unknown' {
   return 'unknown'
 }
 
+/**
+ * NVIDIA Blackwell (GeForce RTX 50 series / RTX PRO Blackwell) supports DLSS
+ * Multi Frame Generation natively via Streamline and does not need the legacy
+ * RTX 20/30/40 MFG-Unlocker DLL.
+ */
+export function hasNativeDlssMfg(gpu?: Hardware): boolean {
+  if (gpu?.vendorId != null && gpu.vendorId !== 0x10de) return false
+  const target = vendor(gpu)
+  if (target === 'amd' || target === 'intel') return false
+  if (gpu?.arch === 'blackwell') return true
+  if (target !== 'nvidia') return false
+  const name = gpu?.gpu ?? ''
+  const lower = name.replace(/\0+$/, '').toLowerCase()
+  if (/\brtx\b/.test(lower)) {
+    for (const word of lower.split(/\s+/)) {
+      if (word === 'blackwell') return true
+      if (word === 'ada' || word === 'quadro') return false
+    }
+  }
+  return /\brtx\s*50[1-9]\d(?:ti|d)?\b/i.test(lower)
+}
+
 interface Selection {
   upscaler: string
   generator: string
@@ -27,6 +49,7 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
   if (!agility) packages = packages.filter(pkg => pkg.id !== 'agility')
   const target = vendor(gpu)
   const rtx = target === 'nvidia'
+  const nativeMfg = hasNativeDlssMfg(gpu)
   const automatic = rtx ? 'dlss' : 'fsr'
   const provider = (value: string) =>
     value === 'default' || (!rtx && value === 'dlss') ? automatic : value
@@ -43,7 +66,7 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
     wanted.add(fg)
     if (fg === 'dlss') {
       wanted.add('streamline')
-      if (selected.unlocker) wanted.add('mfg')
+      if (selected.unlocker && !nativeMfg) wanted.add('mfg')
     }
   }
   const recommended = packages.filter(pkg => wanted.has(pkg.id))

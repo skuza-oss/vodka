@@ -29,7 +29,7 @@ function fixture(nvidia = true) {
     config: { launch: { console: 'series-s', resolution: '1920x1080' }, paths: { cacheDir: 'cache' } },
     shaderStats: new ShaderStats(), telemetry: { startedAt: 1000 }, Date: { now: () => 11000 },
     setupChecks: [], selectedRuntimes: () => ({ pending: [], recommended: [] }),
-    isNvidiaGpu: () => nvidia, compactGpuName: () => 'GPU', refreshSettingsViewPreservingFocus() {},
+    isNvidiaGpu: () => nvidia, hasNativeMfgGpu: () => false, compactGpuName: () => 'GPU', refreshSettingsViewPreservingFocus() {},
     el: id => elements[id], icons: { play: 'play', stop: 'stop' }, esc: String, tx: String,
     t: (key, ...values) => key.replace(/\{(\d+)\}/g, (_, index) => values[index]),
     pathsReady: () => true, getLanguage: () => 'en', formatDuration: ms => String(ms),
@@ -316,4 +316,40 @@ test('N05 presets describe, write and match the effective values with pinned fra
     assert.equal(s.settingValue('frame_generation'), '2x')
     assert.match(feedback.at(-1), /2×/)
   }
+})
+
+test('#1263 RTX 50 uses Streamline-only note, excludes MFG from install-dlss-fg, and omits MFG-Unlocker from presets', async () => {
+  const s = fixture(true)
+  s.hasNativeMfgGpu = () => true
+  s.runtimesChecked = true
+  s.values.frame_generator = 'dlss'
+  s.values.frame_generation = '2x'
+  s.config.launch.useMfgUnlocker = false
+  s.packages = [{ id: 'dlss', status: 'Verified' }, { id: 'streamline', status: 'Verified' }, { id: 'mfg', status: 'Missing' }]
+  assert.equal(s.runtimeNote('dlss'), '')
+  assert.deepEqual(Array.from(s.dlssFgStackState().missingIds), [])
+
+  // Mismatched MFG on disk also stays quiet on RTX 50 when Streamline is verified.
+  s.packages = [{ id: 'dlss', status: 'Verified' }, { id: 'streamline', status: 'Verified' }, { id: 'mfg', status: 'Installed' }]
+  assert.equal(s.runtimeNote('dlss'), '')
+
+  // Missing Streamline offers Streamline alone, never mentioning or installing MFG-Unlocker.
+  s.packages = [{ id: 'dlss', status: 'Verified' }, { id: 'streamline', status: 'Missing' }, { id: 'mfg', status: 'Missing' }]
+  const note = s.runtimeNote('dlss')
+  assert.match(note, /RTX 50 needs Streamline for DLSS Frame Generation/)
+  assert.doesNotMatch(note, /MFG-Unlocker/)
+  const installs = []
+  s.installRuntimeIds = async ids => { installs.push(...ids) }
+  await s.runAction('install-dlss-fg', { dataset: {} })
+  assert.deepEqual(installs, ['streamline'])
+
+  // Presets keep useMfgUnlocker untouched and omit MFG-Unlocker from labels on RTX 50.
+  s.applyBestPreset()
+  assert.equal(s.config.launch.useMfgUnlocker, false)
+  assert.equal(s.upscalingPresetLabel(true), 'DLSS Quality + DLSS FG 2× + Reflex')
+  s.applyGraphicsPreset('balanced')
+  assert.equal(s.config.launch.useMfgUnlocker, false)
+  const matched = s.graphicsPresets().find(s.matchesPreset)
+  assert.equal(matched?.id, 'balanced')
+  assert.doesNotMatch(matched.description, /MFG-Unlocker/)
 })

@@ -20,7 +20,7 @@ import {
   type SegmentedOption,
 } from './controls'
 import { getLanguage, t } from './i18n'
-import { runtimePlan, vendor } from './runtimePlan'
+import { hasNativeDlssMfg, runtimePlan, vendor } from './runtimePlan'
 import { state } from './state'
 import { type Definition, type LaunchOptions, type Paths, type SetupCheck, type Values } from './types'
 import { esc, renderChoices, renderSwitch } from './ui'
@@ -104,6 +104,10 @@ function isNvidiaGpu(): boolean {
   return vendor(state.hardware) === 'nvidia'
 }
 
+function hasNativeMfgGpu(): boolean {
+  return hasNativeDlssMfg(state.hardware)
+}
+
 // Keep workstation models and suffixes in sync with dlss/nr/runtime.rs.
 function neuralRenderingGpu(gpu: string): boolean {
   const name = gpu.replace(/\0+$/, '').replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '')
@@ -180,13 +184,15 @@ function isFieldModified(key: string): boolean {
 
 function dlssFgStackState(): {
   checked: boolean
+  nativeMfg: boolean
   dlssReady: boolean
   streamlineReady: boolean
   mfgReady: boolean
   missingIds: string[]
 } {
+  const nativeMfg = hasNativeMfgGpu()
   if (!state.runtimesChecked || state.packages.length === 0) {
-    return { checked: false, dlssReady: false, streamlineReady: false, mfgReady: false, missingIds: [] }
+    return { checked: false, nativeMfg, dlssReady: false, streamlineReady: false, mfgReady: nativeMfg, missingIds: [] }
   }
   const ok = (id: string) => {
     const p = state.packages.find(pkg => pkg.id === id)
@@ -194,12 +200,13 @@ function dlssFgStackState(): {
   }
   const dlssReady = ok('dlss')
   const streamlineReady = ok('streamline')
-  const mfgReady = ok('mfg')
+  const mfgInstalled = ok('mfg')
+  const mfgReady = nativeMfg || mfgInstalled
   const missingIds: string[] = []
   if (!dlssReady) missingIds.push('dlss')
   if (!streamlineReady) missingIds.push('streamline')
-  if (!mfgReady) missingIds.push('mfg')
-  return { checked: true, dlssReady, streamlineReady, mfgReady, missingIds }
+  if (!nativeMfg && !mfgInstalled) missingIds.push('mfg')
+  return { checked: true, nativeMfg, dlssReady, streamlineReady, mfgReady, missingIds }
 }
 
 function runtimeNote(id: 'dlss' | 'xess'): string {
@@ -214,6 +221,12 @@ function runtimeNote(id: 'dlss' | 'xess'): string {
   if (settingValue('frame_generator') !== 'dlss' || getFieldDimState('frame_generator').disabled) return ''
   const stack = dlssFgStackState()
   if (!isNvidiaGpu() || !stack.checked || (stack.streamlineReady && stack.mfgReady)) return ''
+  if (stack.nativeMfg) {
+    return `<div class="quick-runtime" role="note">
+      <span>${tx("RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.")}</span>
+      <button class="btn sm" type="button" data-action="install-dlss-fg">${tx('Install')}</button>
+    </div>`
+  }
   return `<div class="quick-runtime" role="note">
     <span>${tx("RTX 20/30/40 needs Streamline and MFG-Unlocker for DLSS Frame Generation. Until they're installed, the game uses FSR.")}</span>
     <button class="btn sm" type="button" data-action="install-dlss-fg">${tx('Install')}</button>
@@ -286,9 +299,14 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     // Resolve Auto at click time so the generator and multiplier share one save.
     if (state.hardwarePending) return { disabled: true, offHint: t('Detecting…') }
   }
-  if (key === 'useMfgUnlocker') {
-    if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
-    if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
+  if (key === 'useMfgUnlocker' || key === 'mfgUnlocker') {
+    if (hasNativeMfgGpu()) {
+      return { disabled: true, offHint: t('Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.') }
+    }
+    if (key === 'useMfgUnlocker') {
+      if (fgOff) return { disabled: true, offHint: t('Turn on Frame Generation above to use MFG-Unlocker.') }
+      if (gen === 'fsr' || gen === 'xess') return { disabled: true, offHint: t('Only used with DLSS Frame Generation.') }
+    }
   }
   if (hdrSliderFields.includes(key) && settingValue('hdr') !== 'on') {
     return { disabled: true, offHint: t('Turn on HDR10 above to adjust this.') }
@@ -537,8 +555,9 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
 
   if (field.control === 'dll') {
     const strVal = String(val ?? '')
+    const disabledAttr = dim.disabled ? ' disabled' : ''
     return `
-      <div class="setting-row is-path-row ${modified ? 'is-modified' : ''}" data-row-key="${esc(field.key)}">
+      <div class="setting-row is-path-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(field.key)}">
         <div class="setting-path-head">
           <div class="setting-info">
             <div class="setting-label-row">
@@ -549,13 +568,13 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           </div>
           <button type="button" class="btn sm icon-only ghost revert-btn"
             data-revert-kind="option" data-revert-key="${esc(field.key)}"
-            title="${tx('Clear {0}', t(field.label))}" aria-label="${tx('Clear {0}', t(field.label))}">${icons.revert}</button>
+            title="${tx('Clear {0}', t(field.label))}" aria-label="${tx('Clear {0}', t(field.label))}"${disabledAttr}>${icons.revert}</button>
         </div>
         <div class="path-input-group">
           <input class="input" id="${id}" data-path="mfgUnlocker" spellcheck="false"
-            value="${esc(strVal)}" placeholder="${tx('Auto · uses built-in mfg/MFGUnlocker.dll')}" title="${esc(strVal)}">
-          ${strVal ? `<button type="button" class="btn sm icon-only ghost" data-clear-path="mfgUnlocker" title="${tx('Clear override')}" aria-label="${tx('Clear override')}">${icons.close}</button>` : ''}
-          <button type="button" class="btn sm" id="browse-mfgUnlocker" data-pick="mfgUnlocker">${icons.folder}<span>${tx('Browse')}</span></button>
+            value="${esc(strVal)}" placeholder="${tx('Auto · uses built-in mfg/MFGUnlocker.dll')}" title="${esc(strVal)}"${disabledAttr}>
+          ${strVal ? `<button type="button" class="btn sm icon-only ghost" data-clear-path="mfgUnlocker" title="${tx('Clear override')}" aria-label="${tx('Clear override')}"${disabledAttr}>${icons.close}</button>` : ''}
+          <button type="button" class="btn sm" id="browse-mfgUnlocker" data-pick="mfgUnlocker"${disabledAttr}>${icons.folder}<span>${tx('Browse')}</span></button>
         </div>
       </div>`
   }
@@ -712,6 +731,7 @@ export {
   formatTimestamp,
   frameGenerationOptions,
   getFieldDimState,
+  hasNativeMfgGpu,
   isBulkSetupFix,
   isBusyProcess,
   isFieldModified,

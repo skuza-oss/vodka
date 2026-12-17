@@ -77,6 +77,18 @@ fn adapter_family(adapter: &str) -> &'static str {
     "unknown"
 }
 
+impl Hardware {
+    /// NVIDIA Blackwell (GeForce RTX 50 series / RTX PRO Blackwell) supports
+    /// DLSS Multi Frame Generation natively via Streamline and does not need
+    /// the legacy RTX 20/30/40 MFG-Unlocker DLL.
+    pub fn has_native_dlss_mfg(&self) -> bool {
+        if self.vendor_id.is_some_and(|v| v != 0x10de) {
+            return false;
+        }
+        self.arch == "blackwell" || architecture(self.gpu.as_deref()) == "blackwell"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +179,37 @@ mod tests {
             assert_eq!(json["arch"], architecture(name));
             assert_eq!(json["vendorId"].as_u64(), vendor.map(u64::from));
         }
+    }
+
+    #[test]
+    fn detects_blackwell_native_dlss_mfg_without_matching_older_or_non_nvidia_gpus() {
+        let hw = |vendor_id, gpu: Option<&str>| Hardware {
+            arch: architecture(gpu),
+            gpu: gpu.map(str::to_owned),
+            vendor_id,
+            vram_bytes: None,
+            logical_cores: 8,
+            os: "Windows".into(),
+            driver: None,
+            driver_version: None,
+            additional_adapters: vec![],
+        };
+        assert!(hw(Some(0x10de), Some("NVIDIA GeForce RTX 5050")).has_native_dlss_mfg());
+        assert!(hw(Some(0x10de), Some("NVIDIA GeForce RTX 5070 Ti")).has_native_dlss_mfg());
+        assert!(hw(Some(0x10de), Some("NVIDIA GeForce RTX 5090 D")).has_native_dlss_mfg());
+        assert!(hw(Some(0x10de), Some("NVIDIA RTX PRO 6000 Blackwell Workstation Edition")).has_native_dlss_mfg());
+        assert!(hw(None, Some("NVIDIA GeForce RTX 5080")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x10de), Some("NVIDIA GeForce RTX 4090")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x10de), Some("NVIDIA RTX 5000 Ada Generation")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x10de), Some("NVIDIA Quadro RTX 5000")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x10de), Some("NVIDIA_Blackwell")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x1002), Some("AMD Radeon RX 7900 XTX")).has_native_dlss_mfg());
+        assert!(!hw(Some(0x8086), Some("Intel Arc A770")).has_native_dlss_mfg());
+        assert!(!hw(None, None).has_native_dlss_mfg());
+
+        // An explicit non-NVIDIA PCI vendor ID overrides an unexpected arch field.
+        let mut spoofed_amd = hw(Some(0x1002), Some("AMD Radeon RX 7900 XTX"));
+        spoofed_amd.arch = "blackwell".into();
+        assert!(!spoofed_amd.has_native_dlss_mfg());
     }
 }

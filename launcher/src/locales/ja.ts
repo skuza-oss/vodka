@@ -1583,5 +1583,10 @@ export default {
   "{0}. VODKA is tuned and tested on NVIDIA only.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。",
   "{0}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。AMD のカードはシェーダーコンパイラーでクラッシュすることがよくあります。LarpCity には AMD 向けの別ビルドがあります。",
   "{0}/{1} runtimes verified": "{0}/{1} ランタイム検証済み",
-  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。"
+  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。",
+  "Not needed on this GPU": "この GPU では不要",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "この GPU では不要です。ネイティブの DLSS マルチフレーム生成にすでに対応しています。",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "RTX 50 で DLSS フレーム生成を使うには Streamline が必要です。インストールされるまでは FSR が使われます。",
+  "Reflex on": "Reflex がオン",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS 品質 + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

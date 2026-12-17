@@ -8,6 +8,7 @@ import {
   compactGpuName,
   el,
   formatBytes,
+  hasNativeMfgGpu,
   isBulkSetupFix,
   isBusyProcess,
   larpRootDir,
@@ -24,11 +25,16 @@ import { open } from '@tauri-apps/plugin-dialog'
 
 import './system.css'
 
+function isMfgNotNeeded(pkg: Package): boolean {
+  return pkg.id === 'mfg' && hasNativeMfgGpu() && pkg.status !== 'Verified'
+}
+
 function renderRuntimeBadgeHtml(status: string): string {
   if (state.runtimeLoading) return tx('Checking…')
   if (status === 'Verified') return tx('Verified')
   if (status === 'Downloading') return tx('Downloading')
   if (status === 'Installed') return tx('Needs repair')
+  if (status === 'NotNeeded') return tx('Not needed on this GPU')
   return tx('Not installed')
 }
 
@@ -38,7 +44,8 @@ function runtimeDot(status: string): string {
 
 function renderRuntimeRow(pkg: Package): string {
   const id = esc(pkg.id)
-  const status = state.runtimeBusy && state.runtimeProgress?.id === pkg.id ? 'Downloading' : pkg.status
+  const notNeeded = isMfgNotNeeded(pkg)
+  const status = state.runtimeBusy && state.runtimeProgress?.id === pkg.id ? 'Downloading' : notNeeded ? 'NotNeeded' : pkg.status
   const unavailable = !state.config.paths.larpExe || state.runtimeLoading
   return `
     <article class="runtime-row">
@@ -48,17 +55,17 @@ function renderRuntimeRow(pkg: Package): string {
           <h3 class="runtime-title" id="package-${id}">${tx(pkg.title)}</h3>
         </div>
         ${pkg.detail && pkg.detail !== pkg.title ? `<p class="runtime-detail">${tx(pkg.detail)}</p>` : ''}
-        ${pkg.missing.length ? `<p class="runtime-files-note">${tx('Missing: {0}', pkg.missing.join(', '))}</p>` : ''}
-        ${pkg.mismatched.length ? `<p class="runtime-files-note">${tx('SHA-256 differs: {0}', pkg.mismatched.join(', '))}</p>` : ''}
+        ${!notNeeded && pkg.missing.length ? `<p class="runtime-files-note">${tx('Missing: {0}', pkg.missing.join(', '))}</p>` : ''}
+        ${!notNeeded && pkg.mismatched.length ? `<p class="runtime-files-note">${tx('SHA-256 differs: {0}', pkg.mismatched.join(', '))}</p>` : ''}
       </div>
       <div class="runtime-actions" role="group" aria-labelledby="package-${id}">
         <span class="component-status" id="badge-${id}" data-status="${esc(status)}">${renderRuntimeBadgeHtml(status)}</span>
-        ${pkg.status !== 'Verified' ? `<button type="button" class="btn sm ${pkg.status === 'Installed' ? 'primary' : ''}" data-runtime="${id}" data-unavailable="${unavailable}">
+        ${pkg.status !== 'Verified' && !notNeeded ? `<button type="button" class="btn sm ${pkg.status === 'Installed' ? 'primary' : ''}" data-runtime="${id}" data-unavailable="${unavailable}">
           ${pkg.status === 'Installed' ? tx('Repair') : icons.download + tx('Install')}
         </button>` : ''}
         <button type="button" class="btn sm ghost icon-only component-more" id="more-${id}" popovertarget="actions-${id}" aria-label="${tx('More actions for {0}', t(pkg.title))}">⋯</button>
         <div popover="auto" id="actions-${id}" class="component-menu" role="group" aria-labelledby="package-${id}">
-          <button type="button" class="btn sm ghost" data-runtime="import" data-package="${id}" data-unavailable="${unavailable}">${icons.upload}${tx('Import file…')}</button>
+          ${!notNeeded ? `<button type="button" class="btn sm ghost" data-runtime="import" data-package="${id}" data-unavailable="${unavailable}">${icons.upload}${tx('Import file…')}</button>` : ''}
           <button type="button" class="btn sm ghost" data-open-runtime-folder="${id}"${!larpRootDir() ? ' disabled' : ''}>${icons.folder}${tx('Open folder')}</button>
         </div>
       </div>
@@ -140,9 +147,11 @@ function drawRuntimeProgress(): void {
     const dot = el('rt-dot-' + pkg.id)
     if (!slot || !badge) continue
 
+    const notNeeded = isMfgNotNeeded(pkg)
+    const displayStatus = notNeeded ? 'NotNeeded' : pkg.status
     const update = state.runtimeProgress
     const action = badge.parentElement?.querySelector<HTMLButtonElement>(':scope > [data-runtime]')
-    if (action) action.hidden = pkg.status === 'Verified' || (state.runtimeBusy && update?.id === pkg.id)
+    if (action) action.hidden = pkg.status === 'Verified' || notNeeded || (state.runtimeBusy && update?.id === pkg.id)
     if (state.runtimeBusy && update?.id === pkg.id) {
       slot.hidden = false
       badge.dataset.status = 'Downloading'
@@ -171,10 +180,10 @@ function drawRuntimeProgress(): void {
       }
     } else {
       slot.hidden = true
-      badge.dataset.status = pkg.status
-      badge.innerHTML = renderRuntimeBadgeHtml(pkg.status)
+      badge.dataset.status = displayStatus
+      badge.innerHTML = renderRuntimeBadgeHtml(displayStatus)
       if (dot) {
-        dot.className = 'dot ' + runtimeDot(pkg.status)
+        dot.className = 'dot ' + runtimeDot(displayStatus)
       }
     }
   }

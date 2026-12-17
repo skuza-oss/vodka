@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
 import { t } from '../src/i18n.ts'
 
-const names = ['esc', 'tx', 'renderSetup', 'renderHardware', 'renderSetupRow', 'renderRuntimeRow', 'renderRuntimes',
+const names = ['esc', 'tx', 'renderSetup', 'renderHardware', 'renderSetupRow', 'isMfgNotNeeded', 'renderRuntimeRow', 'renderRuntimes',
   'renderRuntimeBadgeHtml', 'runtimeDot', 'runSetupAction', 'compactGpuName', 'formatBytes', 'larpRootDir',
   'isBulkSetupFix', 'confirmSaveImport', 'confirmSaveRestore', 'slotCount', 'saveDate']
 const functions = statements.filter(n => ts.isFunctionDeclaration(n) && names.includes(n.name.text))
@@ -25,6 +25,7 @@ function fixture() {
       { ...check('bad', 'problem'), admin: true, reboot: true, fix: 'Fix' }],
     setupResults: {}, icons: {}, backendText: String, getLanguage: () => 'en',
     t,
+    hasNativeMfgGpu: () => false,
     selectedRuntimes: () => ({ recommended: packages.slice(0, 1), optional: packages.slice(1), verified: 1, pending: [] }),
     confirmChange: (heading, body, action) => ({ heading, body, action }),
   }
@@ -101,5 +102,30 @@ test('confirmation shows exact slot identities, age, escaping and the scope of r
   assert.match(restore.body, /1 slot[^]*restore &amp; undo[^]*replaces all current saves/)
   for (const text of [body, fresh.body, restore.body]) {
     assert.doesNotMatch(text, /<user>/)
+  }
+})
+
+test('#1263 RTX 50 marks missing or mismatched MFG-Unlocker as Not needed without Repair or Import prompts', () => {
+  for (const mfgPkg of [
+    { id: 'mfg', title: 'MFG-Unlocker', detail: 'MFG', status: 'Missing', missing: ['MFGUnlocker.dll'], mismatched: [] },
+    { id: 'mfg', title: 'MFG-Unlocker', detail: 'MFG', status: 'Installed', missing: [], mismatched: ['MFGUnlocker.dll'] },
+  ]) {
+    const s = fixture()
+    s.hasNativeMfgGpu = () => true
+    const verified = ['agility', 'sdl', 'dlss', 'streamline'].map(id => ({
+      id, title: id, detail: id, status: 'Verified', missing: [], mismatched: [],
+    }))
+    s.packages = [...verified, mfgPkg]
+    s.selectedRuntimes = () => ({ recommended: verified, optional: [mfgPkg], verified: 4, pending: [] })
+
+    const html = s.renderRuntimes()
+    assert.ok(html.includes('4/4 Verified'))
+    assert.ok(html.includes('Not needed on this GPU'))
+    assert.doesNotMatch(html, /Missing: MFGUnlocker\.dll/)
+    assert.doesNotMatch(html, /SHA-256 differs: MFGUnlocker\.dll/)
+    assert.doesNotMatch(html, /Needs repair/)
+    assert.doesNotMatch(html, /data-runtime="mfg"/)
+    assert.doesNotMatch(html, /data-package="mfg"/)
+    assert.match(html, /data-open-runtime-folder="mfg"/)
   }
 })

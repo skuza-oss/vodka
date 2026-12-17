@@ -57,6 +57,18 @@ pub(super) fn configure_for_vendor(
     Ok(nvidia)
 }
 
+pub(super) fn configure_for_hardware(
+    config: &mut Config,
+    kind: Kind,
+    hardware: &crate::hardware::Hardware,
+) -> Result<bool> {
+    let nvidia = configure_for_vendor(config, kind, hardware.vendor_id)?;
+    if nvidia && hardware.has_native_dlss_mfg() {
+        config.launch.use_mfg_unlocker = false;
+    }
+    Ok(nvidia)
+}
+
 pub(super) fn planned(
     ctx: &LaunchContext,
     config: &Config,
@@ -92,7 +104,11 @@ fn planned_with_writes(
 }
 
 #[cfg(windows)]
-pub(super) fn playtest_command(mut config: Config, kind: Kind, vendor: u32) -> Result<Command> {
+fn playtest_command_with(
+    mut config: Config,
+    kind: Kind,
+    configure: impl FnOnce(&mut Config) -> Result<bool>,
+) -> Result<Command> {
     // Match Config::load's Windows launch migrations without saving the preview.
     // Validation below rejects unsupported languages instead of guessing a fallback.
     let exe = std::env::current_exe()?;
@@ -108,8 +124,13 @@ pub(super) fn playtest_command(mut config: Config, kind: Kind, vendor: u32) -> R
     }
     let ctx = LaunchContext::new(&mut config, kind)?;
     let root = runtime_dir(&config.paths.larp_exe)?;
-    configure_for_vendor(&mut config, kind, Some(vendor))?;
+    configure(&mut config)?;
     planned_with_writes(&ctx, &config, &root, kind, false, false)
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn playtest_command(config: Config, kind: Kind, vendor: u32) -> Result<Command> {
+    playtest_command_with(config, kind, |cfg| configure_for_vendor(cfg, kind, Some(vendor)))
 }
 
 // Read the saved configuration without settings writes or UI startup.
@@ -123,7 +144,9 @@ pub(crate) fn export_playtest_plan() -> Result<()> {
     let vendor = hardware.vendor_id.context("Unknown graphics adapter")?;
     ensure!(matches!(vendor, 0x10de | 0x1002), "Unsupported vendor");
     let command = |kind| -> Result<_> {
-        let cmd = playtest_command(config.clone(), kind, vendor)?;
+        let cmd = playtest_command_with(config.clone(), kind, |cfg| {
+            configure_for_hardware(cfg, kind, &hardware)
+        })?;
         let utf8 = |s: &std::ffi::OsStr| s.to_str().map(str::to_owned).context("Non-UTF8 plan");
         let mut env = std::collections::BTreeMap::new();
         for (key, value) in cmd.get_envs() {
@@ -137,7 +160,7 @@ pub(crate) fn export_playtest_plan() -> Result<()> {
         }))
     };
     let plan = serde_json::json!({
-        "adapter": hardware.gpu.context("Missing adapter name")?,
+        "adapter": hardware.gpu.as_deref().context("Missing adapter name")?,
         "prepare": command(Kind::Shaders)?,
         "localWarm": command(Kind::Play)?
     });

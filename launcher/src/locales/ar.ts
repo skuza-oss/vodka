@@ -1421,5 +1421,10 @@ export default {
   "You're up to date": "لديك أحدث إصدار",
   "Your settings, saves and shader cache are kept.": "سيُحتفظ بإعداداتك وملفات الحفظ وذاكرة التخزين المؤقت للمظللات.",
   "{0} {1} + {0} FG 2×": "{0} {1} + توليد الإطارات بتقنية {0} 2×",
-  "{0} · {1} video memory": "{0} · ذاكرة الفيديو: {1}"
+  "{0} · {1} video memory": "{0} · ذاكرة الفيديو: {1}",
+  "Not needed on this GPU": "غير مطلوب على بطاقة الرسومات هذه",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "غير مطلوب على بطاقة الرسومات هذه. توليد الإطارات المتعددة DLSS الأصلي مدعوم بالفعل.",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "تتطلب بطاقات RTX 50 تثبيت Streamline لتوليد الإطارات بتقنية DLSS. تستخدم اللعبة FSR حتى تثبيته.",
+  "Reflex on": "تم تفعيل Reflex",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS Quality + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

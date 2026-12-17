@@ -1421,5 +1421,10 @@ export default {
   "You're up to date": "Masz najnowszą wersję",
   "Your settings, saves and shader cache are kept.": "Ustawienia, zapisy gry i pamięć podręczna shaderów zostaną zachowane.",
   "{0} {1} + {0} FG 2×": "{0} {1} + generowanie klatek {0} 2×",
-  "{0} · {1} video memory": "{0} · pamięć wideo: {1}"
+  "{0} · {1} video memory": "{0} · pamięć wideo: {1}",
+  "Not needed on this GPU": "Niewymagane na tej karcie GPU",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "Niewymagane na tej karcie GPU. Natywne wieloklatkowe generowanie DLSS jest już obsługiwane.",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "Na kartach RTX 50 generowanie klatek DLSS wymaga Streamline. Do czasu instalacji gra korzysta z FSR.",
+  "Reflex on": "Reflex włączony",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS Quality + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

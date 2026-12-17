@@ -1421,5 +1421,10 @@ export default {
   "You're up to date": "En son sürümü kullanıyorsunuz",
   "Your settings, saves and shader cache are kept.": "Ayarlarınız, oyun kayıtlarınız ve shader önbelleği korunur.",
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× kare oluşturma",
-  "{0} · {1} video memory": "{0} · Ekran kartı belleği: {1}"
+  "{0} · {1} video memory": "{0} · Ekran kartı belleği: {1}",
+  "Not needed on this GPU": "Bu GPU için gerekli değil",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "Bu GPU için gerekli değil. Yerleşik DLSS Çoklu Kare Oluşturma zaten destekleniyor.",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "RTX 50 kartlarda DLSS Kare Oluşturma için Streamline gerekir. Yüklenene kadar oyun FSR kullanır.",
+  "Reflex on": "Reflex açık",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS Quality + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

@@ -1616,5 +1616,10 @@ export default {
   "You're up to date": "已是最新版本",
   "Your settings, saves and shader cache are kept.": "设置、存档和着色器缓存都会保留。",
   "{0} {1} + {0} FG 2×": "{0} {1}模式 + {0} 2× 帧生成",
-  "{0} · {1} video memory": "{0} · {1} 显存"
+  "{0} · {1} video memory": "{0} · {1} 显存",
+  "Not needed on this GPU": "此 GPU 无需安装",
+  "Not needed on this GPU. Native DLSS Multi Frame Generation is already supported.": "此 GPU 无需安装。已原生支持 DLSS 多帧生成。",
+  "RTX 50 needs Streamline for DLSS Frame Generation. Until it's installed, the game uses FSR.": "RTX 50 系列显卡需要安装 Streamline 才能使用 DLSS 帧生成。安装好之前，游戏会使用 FSR。",
+  "Reflex on": "已开启 Reflex",
+  "DLSS Quality + DLSS FG 2× + Reflex": "DLSS Quality + DLSS FG 2× + Reflex",
 } satisfies Record<string, string>

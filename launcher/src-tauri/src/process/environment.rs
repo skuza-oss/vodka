@@ -133,7 +133,7 @@ pub(super) fn prepare_command_for_adapter(
 pub(crate) fn dry_check(mut config: Config) -> Result<String> {
     config.validate()?;
     let ctx = LaunchContext::new(&mut config, Kind::Play)?;
-    configure_for_vendor(&mut config, Kind::Play, crate::hardware::detect().vendor_id)?;
+    configure_for_hardware(&mut config, Kind::Play, &crate::hardware::detect())?;
     let root = config.paths.larp_exe.parent().unwrap();
     let child = build(
         &ctx,
