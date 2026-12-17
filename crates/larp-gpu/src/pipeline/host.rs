@@ -2535,6 +2535,8 @@ mod tests {
             stage,
             hash: hash.to_owned(),
             cull: false,
+            #[cfg(feature = "ntc")]
+            ntc_variant: false,
             container: Vec::new(),
             builder_spilled: OnceLock::new(),
             compile_started: Default::default(),
@@ -2578,6 +2580,10 @@ mod tests {
             stores_images: false,
             threads: None,
             replaced: false,
+            #[cfg(feature = "ntc")]
+            ntc_exclusive: false,
+            #[cfg(feature = "ntc")]
+            ntc_samplers: None,
             dxil: Default::default(),
             plan: OnceLock::new(),
         };

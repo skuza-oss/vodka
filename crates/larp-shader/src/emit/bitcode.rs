@@ -122,6 +122,8 @@ struct Global {
     init: Option<u32>,
     /// Internal and written: a per-invocation variable (`init` is undef).
     private: bool,
+    #[cfg(any(test, feature = "ntc"))]
+    external_constant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,6 +132,8 @@ enum Const {
     Float(u32),
     Undef,
     Aggregate(Vec<u32>),
+    #[cfg(any(test, feature = "ntc"))]
+    BitcastGlobal(u32, Ty),
 }
 
 /// LLVM binary opcodes (the same codes serve the float forms).
@@ -235,6 +239,7 @@ enum Op {
     Cmp(u8, V, V),
     Select(V, V, V),
     Extract(V, u32),
+    ExtractElement(V, V),
     Call(u32, Vec<V>),
     /// Filled in later: (value, block).
     Phi(Vec<(V, usize)>),
@@ -1240,8 +1245,24 @@ impl Module {
             space,
             init: None,
             private: false,
+            #[cfg(any(test, feature = "ntc"))]
+            external_constant: false,
         });
         V::Global(self.globals.len() as u32 - 1)
+    }
+
+    #[cfg(any(test, feature = "ntc"))]
+    pub fn library_global(&mut self, name: &str, ty: Ty) -> V {
+        let value = self.global(name, ty, 0);
+        if let V::Global(n) = value { self.globals[n as usize].external_constant = true; }
+        value
+    }
+
+    #[cfg(any(test, feature = "ntc"))]
+    pub fn library_resource_pointer(&mut self, global: V, target: Ty) -> V {
+        let V::Global(n) = global else { panic!("resource is not a global") };
+        let source = self.type_of(global);
+        self.constant(target, Const::BitcastGlobal(n, source))
     }
 
     /// A per-invocation variable (an internal, written global, `static` in
@@ -1332,6 +1353,11 @@ impl Module {
             t => panic!("extractvalue from {t:?}"),
         };
         self.push(block, ty, Op::Extract(agg, index))
+    }
+    pub fn extract_element(&mut self, block: usize, vec: V, index: u32) -> V {
+        let TypeDef::Vector(_, ty) = self.types[self.type_of(vec).0 as usize] else { panic!("extractelement from non-vector") };
+        let index = self.i32(index);
+        self.push(block, ty, Op::ExtractElement(vec, index))
     }
     pub fn call(&mut self, block: usize, f: V, args: Vec<V>) -> V {
         let V::Func(i) = f else {
@@ -1818,6 +1844,7 @@ impl Module {
                                 | Op::Cmp(..)
                                 | Op::Select(..)
                                 | Op::Extract(..)
+                                | Op::ExtractElement(..)
                                 | Op::Gep(..) => true,
                                 Op::Load(..) | Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) | Op::Phi(..) => {
                                     false
@@ -1844,7 +1871,7 @@ impl Module {
                             }
                         };
                         match &self.insts[id as usize].op {
-                            Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) => {
+                            Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::ExtractElement(a, b) | Op::Store(a, b) => {
                                 mark_v(*a, &mut need);
                                 mark_v(*b, &mut need);
                             }
@@ -2058,7 +2085,12 @@ impl Module {
             // section]
             let (constant, init, linkage) = match g.init {
                 Some(i) => (u64::from(!g.private), first_const + u64::from(i) + 1, 3),
-                None => (0, 0, 0),
+                None => {
+                    #[cfg(any(test, feature = "ntc"))]
+                    { (u64::from(g.external_constant), 0, 0) }
+                    #[cfg(not(any(test, feature = "ntc")))]
+                    { (0, 0, 0) }
+                },
             };
             w.record(
                 7,
@@ -2117,6 +2149,8 @@ impl Module {
                     r.extend(ids.iter().map(|&i| const_id(i)));
                     w.record(7, &r);
                 }
+                #[cfg(any(test, feature = "ntc"))]
+                Const::BitcastGlobal(global, source) => w.record(11, &[Cast::Bitcast as u64, u64::from(source.0), u64::from(*global)]),
             }
         }
         w.exit();
@@ -2303,6 +2337,7 @@ impl Module {
                     Op::Cmp(p, a, b) => w.record(28, &[rel(*a), rel(*b), u64::from(*p)]),
                     Op::Select(c, t, f) => w.record(29, &[rel(*t), rel(*f), rel(*c)]),
                     Op::Extract(a, idx) => w.record(26, &[rel(*a), u64::from(*idx)]),
+                    Op::ExtractElement(a, idx) => w.record(6, &[rel(*a), rel(*idx)]),
                     Op::Call(f, args) => {
                         r.clear();
                         r.extend([0, 1 << 15, u64::from(self.funcs[*f as usize].ty.0)]);
@@ -2368,7 +2403,7 @@ const TYPE_BLOCK: u64 = 17;
 /// Calls `f` with every value `op` reads, in operand order.
 fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
     match op {
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
+        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::ExtractElement(a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             f(*a);
             f(*b);
         }
@@ -2389,7 +2424,7 @@ fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
 
 fn map_operands(op: &mut Op, mut f: impl FnMut(&mut V)) {
     match op {
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
+        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::ExtractElement(a, b) | Op::Store(a, b) | Op::AtomicRmw(_, a, b) => {
             f(a);
             f(b);
         }

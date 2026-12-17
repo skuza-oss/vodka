@@ -94,6 +94,12 @@ pub struct LaunchOptions {
     /// Zero lets the runtime choose based on the available CPU threads.
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
+    pub ntc_mode: String,
+    pub ntc_startup_seconds: u16,
+    pub ntc_startup_workers: u8,
+    pub ntc_in_game_workers: u8,
+    pub ntc_gpu_threshold: u8,
+    pub ntc_bpp: f32,
     pub prepare_mode: String,
     pub perf_overlay: bool,
     pub hide_pipeline_banner: bool,
@@ -171,6 +177,12 @@ impl Default for LaunchOptions {
             mip_bias: None,
             subrender_workers: 0,
             lazy_pipelines: false,
+            ntc_mode: "auto".into(),
+            ntc_startup_seconds: 360,
+            ntc_startup_workers: 24,
+            ntc_in_game_workers: 8,
+            ntc_gpu_threshold: 75,
+            ntc_bpp: 2.0,
             prepare_mode: "full".into(),
             perf_overlay: false,
             hide_pipeline_banner: false,
@@ -416,6 +428,12 @@ impl Config {
             matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
             "Choose a supported shader preparation mode"
         );
+        ensure!(matches!(options.ntc_mode.as_str(), "auto" | "on" | "off"), "Choose a supported NTC mode");
+        ensure!(options.ntc_startup_seconds <= 900, "NTC loading time must be between 0 and 900 seconds");
+        ensure!((1..=32).contains(&options.ntc_startup_workers), "NTC loading workers must be between 1 and 32");
+        ensure!((1..=32).contains(&options.ntc_in_game_workers), "NTC in-game workers must be between 1 and 32");
+        ensure!(options.ntc_bpp.is_finite() && (0.1..=16.0).contains(&options.ntc_bpp), "NTC target must be between 0.1 and 16 bits per pixel");
+        ensure!((1..=100).contains(&options.ntc_gpu_threshold), "NTC GPU threshold must be between 1 and 100 percent");
         ensure!(
             matches!(options.subrender_workers, 0 | 5..=8),
             "Choose Auto to match your CPU or select 5 to 8 rendering threads."
@@ -704,6 +722,30 @@ mod tests {
             let loaded = Config::load(base).unwrap();
             assert_eq!(loaded.active_profile, expected);
             assert_eq!(Config::load(base).unwrap(), loaded);
+        }
+    }
+
+    #[test]
+    fn ntc_in_game_workers_default_and_validate() {
+        let mut config: Config = serde_json::from_str(r#"{"launch": {}}"#).unwrap();
+        assert_eq!(config.launch.ntc_in_game_workers, 8);
+        assert_eq!(config.launch.ntc_bpp, 2.0);
+        for workers in [1, 8, 32] {
+            config.launch.ntc_in_game_workers = workers;
+            config.validate().unwrap();
+        }
+        for workers in [0, 33] {
+            config.launch.ntc_in_game_workers = workers;
+            assert!(config.validate().is_err());
+        }
+        config.launch.ntc_in_game_workers = 8;
+        for target in [0.1, 2.0, 16.0] {
+            config.launch.ntc_bpp = target;
+            config.validate().unwrap();
+        }
+        for target in [0.0, 16.1, f32::NAN] {
+            config.launch.ntc_bpp = target;
+            assert!(config.validate().is_err());
         }
     }
 
