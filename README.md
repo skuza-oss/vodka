@@ -111,6 +111,10 @@ Choose **Performance overlay size** in **Graphics** or **F10 → HDR & FX** to r
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
+In F10, **Picture → Frame-rate cap** (`frame_rate`) limits rendered frames before frame generation. F9 shows the rendered rate first and the estimated output rate in parentheses when frame generation is active. At 2×, 30 rendered FPS gives about 60 output FPS and 60 gives about 120. For an unexpected reading, include the F9 figures and, for DLSS, the `presented_each` value from the `DLSS frame generation: running` line in `launcher.log`.
+
+**Untested → Desired frame rate** (`desired_fps`) is a separate game setting.
+
 ### PC Setup
 
 The launcher's **PC Setup** page checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.

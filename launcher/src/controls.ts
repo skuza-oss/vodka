@@ -570,7 +570,7 @@ export const friendlyDescriptions: Record<string, string> = {
   hdr_brightness: 'Overall brightness of the picture in HDR.',
   hdr_paper_white: 'Brightness of the HUD, menus and overlays in HDR.',
   resolution: '',
-  frame_rate: '',
+  frame_rate: 'Caps rendered FPS before frame generation.',
   upscaler: '',
   upscaler_mode: 'Auto selects Quality on Series S and Performance on Series X.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',

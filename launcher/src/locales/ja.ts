@@ -235,6 +235,7 @@ export default {
   "{0} slots": "{0} スロット",
   "Your current saves are backed up first.": "最初に現在のセーブデータをバックアップします。",
   "Import saves?": "セーブデータをインポートしますか？",
+  "Caps rendered FPS before frame generation.": "フレーム生成前の描画 FPS に上限を設定します。",
   "These saves are older than yours. Your newest save is from {0}.": "このセーブデータは現在のものより古いです。最新のセーブは {0} のものです。",
   "Slots that will be replaced": "置き換えられるスロット",
   "No current slots will be replaced.": "現在のスロットは置き換えられません。",
