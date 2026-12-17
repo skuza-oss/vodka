@@ -40,6 +40,7 @@ use crate::list::{WorkerSlot, pack_owner, unpack_owner};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+mod online;
 mod prebind;
 
 /// Startup preload priority tiers for graphics pipelines kept resident in RAM.
@@ -373,6 +374,9 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    /// A live prediction has had its single speculative turn. Once released
+    /// it can lose its budget slot, so only demand may queue it again.
+    live_issued: AtomicBool,
     /// A world wait expired. Further requests share the frame budget and
     /// leave this compile with the workers.
     slow: AtomicBool,
@@ -427,6 +431,7 @@ impl Pending {
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            live_issued: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -450,6 +455,7 @@ impl Pending {
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            live_issued: AtomicBool::new(false),
             slow: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -457,6 +463,12 @@ impl Pending {
             evidence: DropEvidence::default(),
             base: Some(base.clone()),
         }
+    }
+
+    // Recheck under QUEUE even if a duplicate creation passed admit_preload
+    // before the worker released this prediction. No effect on REQUESTED.
+    fn skip_preload(&self) -> bool {
+        self.warmed.load(Ordering::Relaxed) || self.live_issued.load(Ordering::Relaxed)
     }
 
     fn preload_tier(&self) -> u8 {
@@ -548,9 +560,8 @@ impl Pending {
         // Lazy mode has no obligation to populate a blob for a prediction
         // refused under pressure. A concurrent draw still wins under QUEUE.
         if !keep_preload && self.preload_tier() == TIER_PREDICTED && lazy_pipelines()
-            && self.release_unasked(false)
+            && self.refuse_prediction(&PREDICTIONS_SKIPPED)
         {
-            PREDICTIONS_SKIPPED.fetch_add(1, Ordering::Relaxed);
             notify_done();
             return;
         }
@@ -720,6 +731,14 @@ impl Pending {
     /// meanwhile; returns `true` when released.
     fn release_if_unasked(&self) -> bool {
         self.release_unasked(true)
+    }
+
+    fn refuse_prediction(&self, skipped: &AtomicU64) -> bool {
+        if !self.release_unasked(false) {
+            return false;
+        }
+        skipped.fetch_add(1, Ordering::Release);
+        true
     }
 
     fn release_unasked(&self, warmed: bool) -> bool {
@@ -970,6 +989,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             if p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 if !p.computes() {
                     super::created::note_drawn(&p.key);
+                    online::observe(p, made.is_some());
                 }
                 if let Some(base) = &p.base {
                     // The next start makes the variant with its pipeline ([`listed`]).
@@ -987,6 +1007,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let _ = p.evidence.requested_at.set(Instant::now());
         if !p.computes() {
             super::created::note_drawn(&p.key);
+            online::observe(p, false);
         }
         if let Some(base) = &p.base {
             // The next start makes the variant with its pipeline ([`listed`]).
@@ -1666,7 +1687,7 @@ fn queue(p: &Arc<Pending>) -> bool {
 // Both creation and replay come through here, including each quad separately.
 // A draw always calls start(REQUESTED) independently, even during this check.
 fn admit_preload(p: &Pending, startup: bool, defer: impl FnOnce(u128) -> bool) -> bool {
-    if p.warmed.load(Ordering::Relaxed) || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
+    if p.skip_preload() || p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
         return false;
     }
     !(startup && p.asked.load(Ordering::Relaxed) == u64::MAX
@@ -1743,12 +1764,13 @@ fn cut_limit<'a>(
     }
 }
 
-// Keep the two experiments independent and opt-in. The old drawn-only,
+// Keep the experiments independent and opt-in. The old drawn-only,
 // off and explicit broad modes retain their existing semantics.
 #[derive(Clone, Copy, Default)]
 struct Predictions {
     cuts: bool,
     siblings: bool,
+    forecast: bool,
 }
 
 fn predictions() -> Predictions {
@@ -1757,8 +1779,9 @@ fn predictions() -> Predictions {
         let enabled = |name| std::env::var_os(name).is_some_and(|v| v == "1");
         let cuts = enabled("LARP_CUT_PSO_PRELOAD");
         let siblings = enabled("LARP_WARM_SIBLINGS");
-        if (cuts || siblings) && preload_no_depth_mode() == PreloadNoDepthMode::Auto {
-            Predictions { cuts, siblings }
+        let forecast = enabled("LARP_FORECAST_PIPELINES");
+        if (cuts || siblings || forecast) && preload_no_depth_mode() == PreloadNoDepthMode::Auto {
+            Predictions { cuts, siblings, forecast }
         } else {
             Predictions::default()
         }
@@ -1903,6 +1926,13 @@ fn select_lazy(
     });
 }
 
+// A shared container keeps its first resolved stage. Resolve historical
+// bases and quad variants before speculation can claim a conflicting stage.
+// Keep catalog order within each group, computing each key only once.
+fn history_first(list: &mut [super::created::Listed], drawn: &HashSet<String>, quads: &HashSet<String>) {
+    list.sort_by_cached_key(|r| !drawn_history(&r.key(), drawn, quads).0);
+}
+
 /// Queues the pipelines the list of earlier runs names
 /// (`super::created`), on a thread of its own, and starts the progress
 /// ([`progress`]). The title creates its first pipelines in its first
@@ -1931,7 +1961,8 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
         if !lazy {
             super::manifest::load();
         }
-        let predict = (plan.cuts || plan.siblings)
+        let forecast = plan.forecast && lazy && replay_drawn;
+        let predict = (plan.cuts || plan.siblings || forecast)
             && prediction_room(avail_memory_headroom(), crate::cardmem::fresh_figures());
         if lazy && !replay_drawn && !predict {
             tracing::info!("pipelines: skipped prediction replay for lack of memory headroom");
@@ -1941,7 +1972,9 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
         let with_variant = prior_quads();
         let drawn_keys = prior_draws();
         let count = list.len();
-        let siblings = if predict && plan.siblings {
+        let siblings = if predict && forecast {
+            online::select(&list, drawn_keys, with_variant)
+        } else if predict && plan.siblings {
             super::created::sibling_keys(&list, drawn_keys, SIBLING_LIMIT)
         } else {
             HashSet::new()
@@ -1953,6 +1986,9 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
         let mut containers = if lazy {
             let history = replay_drawn.then_some((drawn_keys, with_variant));
             select_lazy(&mut list, history, &siblings, predict && plan.cuts);
+            if predict && forecast && !siblings.is_empty() {
+                history_first(&mut list, drawn_keys, with_variant);
+            }
             let hashes = list.iter().flat_map(|record| record.shaders.iter().map(|(_, h)| h.as_str())).collect();
             super::created::selected_containers(&hashes)
         } else {
@@ -2001,7 +2037,11 @@ fn listed(lazy: bool, replay_drawn: bool, plan: Predictions, baseline: ProgressC
                 drawn_marked += 1;
             } else if predict {
                 let sibling = siblings.contains(p.key());
-                mark_prediction(&p, lazy, plan.cuts, sibling, &CUTS);
+                if forecast && sibling {
+                    online::promote(&p);
+                } else {
+                    mark_prediction(&p, lazy, plan.cuts, sibling, &CUTS);
+                }
                 if sibling && p.preload_tier() == TIER_PREDICTED {
                     related_preloads += 1;
                 }
@@ -2184,6 +2224,7 @@ pub fn wait_until_all_made() {
         std::thread::sleep(Duration::from_millis(50));
     }
     set_worker_phase(&AT_PHASES, false);
+    online::started();
     sync_driver_compiler_priority(false);
     super::shed_dxil();
     let held_ms = began.elapsed().as_millis() as u64;
@@ -2458,6 +2499,7 @@ fn progress(baseline: ProgressCounts) {
         let mut stall = StallWatch::default();
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            online::tick();
             let waiting = WAITING.load(Ordering::Relaxed);
             let finished = FINISHED.load(Ordering::Relaxed);
             let made = finished.saturating_sub(batch_from);
@@ -2813,7 +2855,7 @@ impl Queue {
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
         // A worker can release the PSO between queue()'s fast check and this lock.
-        if prev >= priority || (priority == QUEUED && p.warmed.load(Ordering::Relaxed)) {
+        if prev >= priority || (priority == QUEUED && p.skip_preload()) {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
@@ -2960,7 +3002,7 @@ fn set_worker_phase(flag: &AtomicBool, active: bool) {
 fn claim_without_workers(p: &Pending, priority: u8) -> bool {
     let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
-        || (priority == QUEUED && p.warmed.load(Ordering::Relaxed))
+        || (priority == QUEUED && p.skip_preload())
     {
         return false;
     }
@@ -4435,6 +4477,28 @@ mod tests {
     }
 
     #[test]
+    fn forecast_resolves_exact_and_quad_history_before_conflicting_stages() {
+        use super::super::created::{Record, replay_record};
+        let record = |stage, hash| {
+            let mut r = Record::new(true);
+            r.shader(&test_shader(stage, hash));
+            replay_record(&r)
+        };
+        let mut list = vec![
+            record("mesh", "0123456789abcdef"),
+            record("vertex", "0123456789abcdef"),
+            record("mesh", "123456789abcdef0"),
+            record("vertex", "123456789abcdef0"),
+        ];
+        let keys: Vec<_> = list.iter().map(|r| r.key()).collect();
+        let drawn = HashSet::from([quad_key(&keys[1]), keys[3].clone()]);
+        let quads = HashSet::new();
+        history_first(&mut list, &drawn, &quads);
+        assert_eq!(list.iter().map(|r| r.key()).collect::<Vec<_>>(),
+                   [1, 3, 0, 2].map(|i| keys[i].clone()));
+    }
+
+    #[test]
     fn lazy_replay_can_select_the_recorded_transition_before_its_first_draw() {
         use super::super::created::{Record, replay_record};
         let mesh = test_shader("mesh", "308fb94acd6bff45");
@@ -4506,6 +4570,54 @@ mod tests {
         p.mark_preload_drawn();
         mark_prediction(&p, true, true, true, &AtomicUsize::new(0));
         assert_eq!(p.preload_tier(), TIER_DRAWN);
+    }
+
+    #[test]
+    fn live_forecast_respects_priorities_and_admits_idle_base_once() {
+        let mesh = || Arc::new(Pending::new(
+            vec![test_shader("mesh", "0123456789abcdef")],
+            Some(Arc::new(GraphicsState::default())),
+        ));
+        let mut queue = Queue::new();
+        let p = mesh();
+        assert_eq!(p.preload_tier(), TIER_NO_DEPTH_SHADOW);
+        assert!(!online::admit(&mut queue, &Arc::new(Pending::quad_of(&p))));
+        assert!(online::admit(&mut queue, &p));
+        assert_eq!(p.preload_tier(), TIER_PREDICTED);
+        assert!(preload_on_creation(true, false, p.preload_tier()));
+        assert!(!online::admit(&mut queue, &p));
+        p.mark_preload_drawn();
+        assert_eq!(p.preload_tier(), TIER_DRAWN);
+
+        let drawn = mesh();
+        drawn.mark_preload_drawn();
+        assert!(!online::admit(&mut queue, &drawn));
+        let requested = mesh();
+        requested.asked.store(1, Ordering::Relaxed);
+        assert!(!online::admit(&mut queue, &requested));
+        let warmed = mesh();
+        warmed.warmed.store(true, Ordering::Relaxed);
+        assert!(!online::admit(&mut queue, &warmed));
+    }
+
+    #[test]
+    fn refused_live_prediction_cannot_requeue_behind_the_budget() {
+        let p = Arc::new(Pending::new(
+            vec![test_shader("mesh", "0123456789abcdef")],
+            Some(Arc::new(GraphicsState::default())),
+        ));
+        let mut queue = Queue::new();
+        assert!(online::admit(&mut queue, &p));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(p.release_unasked(false));
+        assert!(!p.warmed.load(Ordering::Relaxed));
+        // Duplicate creation may already have passed the fast path before release.
+        assert_eq!(queue.push(&p, QUEUED), None);
+        assert!(!claim_without_workers(&p, QUEUED));
+        p.asked.store(1, Ordering::Relaxed);
+        assert_eq!(queue.push(&p, REQUESTED), Some(true));
+        assert!(Arc::ptr_eq(&queue.pop(0).unwrap(), &p));
+        assert!(!p.release_unasked(false));
     }
 
     #[test]
