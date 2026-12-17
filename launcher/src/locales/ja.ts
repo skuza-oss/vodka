@@ -1,6 +1,8 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "The NVIDIA driver profile setting for shader heaps is not enabled for vodka.exe.": "vodka.exe の NVIDIA ドライバープロファイルでシェーダーヒープの設定が有効になっていません。",
+  "The NVIDIA driver profile setting for shader heaps is enabled for vodka.exe.": "vodka.exe の NVIDIA ドライバープロファイルでシェーダーヒープの設定が有効です。",
   "Settings profile": "設定プロファイル",
   "Manage profiles": "プロファイルを管理",
   "Choose the settings to use next time you play.": "次回のプレイで使用する設定を選択します。",
@@ -1158,8 +1160,6 @@ export default {
   "The cache folder does not exist yet. Prepare shaders first.": "キャッシュフォルダーはまだ存在しません。先にシェーダーを準備してください。",
   "The change was not made (administrator approval canceled or failed).": "変更は行われませんでした (管理者の承認がキャンセルされたか失敗しました)。",
   "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.": "ドライバーが各フレームのゲーム処理を、カードがフレームを受け取れるぎりぎりまで遅らせて開始するため、パッドの操作がより早く画面に反映されます。「ブースト」はさらにカードを最高クロックに保ちます。NVIDIA カード向けです。",
-  "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.": "ドライバーのシェーダーヒープがデフォルトの 512 MB のままです。8 GB のカードでは 0x887A0005 のデバイスリセットが発生することがあります。",
-  "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).": "vodka.exe 用にドライバーのシェーダーヒープを拡張済みです (0x887A0005 のデバイスリセットが減ります)。",
   "The files the game checks at start are there.": "ゲームが起動時に確認するファイルはそろっています。",
   "The game could not read packs.rpf. Verify your game files and try again.": "ゲームが packs.rpf を読み込めませんでした。ゲームファイルを検証して、もう一度お試しください。",
   "The game read only zeros from a compressed archive entry twice. Verify your game files and check the storage drive.": "ゲームが圧縮アーカイブのエントリーから 2 回続けてゼロだけを読み込みました。ゲームファイルを検証し、ストレージドライブを確認してください。",
