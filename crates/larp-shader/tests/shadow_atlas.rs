@@ -186,3 +186,66 @@ fn shadow_candidates_keep_shifted_vector_loads_and_validate_rays_before_tracing(
     assert!(guard.contains("RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES"));
     assert!(guard.contains("RayDesc ray = { origin, t0, direction, tmax };"));
 }
+
+/// The extra local-light taps can change visibility only. A second atlas
+/// reservation, a partial-wave barrier, or a return on a probe ray would
+/// change which lanes reach the original tile classifier.
+#[test]
+fn local_shadow_taps_leave_one_publication_per_path() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // Source-free mirrors (vodka-rdna) omit both the shaders and their release guard.
+    if !root.join("shaders").try_exists().unwrap()
+        && !root.join("crates/larp-gpu/tests/v072_cache_compat.rs").try_exists().unwrap()
+    {
+        return;
+    }
+    let dir = root.join("shaders/replace");
+    let sampling = std::fs::read_to_string(dir.join("local_shadow_sampling.hlsli")).unwrap();
+    assert!(sampling.contains("static const float LOCAL_SHADOW_CURRENT_WEIGHT = 1.0f;"));
+    assert!(sampling.contains("isfinite(visibility) && visibility >= 0.0f && visibility <= 1.0f"));
+    assert!(sampling.contains("return count == 4u ? asuint(saturate(0.25f * sum)) : original;"));
+    for (hash, paths, blends) in [
+        ("002e93a6cc2aa355", 1, 2),
+        ("07c93bfb77fecebb", 1, 1),
+        ("0e64f14fae060d04", 1, 4),
+        ("96ccb14ef981fd85", 1, 8),
+        ("dbdbf36298727135", 2, 2),
+    ] {
+        let text = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+        let loops = text.split("[loop] for (uint tap = 0u; tap < 4u; ++tap)").skip(1);
+        assert_eq!(loops.clone().count(), paths, "{hash}");
+        assert_eq!(text.matches(" = LOCAL_SHADOW_CURRENT_WEIGHT;").count(), blends, "{hash}");
+        assert_eq!(text.matches("local_shadow_resolve(").count(), paths, "{hash}");
+        for path in loops {
+            let (ray, resolve) = path.split_once(" = local_shadow_resolve(").expect("missing resolve");
+            let original = ray.split_whitespace().next_back().unwrap();
+            assert!(ray.contains(&format!("local_shadow_add(asfloat({original}), lightSum, lightCount);")));
+            assert!(resolve.starts_with(&format!("{original}, lightSum, lightCount);")));
+            for marker in ["local_shadow_seed(", "local_shadow_limit(", "local_shadow_add("] {
+                assert_eq!(ray.matches(marker).count(), 1, "{hash}: {marker}");
+            }
+            for op in ["Interlocked", "MemoryBarrier", ".Store(", "WaveActive"] {
+                assert!(!ray.contains(op), "{hash}: {op} inside a ray loop");
+            }
+            for line in ray.lines().filter(|line| line.contains("return;")) {
+                assert_eq!(line.trim(), "if (tap == 3u) return;", "{hash}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires release DXC, set DXC or put dxc on PATH"]
+fn local_shadow_sampling_values() {
+    // Fold the production helper with known inputs. DXC removes the unused UAV.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = std::process::Command::new(std::env::var_os("DXC").unwrap_or_else(|| "dxc".into()))
+        .args(["-nologo", "-T", "cs_6_6", "-E", "main", "-HV", "2021", "-O3", "-I"])
+        .arg(root.join("../../shaders/replace"))
+        .arg(root.join("tests/local_shadow_sampling.hlsl"))
+        .output()
+        .expect("run DXC");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert!(listing.contains("shadowPassed") && !listing.contains("shadowFailed"), "{listing}");
+}

@@ -220,7 +220,8 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        "2bdc31ad610f1b1252d46d5e030d7621a26129037e6a9c9a7736866b106a529d",
+        // Includes the local shadow sampling and filter changes pinned below.
+        "e51a9b40b1170b2f18fa1a9e1ecf0d5b9f5844280518a9f30ae90431c936d57c",
     );
 }
 
@@ -275,13 +276,43 @@ fn shipped_replacements() {
         "missing {}: build larp first or set VODKA_SHADER_REPLACE_DIR to a staged shader-replace folder",
         dir.display()
     );
-    let expected: BTreeMap<_, _> = SHA256SUMS
+    let mut expected: BTreeMap<_, _> = SHA256SUMS
         .lines()
         .map(|line| {
             let (digest, name) = line.split_once("  ").unwrap();
             (name, digest)
         })
         .collect();
+    // Keep the release list intact. Pin the five local ray programs and the
+    // byte-atlas filter explicitly. Every other shipped file must still match.
+    for (file, digest) in [
+        (
+            "002e93a6cc2aa355.compute.dxil",
+            "e73b045f6c335a091dc2f98b78389071dde9f31ee77312da2009708676e02829",
+        ),
+        (
+            "07c93bfb77fecebb.compute.dxil",
+            "d0d02d4b2c93b542da3d22279c1b9d899f5006b0f4d60dfe1613c31519e1e1df",
+        ),
+        (
+            "0e64f14fae060d04.compute.dxil",
+            "8c6a71393e860b524bfa797b3c8b2867eb4767a24b38dabd487bb885cc4aa51c",
+        ),
+        (
+            "96ccb14ef981fd85.compute.dxil",
+            "e7e82231c9f3bca96f8ae745d55da5e8ec6fc2ee0a65ee513d963eee67c4903f",
+        ),
+        (
+            "b1eb5db361c10621.compute.dxil",
+            "199b00dae8c035cf441b7e0298254583017ac10e9a09542a0793299a766b2197",
+        ),
+        (
+            "dbdbf36298727135.compute.dxil",
+            "ee78915789212e0408cdc4d14d845a3e5e08321f141f948e457537a9723bde16",
+        ),
+    ] {
+        *expected.get_mut(file).unwrap() = digest;
+    }
     assert_eq!(expected.len(), 183);
     let mut names = Vec::new();
     for path in files(&dir) {
