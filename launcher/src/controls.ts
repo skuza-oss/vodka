@@ -447,6 +447,8 @@ export const keybindGroups: KeybindGroupMeta[] = [
     actions: [
       { key: 'Menu', label: 'Pause Menu', pad: 'Menu', description: '' },
       { key: 'View', label: 'Map / View', pad: 'View', description: 'Sends the View button to open the map. For Quick Navigation, hold D-Pad Down and press Space to cycle cameras. Press F7 for first-person view.' },
+      { key: 'MenuTabLeft', label: 'Menu Tab Left (Menu Only)', pad: 'Menu LB', description: 'Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).' },
+      { key: 'MenuTabRight', label: 'Menu Tab Right (Menu Only)', pad: 'Menu RB', description: 'Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).' },
       { key: 'DpadUp', label: 'D-Pad Up / Phone', pad: 'D-Up', description: 'Opens phone / navigates up.' },
       { key: 'DpadDown', label: 'D-Pad Down', pad: 'D-Down', description: 'Hold for Quick Navigation. Press Space while holding to cycle cameras.' },
       { key: 'DpadLeft', label: 'D-Pad Left', pad: 'D-Left', description: 'Left contextual action / radio.' },

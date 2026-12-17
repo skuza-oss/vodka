@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, statements } from './launcher-source.mjs'
 import {
-  dualsenseFields, friendlyDescriptions, launchFields, pathFields, percentageKeys, percentageSlider, segmentedTitleControls,
+  dualsenseFields, friendlyDescriptions, keybindGroups, launchFields, pathFields, percentageKeys, percentageSlider, segmentedTitleControls,
 } from '../src/controls.ts'
 import { LAUNCHER_LANGUAGES, setLanguage, t } from '../src/i18n.ts'
 import {
@@ -281,4 +281,30 @@ test('section reset requires confirmation, cannot run through filters and only r
   assert.deepEqual(calls, [{ frame_rate: 'default' }, 'config'])
   assert.deepEqual(changed(), ['bindings', 'bvh_quality', 'draw_scale', 'invertY'])
   assert.equal(state.config.launch.console, 'series-s')
+})
+
+test('#1261 MenuTabLeft and MenuTabRight isolate menu-only conflicts and translate across all 13 catalogs', async () => {
+  assert.equal(bindingConflicts({ ...defaultKeys, MenuTabLeft: ['Q'], MenuTabRight: ['E'] }, singles).size, 0)
+  const clash = bindingConflicts({ ...defaultKeys, MenuTabLeft: ['Q'], MenuTabRight: ['Q'] }, singles)
+  assert.deepEqual(clash.get('MenuTabLeft'), [{ index: 0, others: ['MenuTabRight'] }])
+  assert.deepEqual(clash.get('MenuTabRight'), [{ index: 0, others: ['MenuTabLeft'] }])
+
+  const actions = keybindGroups.flatMap(group => group.actions).filter(a => a.key === 'MenuTabLeft' || a.key === 'MenuTabRight')
+  assert.equal(actions.length, 2)
+  const messages = actions.flatMap(a => [a.label, a.pad, a.description])
+  const locales = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => code !== 'auto' && code !== 'en')
+  assert.equal(new Set(locales).size, 13)
+  globalThis.document = { documentElement: {} }
+  try {
+    for (const code of locales) {
+      const catalog = (await import('../src/locales/' + code + '.ts')).default
+      await setLanguage(code, null)
+      for (const message of messages) {
+        assert.ok(catalog[message]?.trim(), code + ' missing ' + message)
+        assert.equal(t(message), catalog[message], code + ' ' + message)
+      }
+    }
+  } finally {
+    await setLanguage('en', null)
+  }
 })

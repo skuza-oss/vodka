@@ -1583,5 +1583,11 @@ export default {
   "{0}. VODKA is tuned and tested on NVIDIA only.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。",
   "{0}. VODKA is tuned and tested on NVIDIA only; AMD cards often crash in the shader compiler. LarpCity has a separate AMD build.": "{0}。VODKA は NVIDIA でのみ調整とテストを行っています。AMD のカードはシェーダーコンパイラーでクラッシュすることがよくあります。LarpCity には AMD 向けの別ビルドがあります。",
   "{0}/{1} runtimes verified": "{0}/{1} ランタイム検証済み",
-  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。"
+  "Press F9 in game for the performance overlay.": "ゲーム中に F9 を押すとパフォーマンスオーバーレイを表示します。",
+  "Menu Tab Left (Menu Only)": "メニュータブ左（メニュー専用）",
+  "Menu Tab Right (Menu Only)": "メニュータブ右（メニュー専用）",
+  "Menu LB": "メニュー LB",
+  "Menu RB": "メニュー RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "前のタブに切り替えるメニュー／マップ専用の任意キー（メニューまたはマップを開いている間のみ LB を送信し、メニュー内ではゲームプレイ時の割り当てを上書きします）。",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "次のタブに切り替えるメニュー／マップ専用の任意キー（メニューまたはマップを開いている間のみ RB を送信し、メニュー内ではゲームプレイ時の割り当てを上書きします）。"
 } satisfies Record<string, string>

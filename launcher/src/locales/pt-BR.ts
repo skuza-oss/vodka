@@ -1421,5 +1421,11 @@ export default {
   "You're up to date": "Você está na versão mais recente",
   "Your settings, saves and shader cache are kept.": "As configurações, os jogos salvos e o cache de shaders serão mantidos.",
   "{0} {1} + {0} FG 2×": "{0} em {1} + {0} FG 2×",
-  "{0} · {1} video memory": "{0} · {1} de memória de vídeo"
+  "{0} · {1} video memory": "{0} · {1} de memória de vídeo",
+  "Menu Tab Left (Menu Only)": "Aba esquerda do menu (só no menu)",
+  "Menu Tab Right (Menu Only)": "Aba direita do menu (só no menu)",
+  "Menu LB": "Menu LB",
+  "Menu RB": "Menu RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "Tecla opcional exclusiva de menus/mapa para a aba anterior (envia LB apenas com menu ou mapa aberto; substitui o atalho de jogo nos menus).",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "Tecla opcional exclusiva de menus/mapa para a próxima aba (envia RB apenas com menu ou mapa aberto; substitui o atalho de jogo nos menus).",
 } satisfies Record<string, string>

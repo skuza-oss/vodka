@@ -1421,5 +1421,11 @@ export default {
   "You're up to date": "En son sürümü kullanıyorsunuz",
   "Your settings, saves and shader cache are kept.": "Ayarlarınız, oyun kayıtlarınız ve shader önbelleği korunur.",
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× kare oluşturma",
-  "{0} · {1} video memory": "{0} · Ekran kartı belleği: {1}"
+  "{0} · {1} video memory": "{0} · Ekran kartı belleği: {1}",
+  "Menu Tab Left (Menu Only)": "Menü Sekmesi Sola (Yalnızca Menü)",
+  "Menu Tab Right (Menu Only)": "Menü Sekmesi Sağa (Yalnızca Menü)",
+  "Menu LB": "Menü LB",
+  "Menu RB": "Menü RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "Önceki sekme için yalnızca menü/haritada çalışan isteğe bağlı tuş (yalnızca menü veya harita açıkken LB gönderir; menülerde oyun içi atamasını geçersiz kılar).",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "Sonraki sekme için yalnızca menü/haritada çalışan isteğe bağlı tuş (yalnızca menü veya harita açıkken RB gönderir; menülerde oyun içi atamasını geçersiz kılar).",
 } satisfies Record<string, string>

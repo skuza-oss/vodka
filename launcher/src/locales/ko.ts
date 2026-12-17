@@ -1632,5 +1632,11 @@ export default {
   "You're up to date": "최신 버전입니다",
   "Your settings, saves and shader cache are kept.": "설정, 저장 데이터, 셰이더 캐시는 유지됩니다.",
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× 프레임 생성",
-  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}"
+  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}",
+  "Menu Tab Left (Menu Only)": "메뉴 이전 탭 (메뉴 전용)",
+  "Menu Tab Right (Menu Only)": "메뉴 다음 탭 (메뉴 전용)",
+  "Menu LB": "메뉴 LB",
+  "Menu RB": "메뉴 RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "메뉴나 지도가 열려 있을 때만 이전 탭으로 이동하는 선택 키입니다(메뉴/지도에서만 LB를 보내며 메뉴에서 게임플레이 할당보다 우선합니다).",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "메뉴나 지도가 열려 있을 때만 다음 탭으로 이동하는 선택 키입니다(메뉴/지도에서만 RB를 보내며 메뉴에서 게임플레이 할당보다 우선합니다).",
 } satisfies Record<string, string>

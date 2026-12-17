@@ -1616,5 +1616,11 @@ export default {
   "You're up to date": "已是最新版本",
   "Your settings, saves and shader cache are kept.": "设置、存档和着色器缓存都会保留。",
   "{0} {1} + {0} FG 2×": "{0} {1}模式 + {0} 2× 帧生成",
-  "{0} · {1} video memory": "{0} · {1} 显存"
+  "{0} · {1} video memory": "{0} · {1} 显存",
+  "Menu Tab Left (Menu Only)": "菜单左侧标签页（仅菜单）",
+  "Menu Tab Right (Menu Only)": "菜单右侧标签页（仅菜单）",
+  "Menu LB": "菜单 LB",
+  "Menu RB": "菜单 RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "可选的仅限菜单/地图切换上一标签页按键（仅在菜单或地图打开时发送 LB；在菜单中覆盖其游玩按键绑定）。",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "可选的仅限菜单/地图切换下一标签页按键（仅在菜单或地图打开时发送 RB；在菜单中覆盖其游玩按键绑定）。",
 } satisfies Record<string, string>

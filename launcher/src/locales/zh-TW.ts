@@ -1656,5 +1656,11 @@ export default {
   "You're up to date": "已是最新版本",
   "Your settings, saves and shader cache are kept.": "設定、存檔和著色器快取都會保留。",
   "{0} {1} + {0} FG 2×": "{0} {1}模式 + {0} 2× 影格生成",
-  "{0} · {1} video memory": "{0} · {1} 顯示記憶體"
+  "{0} · {1} video memory": "{0} · {1} 顯示記憶體",
+  "Menu Tab Left (Menu Only)": "選單左側分頁（僅選單）",
+  "Menu Tab Right (Menu Only)": "選單右側分頁（僅選單）",
+  "Menu LB": "選單 LB",
+  "Menu RB": "選單 RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "可選的僅限選單/地圖切換上一分頁按鍵（僅在選單或地圖開啟時傳送 LB；在選單中覆寫其遊玩按鍵綁定）。",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "可選的僅限選單/地圖切換下一分頁按鍵（僅在選單或地圖開啟時傳送 RB；在選單中覆寫其遊玩按鍵綁定）。",
 } satisfies Record<string, string>

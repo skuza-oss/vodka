@@ -1671,5 +1671,11 @@ export default {
   "You're up to date": "У вас последняя версия",
   "Your settings, saves and shader cache are kept.": "Настройки, сохранения и кэш шейдеров останутся на месте.",
   "{0} {1} + {0} FG 2×": "{0} «{1}» + генерация кадров {0} 2×",
-  "{0} · {1} video memory": "{0} · видеопамять: {1}"
+  "{0} · {1} video memory": "{0} · видеопамять: {1}",
+  "Menu Tab Left (Menu Only)": "Вкладка меню влево (только в меню)",
+  "Menu Tab Right (Menu Only)": "Вкладка меню вправо (только в меню)",
+  "Menu LB": "Меню LB",
+  "Menu RB": "Меню RB",
+  "Optional menu/map-only key for previous tab (sends LB only while a menu or map is open; overrides its gameplay binding in menus).": "Необязательная клавиша только для меню/карты для предыдущей вкладки (отправляет LB только при открытом меню или карте; в меню перекрывает игровое назначение).",
+  "Optional menu/map-only key for next tab (sends RB only while a menu or map is open; overrides its gameplay binding in menus).": "Необязательная клавиша только для меню/карты для следующей вкладки (отправляет RB только при открытом меню или карте; в меню перекрывает игровое назначение).",
 } satisfies Record<string, string>
