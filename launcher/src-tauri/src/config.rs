@@ -90,6 +90,7 @@ pub struct LaunchOptions {
     pub dlss_preset: String,
     pub dlss_int8: String,
     pub rt: String,
+    pub auto_mip_bias: bool,
     pub mip_bias: Option<f32>,
     /// Zero lets the runtime choose based on the available CPU threads.
     pub subrender_workers: u8,
@@ -168,6 +169,7 @@ impl Default for LaunchOptions {
             dlss_preset: DEFAULT.into(),
             dlss_int8: "off".into(),
             rt: "hardware".into(),
+            auto_mip_bias: false,
             mip_bias: None,
             subrender_workers: 0,
             lazy_pipelines: false,
@@ -650,6 +652,21 @@ mod tests {
             assert_eq!(saved["launch"]["dsInput"], value);
             assert!(saved["launch"].get("dsPreferNative").is_none());
             assert_eq!(serde_json::from_value::<Config>(saved).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn automatic_mip_bias_preserves_the_saved_manual_offset() {
+        let mut config: Config = serde_json::from_str(r#"{"launch":{"mipBias":-0.5}}"#).unwrap();
+        assert!(!config.launch.auto_mip_bias);
+        for enabled in [true, false] {
+            config.launch.auto_mip_bias = enabled;
+            config.validate().unwrap();
+            let saved = serde_json::to_value(&config).unwrap();
+            assert_eq!(saved["launch"]["autoMipBias"], enabled);
+            config = serde_json::from_value(saved).unwrap();
+            assert_eq!(config.launch.auto_mip_bias, enabled);
+            assert_eq!(config.launch.mip_bias, Some(-0.5));
         }
     }
 
