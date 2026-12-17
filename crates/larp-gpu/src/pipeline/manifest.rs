@@ -968,6 +968,19 @@ mod tests {
     }
 
     #[test]
+    fn launcher_worker_limits_reuse_the_same_warm_entries() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for limit in 1..=8 {
+            let mut changed = base.clone();
+            let setting = (OsString::from("LARP_PIPELINE_WORKERS"), OsString::from(format!("limit:{limit}")));
+            changed.env.extend(blob_env([setting].into_iter()));
+            let entries = decode(&bytes, &changed.identity()).expect("worker count only changes scheduling");
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+    }
+
+    #[test]
     fn view_stripes_only_changes_runtime_locking() {
         let base = parts();
         let with = |key: &str, value: &str| {
