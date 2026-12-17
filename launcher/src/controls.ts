@@ -511,6 +511,8 @@ export const postfxFields: string[] = [
   'heat_haze',
   'first_person',
   'first_person_fov',
+  'third_person_fov',
+  'third_person_vehicle_fov',
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */

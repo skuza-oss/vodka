@@ -180,7 +180,8 @@ pub(super) struct Menu {
 fn picture_page(key: &str) -> usize {
     match key {
         "hdr" | "hdr_peak_brightness" | "hdr_black_level" | "hdr_brightness" | "hdr_paper_white"
-        | "gamma" | "first_person" | "first_person_fov" | "depth_of_field" | "vignette"
+        | "gamma" | "first_person" | "first_person_fov" | "third_person_fov"
+        | "third_person_vehicle_fov" | "depth_of_field" | "vignette"
         | "aim_vignette" | "dark_edges" | "heat_haze" | "motion_blur" | "motion_blur_limit"
         | "motion_blur_scale" | "scaling_mode" | "taa" | "sync_interval" | "rain_fix"
         | "panel_scale" | "perf_alerts" => HDR_FX_PAGE,
@@ -575,7 +576,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
 
 fn edit_setting(s: &mut State, o: usize, e: usize, act: u32) {
     let def = s.opts[o].def;
-    if def.target == Target::FirstPersonFov {
+    if def.target.is_fov() {
         fov::adjust(s, o, e, act);
         return;
     }
@@ -734,7 +735,7 @@ fn change(s: &mut State, o: usize, to: Pick) {
     if let Err(e) = save_choice(&s.path, &mut s.file, def, text) {
         // The FOV slider previews before confirmation. All other choices
         // remain unapplied until the save succeeds, so retry stays possible.
-        if def.target == Target::FirstPersonFov {
+        if def.target.is_fov() {
             super::ours(def.target, opt.written());
         }
         s.menu.note = Some("Could not save settings.ini. Check file access and try again.".into());
@@ -1039,6 +1040,16 @@ fn show(s: &mut State) {
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
+    // The FOV slider the mouse moves: the selected one, or the first one shown
+    // while nothing is being edited (`overlay::menu_slider_column` picks the same).
+    let is_fov = |row: usize| list.get(row).is_some_and(|&o| s.opts[o].def.target.is_fov());
+    let fov_row = if is_fov(at) {
+        Some(at)
+    } else if s.menu.edit.is_none() {
+        (top..top + VISIBLE).find(|&row| is_fov(row))
+    } else {
+        None
+    };
     let mut rows = Vec::new();
     rows.push(title_bar(page));
     rows.push(limiter_row());
@@ -1063,11 +1074,12 @@ fn show(s: &mut State) {
         };
         let opt = &s.opts[o];
         let selected = top + slot == at;
-        if opt.def.target == Target::FirstPersonFov {
+        if opt.def.target.is_fov() {
             let edit = s.menu.edit.filter(|_| selected);
             rows.push(fov::row(opt, selected, edit));
-            if selected || s.menu.edit.is_none() {
-                s.menu.slider = Some(previous.take().unwrap_or_else(|| fov::Slider::new(top + slot, o)));
+            if fov_row == Some(top + slot) {
+                let mine = previous.take().filter(|p| p.is_for(top + slot, o));
+                s.menu.slider = Some(mine.unwrap_or_else(|| fov::Slider::new(top + slot, o)));
             }
             continue;
         }
@@ -1156,7 +1168,7 @@ fn show(s: &mut State) {
         );
     }
     rows.push(rule());
-    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
+    let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target.is_fov()) {
         "Left/Right adjust   Down reset   A/Enter save   B/Esc cancel"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
@@ -1227,7 +1239,7 @@ mod tests {
             "hdr", "hdr_peak_brightness", "hdr_black_level", "hdr_brightness", "hdr_paper_white",
         ]));
         for key in [
-            "gamma", "first_person", "first_person_fov", "depth_of_field", "vignette",
+            "gamma", "first_person", "first_person_fov", "third_person_fov", "third_person_vehicle_fov", "depth_of_field", "vignette",
             "aim_vignette", "dark_edges", "heat_haze", "motion_blur", "motion_blur_limit",
             "motion_blur_scale", "scaling_mode", "taa", "sync_interval", "rain_fix",
             "panel_scale", "perf_alerts",

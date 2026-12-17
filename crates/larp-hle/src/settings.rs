@@ -92,8 +92,8 @@ impl Opt {
 
     fn text(&self, pick: Pick) -> String {
         match pick {
-            None if self.def.target == Target::FirstPersonFov => "Game default".to_owned(),
-            Some(i) if self.def.target == Target::FirstPersonFov => format!("{} deg", self.def.choices[i].text),
+            None if self.def.target.is_fov() => "Game default".to_owned(),
+            Some(i) if self.def.target.is_fov() => format!("{} deg", self.def.choices[i].text),
             Some(i) if matches!(self.def.target, Target::Upscaler) && self.def.choices[i].text == "off" => {
                 "Game Default (TAAU)".to_owned()
             }
@@ -168,6 +168,16 @@ pub fn rain_fix() -> Option<bool> {
 /// Called once during startup, after the weather update hook is ready.
 pub fn set_rain_hook_available() {
     RAIN_HOOK.store(true, Ordering::Relaxed);
+}
+
+// The same for the third-person view, on foot and in a vehicle (`crate::fov`).
+static THIRD_PERSON_FOV: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
+
+/// Horizontal third-person FOV at 16:9 on foot (`vehicle: false`) or in a
+/// vehicle, or None to leave the game in control.
+pub fn third_person_fov(vehicle: bool) -> Option<f32> {
+    let degrees = THIRD_PERSON_FOV[usize::from(vehicle)].load(Ordering::Relaxed);
+    (degrees != 0).then_some(f32::from(degrees))
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -295,6 +305,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         // `perf_alerts` is settings.ini only, like `frame_warp`: no
         // launch variable, nothing in the shader cache's key.
         Target::FirstPersonFov
+        | Target::ThirdPersonFov { .. }
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
         | Target::RainFix
@@ -350,6 +361,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
+        Target::ThirdPersonFov { vehicle } => {
+            THIRD_PERSON_FOV[usize::from(vehicle)].store(value.unwrap_or(0.0) as u8, Ordering::Relaxed)
+        }
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
         Target::ScreenEffect(effect) => {
@@ -421,6 +435,7 @@ fn ours_status(def: &Setting) -> String {
         }
         Target::FirstPerson
         | Target::FirstPersonFov
+        | Target::ThirdPersonFov { .. }
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
@@ -833,6 +848,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::ThirdPersonFov { .. }
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
@@ -879,6 +895,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::ThirdPersonFov { .. }
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr

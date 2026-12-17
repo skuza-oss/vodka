@@ -67,6 +67,9 @@ pub enum Target {
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
     FirstPersonFov,
+    /// The third-person view's horizontal field of view in whole degrees at 16:9, on foot
+    /// (`vehicle: false`) or in a vehicle. Default leaves the camera alone.
+    ThirdPersonFov { vehicle: bool },
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
@@ -131,7 +134,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
-            Target::FirstPersonFov => Some("game"),
+            Target::FirstPersonFov | Target::ThirdPersonFov { .. } => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
@@ -167,6 +170,7 @@ impl Target {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::ThirdPersonFov { .. }
             | Target::ScreenEffect(_)
             | Target::DisplayMode
             | Target::Hdr
@@ -179,6 +183,11 @@ impl Target {
             | Target::StickSensitivity(_)
             | Target::StickCurve(_) => false,
         }
+    }
+
+    /// A field of view in whole degrees: a slider whose leftmost stop is the game's own.
+    pub const fn is_fov(self) -> bool {
+        matches!(self, Target::FirstPersonFov | Target::ThirdPersonFov { .. })
     }
 }
 
@@ -368,6 +377,14 @@ macro_rules! numbers {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// The title's own third-person view is about 79 degrees wide at 16:9 (50 vertical),
+/// and the third-person FOV never narrows it, so the choices start above it.
+const THIRD_PERSON_DEGREES: &[Choice] = numbers![
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    90, 91, 92, 93, 94, 95, 96, 97, 98, 99,
+    100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
+];
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
@@ -767,6 +784,26 @@ pub const SETTINGS: &[Setting] = &[
             100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
             110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120,
         ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "third_person_fov",
+        page: Page::Picture,
+        label: "Third-person FOV",
+        about: "Horizontal field of view behind the character on foot, at 16:9. Cutscenes are left alone, aiming widens less and a scope not at all. Game build 1.0.2.1 only.",
+        target: Target::ThirdPersonFov { vehicle: false },
+        choices: THIRD_PERSON_DEGREES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "third_person_vehicle_fov",
+        page: Page::Picture,
+        label: "Vehicle FOV",
+        about: "Horizontal field of view behind a vehicle you are in, at 16:9. Cutscenes and the cinematic camera are left alone. Game build 1.0.2.1 only.",
+        target: Target::ThirdPersonFov { vehicle: true },
+        choices: THIRD_PERSON_DEGREES,
         when: When::Now,
         env: None,
     },

@@ -60,6 +60,8 @@ Turn on HDR in Windows, enable **HDR10** in **Settings → Graphics**, then rest
 
 If the picture starts dim, change an HDR picture value in F10 and change it back. The game normally gets a one-frame black level adjustment shortly after the world appears to refresh its HDR settings. Set `LARP_HDR_REFRESH=0` to disable this startup workaround for troubleshooting.
 
+Third-person FOV and Vehicle FOV (`third_person_fov`, `third_person_vehicle_fov`, build 1.0.2.1) widen the view behind the character on foot and behind a vehicle you are in, as larpcity/larp does: choose 80° to 120° horizontal at 16:9 in **Settings → Effects & Camera** or **F10 → HDR & FX**, or **Default** for the game's own (about 79°). Cutscenes, the cinematic camera and the first-person view are left alone; aiming widens less and a scope not at all.
+
 ### Linux launcher
 
 Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `vodka-linux-x86_64.tar.gz` on a Linux filesystem and run `./vodka-launcher` inside the extracted `vodka` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.

@@ -549,10 +549,17 @@ fn slider_column(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2], d
     let (w, h) = size(panel, &look);
     let local = |v: f32, output, extent| (v * output as f32 - ((output - extent * s) / 2) as f32) / s as f32;
     let y = local(y, height, h);
+    // With several sliders shown, only one follows the mouse, as the menu has
+    // one slider state: the selected row's, or else the first one's.
+    let sliders = || panel.rows.iter().enumerate().filter(|(_, r)| matches!(r.band, Band::Slider { .. }));
+    let active = sliders()
+        .find(|(_, r)| matches!(r.band, Band::Slider { selected: true, .. }))
+        .or_else(|| sliders().next())
+        .map(|(i, _)| i);
     let mut at = top(panel, &look);
-    for row in &panel.rows {
+    for (i, row) in panel.rows.iter().enumerate() {
         let bottom = at + row_height(&row.band, &look);
-        if matches!(row.band, Band::Slider { .. }) && (dragging || (at as f32..bottom as f32).contains(&y)) {
+        if active == Some(i) && (dragging || (at as f32..bottom as f32).contains(&y)) {
             return Some((local(x, width, w) - look.margin as f32) / CELL_W as f32);
         }
         at = bottom;
