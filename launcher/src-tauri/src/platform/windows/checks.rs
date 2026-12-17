@@ -481,6 +481,9 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
             notes.push(format!("{:.0} GB RAM.", facts.ram_gb));
         }
     }
+    // Before the free space: the launcher's translation of the roomy
+    // drive's note expects it to end the text.
+    notes.extend(driver_cache_note(facts.driver_cache_bytes));
     if let Some(free) = (!cache_dir.as_os_str().is_empty())
         .then(|| free_gb(cache_dir))
         .flatten()
@@ -490,6 +493,7 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
             notes.push(format!(
                 "Only {free:.0} GB free on the shader cache drive: keep at least 20 GB free."
             ));
+            notes.extend(roomy_drive_note(roomier_drive(drive_letter(cache_dir), &fixed_drives())));
         } else {
             notes.push(format!("{free:.0} GB free on the shader cache drive."));
         }
@@ -497,9 +501,114 @@ pub(crate) fn check_memory(facts: &Facts, cache_dir: &Path) -> Check {
     Check::new("memory", title, status, notes.join(" "))
 }
 
+/// Free space on another drive worth moving a short shader cache to (#3194).
+const ROOMY_GB: f64 = 40.0;
+
+/// The drive letter of `path` (also behind `\\?\`), upper case.
+pub(crate) fn drive_letter(path: &Path) -> Option<char> {
+    let text = path.to_str()?;
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
+/// Every local fixed drive and its free gigabytes.
+fn fixed_drives() -> Vec<(char, f64)> {
+    use windows::{Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives}, core::PCWSTR};
+    // `DRIVE_FIXED` (WindowsProgramming, a feature not otherwise needed).
+    const FIXED: u32 = 3;
+    // SAFETY: no arguments; a bit mask of the drives present.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| char::from(b'A' + bit))
+        .filter_map(|letter| {
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 drive root.
+            let fixed = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } == FIXED;
+            fixed.then(|| free_gb(Path::new(&root))).flatten().map(|gb| (letter, gb))
+        })
+        .collect()
+}
+
+/// The drive in `drives` other than `own` with the most free space, if
+/// that is at least [`ROOMY_GB`].
+pub(crate) fn roomier_drive(own: Option<char>, drives: &[(char, f64)]) -> Option<(char, f64)> {
+    drives
+        .iter()
+        .copied()
+        .filter(|&(letter, gb)| Some(letter) != own && gb >= ROOMY_GB)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Where a short shader cache could go instead.
+pub(crate) fn roomy_drive_note(drive: Option<(char, f64)>) -> Option<String> {
+    drive.map(|(letter, gb)| {
+        format!("Drive {letter}: has {gb:.0} GB free; you can pick a folder there as the Shader Cache Directory.")
+    })
+}
+
+/// The D3D12 runtime's and NVIDIA's shader caches, which Windows and the
+/// driver manage on the system drive whatever `cacheDir` says (#3194).
+const DRIVER_CACHES: [&str; 2] = ["D3DSCache", "NVIDIA\\DXCache"];
+
+/// Bytes in [`DRIVER_CACHES`] under `%LOCALAPPDATA%`; 0 if unreadable.
+pub(crate) fn driver_cache_bytes() -> u64 {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return 0;
+    };
+    let local = Path::new(&local);
+    // A bound on the entries read, so a huge cache cannot stall PC Setup.
+    let mut left = 50_000u32;
+    DRIVER_CACHES
+        .iter()
+        .map(|dir| dir_bytes(&local.join(dir), 3, &mut left))
+        .sum()
+}
+
+/// The size of the files in `dir`, `depth` levels down, reading at most
+/// `left` entries. Links are not followed.
+pub(crate) fn dir_bytes(dir: &Path, depth: u32, left: &mut u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        if *left == 0 {
+            break;
+        }
+        *left -= 1;
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() {
+            total += entry.metadata().map_or(0, |m| m.len());
+        } else if kind.is_dir() && depth > 0 {
+            total += dir_bytes(&entry.path(), depth - 1, left);
+        }
+    }
+    total
+}
+
+/// A note on [`DRIVER_CACHES`] once they hold a gigabyte or more: where
+/// the space went, for a drive that fills up.
+pub(crate) fn driver_cache_note(bytes: u64) -> Option<String> {
+    let gb = bytes as f64 / (1u64 << 30) as f64;
+    (gb >= 1.0).then(|| {
+        format!(
+            "Driver shader caches outside VODKA's cache folder: {gb:.0} GB on the system drive (D3DSCache, NVIDIA DXCache)."
+        )
+    })
+}
+
 /// Every check, for the launcher's config and the settings it read.
 pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let facts = facts();
+    let mut facts = facts();
+    facts.driver_cache_bytes = driver_cache_bytes();
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
@@ -590,6 +699,32 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_cache_drive_names_the_roomiest_other_fixed_drive() {
+        assert_eq!(drive_letter(Path::new(r"c:\Games\cache")), Some('C'));
+        assert_eq!(drive_letter(Path::new(r"\\?\E:\cache")), Some('E'));
+        assert_eq!(drive_letter(Path::new(r"\\server\share\cache")), None);
+        assert_eq!(drive_letter(Path::new("")), None);
+        let drives = [('C', 6.0), ('D', 120.0), ('E', 300.0), ('F', 39.0)];
+        assert_eq!(roomier_drive(Some('C'), &drives), Some(('E', 300.0)));
+        // The cache's own drive is never suggested, and none is too small.
+        assert_eq!(roomier_drive(Some('E'), &drives), Some(('D', 120.0)));
+        assert_eq!(roomier_drive(Some('C'), &[('C', 6.0), ('F', 39.0)]), None);
+        assert_eq!(roomier_drive(None, &[('D', 50.0)]), Some(('D', 50.0)));
+        assert_eq!(
+            roomy_drive_note(Some(('E', 299.6))).as_deref(),
+            Some("Drive E: has 300 GB free; you can pick a folder there as the Shader Cache Directory.")
+        );
+        assert_eq!(roomy_drive_note(None), None);
+    }
+
+    #[test]
+    fn fixed_drives_include_the_system_drive() {
+        let system = std::env::var("SystemDrive").ok().and_then(|d| drive_letter(Path::new(&d)));
+        let drives = fixed_drives();
+        assert!(system.is_some_and(|c| drives.iter().any(|&(l, gb)| l == c && gb >= 0.0)), "{drives:?}");
+    }
 
     #[test]
     fn free_gb_handles_verbatim_paths_missing_leaf_dirs_and_rejects_shell_metachars() {
