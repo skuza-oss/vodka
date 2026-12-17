@@ -13,6 +13,7 @@ import {
   isBinarySwitchDef,
   launchFields,
   pathFields,
+  lowVramDlaa,
   renderDimensions,
   segmentedTitleControls,
   titleSwitchOff,
@@ -409,6 +410,12 @@ function choicesFor(key: string, choices: string[]): string[] {
   return key === 'upscaler_mode' && !nativeAvailable() ? choices.filter(c => c !== 'native') : choices
 }
 
+export function dlaaMemoryHint(): string | undefined {
+  if (lowVramDlaa(state.hardware?.vramBytes, isNvidiaGpu(), settingValue('upscaler'), displayChoice('upscaler_mode'))) {
+    return 'DLAA can increase video memory pressure on this GPU. Try Quality if the game stutters.'
+  }
+}
+
 function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const def = state.definitions.get('upscaler_mode')
   disabled ||= !!state.config?.linux?.pins.upscaler_mode
@@ -442,7 +449,8 @@ function renderTitleSettingRow(def: Definition): string {
   const desc = dim.disabled && dim.offHint ? dim.offHint
     : def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
       ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
-      : friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description)
+      : (def.key === 'upscaler_mode' && !dim.disabled ? dlaaMemoryHint() : undefined)
+        ?? friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description)
 
   let controlHtml = ''
   let cellClass = 'setting-control-cell'
