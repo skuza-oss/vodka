@@ -603,6 +603,7 @@ export default {
   "Display": "Schermo",
   "Dive Underwater": "Immergiti",
   "Dives underwater while swimming (Ctrl by default).": "Ti immergi mentre nuoti (Ctrl di default).",
+  "Double Tap": "Doppio tocco",
   "Down": "Giù",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "Scarica con un clic le DLL verificate di Intel XeSS SR + Frame Gen + XeLL.",
   "Downloading": "Download in corso",

@@ -603,6 +603,7 @@ export default {
   "Display": "Ekran",
   "Dive Underwater": "Nurkowanie",
   "Dives underwater while swimming (Ctrl by default).": "Pozwala zanurkować podczas pływania (domyślnie Ctrl).",
+  "Double Tap": "Podwójne naciśnięcie",
   "Down": "W dół",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "Pobierz jednym kliknięciem zweryfikowane biblioteki DLL Intel XeSS SR + Frame Gen + XeLL.",
   "Downloading": "Pobieranie",

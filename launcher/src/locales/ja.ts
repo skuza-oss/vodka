@@ -535,6 +535,7 @@ export default {
   "Distance scale of object detail.": "物体の詳細を表示する距離の倍率。",
   "Dive Underwater": "水中に潜る",
   "Dives underwater while swimming (Ctrl by default).": "泳いでいるときに水中へ潜ります (デフォルトは Ctrl)。",
+  "Double Tap": "ダブルタップ",
   "Down": "下",
   "Downloading": "ダウンロード中",
   "Downloading VODKA v{0}…": "VODKA v{0} をダウンロードしています…",

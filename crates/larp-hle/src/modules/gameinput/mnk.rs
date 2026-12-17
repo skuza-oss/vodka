@@ -453,7 +453,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta { key: "MoveDown", aliases: &[], label: "Back / Brake (LS Down)", about: "Move backward on foot, brake/reverse in vehicles when KeyboardDriving=1.", default_text: "S" },
     ControlMeta { key: "MoveLeft", aliases: &[], label: "Strafe / Steer Left", about: "Left stick left.", default_text: "A" },
     ControlMeta { key: "MoveRight", aliases: &[], label: "Strafe / Steer Right", about: "Left stick right.", default_text: "D" },
-    ControlMeta { key: "Sprint", aliases: &[], label: "Auto-Sprint (Optional)", about: "Optional dedicated sprint key while moving (uses SprintMode: tap/holda/click/hold). Default none since A = Shift, Enter.", default_text: "none" },
+    ControlMeta { key: "Sprint", aliases: &[], label: "Auto-Sprint (Optional)", about: "Optional sprint key while moving (SprintMode tap/holda/click/hold; doubletap: double-tap it or a move key). Default none: A = Shift, Enter.", default_text: "none" },
     ControlMeta { key: "RT", aliases: &[], label: "Shoot / Right Trigger", about: "Hold O for half RT. Add Alt (RightStickMouse) outside paired prompts or in vehicles. Top-row 9/0 lower/raise. Release O to reset. Free keys only.", default_text: "Mouse1" },
     ControlMeta { key: "LT", aliases: &[], label: "Aim / Left Trigger", about: "Hold U for half LT. Add Alt (RightStickMouse) outside paired prompts or in vehicles. Top-row 7/8 lower/raise. Release U to reset. Free keys only.", default_text: "Mouse2" },
     ControlMeta { key: "A", aliases: &[], label: "Sprint / Confirm (A)", about: "Xbox A button: sprint/run, swim faster, confirm in menus (Shift + Enter by default).", default_text: "Shift, Enter" },
@@ -1656,7 +1656,9 @@ fn bound_keys_of(b: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     // The same cap names menu Confirm and on-foot A. Only direct A keys
     // work in menus, so keep movement-only sprint keys as label fallbacks.
     let mut a_keys = btn(A);
-    if !b.sprint.is_empty() && matches!(b.sprint_mode, SprintMode::TapA | SprintMode::HoldA) {
+    if !b.sprint.is_empty()
+        && matches!(b.sprint_mode, SprintMode::TapA | SprintMode::HoldA | SprintMode::DoubleTap)
+    {
         a_keys.extend_from_slice(&b.sprint);
         a_keys = dedup(a_keys);
     }
@@ -2601,8 +2603,13 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
     );
     let driving = matches!(seat, Seat::Driver | Seat::BoatDriver);
     let cinematic = driving && any_cinematic;
-    let (sprint_buttons, sprint_tap_release) =
-        lock_sprint().sample(b, held, ui == UiMode::None && !driving && seat != Seat::AircraftPilot, now);
+    // `doubletap` latches on the movement keys, which drive and fly too: only on foot,
+    // even with KeyboardDriving off or F5 (where `seat` reads `None` in a vehicle).
+    let sprint_enabled = ui == UiMode::None
+        && !driving
+        && seat != Seat::AircraftPilot
+        && (b.sprint_mode != SprintMode::DoubleTap || actual_seat == Seat::None);
+    let (sprint_buttons, sprint_tap_release) = lock_sprint().sample(b, held, sprint_enabled, now);
 
     let quick_nav = b.buttons.iter().any(|&(vk, bit)| bit == DOWN && vk != 0 && held(vk));
     let gameplay = in_world && !radial_wheel && !quick_nav
@@ -2686,6 +2693,8 @@ const SPRINT_CLICK: Duration = Duration::from_millis(120);
 /// `tap`: A pressed this long, then let go this long, over and over.
 const SPRINT_TAP_ON: Duration = Duration::from_millis(70);
 const SPRINT_TAP_OFF: Duration = Duration::from_millis(90);
+/// `doubletap`: a key pressed again within this long of its last press is a double tap.
+const SPRINT_DOUBLE_TAP: Duration = Duration::from_millis(300);
 
 /// How the optional dedicated `Sprint` key behaves while moving (`SprintMode` in bindings.ini).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2699,10 +2708,13 @@ pub(crate) enum SprintMode {
     Click,
     /// Left stick held in while moving (Standard FPS preset).
     HoldLs,
+    /// A tapped as `TapA` from a double tap of a movement key (or of a `Sprint` key) until
+    /// the player stops moving (the Default scheme's double-tap sprint, kept on Classic).
+    DoubleTap,
 }
 
 impl SprintMode {
-    pub(crate) const ALL: [Self; 4] = [Self::TapA, Self::HoldA, Self::Click, Self::HoldLs];
+    pub(crate) const ALL: [Self; 5] = [Self::TapA, Self::HoldA, Self::Click, Self::HoldLs, Self::DoubleTap];
 
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -2710,6 +2722,7 @@ impl SprintMode {
             Self::HoldLs => "hold",
             Self::TapA => "tap",
             Self::HoldA => "holda",
+            Self::DoubleTap => "doubletap",
         }
     }
 
@@ -2719,6 +2732,7 @@ impl SprintMode {
             "hold" | "holdls" => Self::HoldLs,
             "tap" | "tapa" => Self::TapA,
             "holda" => Self::HoldA,
+            "doubletap" | "double" => Self::DoubleTap,
             _ => return None,
         })
     }
@@ -2730,16 +2744,53 @@ impl SprintMode {
 struct Sprint {
     /// Since when sprint has been wanted.
     since: Option<Instant>,
+    /// `doubletap`: the movement and Sprint keys down at the last poll, a bit per virtual key.
+    down: [u64; 4],
+    /// `doubletap`: the last fresh press of one of them, and when.
+    last_press: Option<(u8, Instant)>,
+    /// `doubletap`: sprint latched by a double tap, until the player stops moving.
+    latched: bool,
 }
 
 impl Sprint {
     /// A zero mask can mean either no sprint or the release between two taps.
     fn sample(&mut self, b: &Bindings, held: impl Fn(u8) -> bool, enabled: bool, now: Instant) -> (u32, bool) {
-        let wanted = enabled
-            && b.sprint.iter().copied().any(&held)
-            && b.axes[2..6].iter().any(|vks| vks.iter().copied().any(&held));
+        let moving = enabled && b.axes[2..6].iter().any(|vks| vks.iter().copied().any(&held));
+        let wanted = if b.sprint_mode == SprintMode::DoubleTap {
+            let taps = b.axes[2..6].iter().flatten().chain(&b.sprint).copied().filter(|&vk| held(vk));
+            self.double_tap(taps, moving, now)
+        } else {
+            moving && b.sprint.iter().copied().any(&held)
+        };
         let buttons = self.step(wanted, now, b.sprint_mode);
-        (buttons, wanted && b.sprint_mode == SprintMode::TapA && buttons == 0)
+        let taps_a = matches!(b.sprint_mode, SprintMode::TapA | SprintMode::DoubleTap);
+        (buttons, wanted && taps_a && buttons == 0)
+    }
+
+    /// `doubletap`: `taps` the movement and Sprint keys held now. A second press of the same
+    /// key within `SPRINT_DOUBLE_TAP` of its last one latches sprint, kept while `moving`.
+    fn double_tap(&mut self, taps: impl Iterator<Item = u8>, moving: bool, now: Instant) -> bool {
+        let mut down = [0u64; 4];
+        for vk in taps {
+            let (word, bit) = (usize::from(vk >> 6), 1u64 << (vk & 63));
+            if down[word] & bit != 0 {
+                continue;
+            }
+            down[word] |= bit;
+            if self.down[word] & bit != 0 {
+                continue;
+            }
+            match self.last_press {
+                Some((last, at)) if last == vk && now.duration_since(at) <= SPRINT_DOUBLE_TAP => {
+                    self.latched = true;
+                    self.last_press = None;
+                }
+                _ => self.last_press = Some((vk, now)),
+            }
+        }
+        self.down = down;
+        self.latched &= moving;
+        self.latched
     }
 
     /// The pad buttons sprint presses now.
@@ -2760,7 +2811,8 @@ impl Sprint {
             }
             SprintMode::HoldLs => LEFT_STICK,
             SprintMode::HoldA => A,
-            SprintMode::TapA => {
+            // Holding A only runs (#874): a double tap sprints the way `tap` does.
+            SprintMode::TapA | SprintMode::DoubleTap => {
                 let period = (SPRINT_TAP_ON + SPRINT_TAP_OFF).as_micros();
                 if t.as_micros() % period < SPRINT_TAP_ON.as_micros() { A } else { 0 }
             }
@@ -3934,7 +3986,9 @@ mod tests {
                 .unwrap()
                 .1
         };
-        for (mode, fallback) in [("tap", true), ("holda", true), ("click", false), ("hold", false)] {
+        for (mode, fallback) in
+            [("tap", true), ("holda", true), ("click", false), ("hold", false), ("doubletap", true)]
+        {
             let bindings = |a| {
                 parse(&format!("MoveUp = W\nSprint = LShift\nSprintMode = {mode}\nA = {a}\n")).unwrap()
             };
@@ -5290,5 +5344,75 @@ mod tests {
             GameplayControls::default(),
         );
         assert_eq!(off_aim_x.buttons & X, X);
+    }
+
+    #[test]
+    fn doubletap_sprint_taps_a_after_a_double_tapped_key_until_movement_stops() {
+        assert_eq!(SprintMode::parse("doubletap"), Some(SprintMode::DoubleTap));
+        assert_eq!(SprintMode::parse("Double"), Some(SprintMode::DoubleTap));
+        assert_eq!(SprintMode::DoubleTap.as_str(), "doubletap");
+        assert!(SprintMode::ALL.contains(&SprintMode::DoubleTap));
+        let b = parse("SprintMode = doubletap\nSprint = Shift\nA = Enter\n").expect("doubletap parses");
+        assert_eq!(b.sprint_mode, SprintMode::DoubleTap);
+
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let tap = |s: &mut Sprint, keys: &[u8], moving: bool, at: u64| s.double_tap(keys.iter().copied(), moving, ms(at));
+        let mut s = Sprint::default();
+        // One press, held, does not sprint.
+        assert!(!tap(&mut s, b"W", true, 0));
+        assert!(!tap(&mut s, b"W", true, 100));
+        // W let go and pressed again within 300 ms of the first press: latched while moving.
+        assert!(!tap(&mut s, b"", false, 150));
+        assert!(tap(&mut s, b"W", true, 250));
+        assert!(tap(&mut s, b"WD", true, 2000), "kept while moving, steering included");
+        assert!(tap(&mut s, b"D", true, 2100));
+        // Stopping lets go of it; moving again walks.
+        assert!(!tap(&mut s, b"", false, 2200));
+        assert!(!tap(&mut s, b"W", true, 2300));
+        // Presses 400 ms apart, or of two different keys, are not a double tap.
+        assert!(!tap(&mut s, b"", false, 2400));
+        assert!(!tap(&mut s, b"W", true, 2700));
+        assert!(!tap(&mut s, b"", false, 2750));
+        assert!(!tap(&mut s, b"S", true, 2800));
+        // A double-tapped Sprint key (Shift) latches it as well while moving.
+        assert!(!tap(&mut s, &[b'S', 0x10], true, 3000));
+        assert!(!tap(&mut s, b"S", true, 3050));
+        assert!(tap(&mut s, &[b'S', 0x10], true, 3100));
+
+        // A double tap while not moving (standing, in a vehicle or a menu) latches nothing.
+        let mut s = Sprint::default();
+        assert!(!tap(&mut s, &[0x10], false, 0));
+        assert!(!tap(&mut s, &[], false, 50));
+        assert!(!tap(&mut s, &[0x10], false, 100));
+        assert!(!tap(&mut s, &[0x10, b'W'], true, 150));
+
+        // Latched, A is tapped as `tap` does (holding A only runs) until it lets go.
+        let mut s = Sprint::default();
+        assert_eq!(s.step(true, ms(0), SprintMode::DoubleTap), A);
+        assert_eq!(s.step(true, ms(80), SprintMode::DoubleTap), 0);
+        assert_eq!(s.step(true, ms(160), SprintMode::DoubleTap), A);
+        assert_eq!(s.step(false, ms(200), SprintMode::DoubleTap), 0);
+
+        // Through `sample`: held keys alone never sprint, a double-tapped W does, and the
+        // gaps between its taps let go of an A key it shares with Sprint, as `tap` does (#874).
+        let b = parse("MoveUp = W\nSprint = Shift\nSprintMode = doubletap\nA = Shift, Enter\n").unwrap();
+        let mut s = Sprint::default();
+        let mut poll = |keys: &[KeyState], enabled: bool, at: u64| {
+            s.sample(&b, |vk| key_held(keys, vk), enabled, ms(at))
+        };
+        let (w, shift, w_shift) = ([ks(b'W')], [ks(0xA0)], [ks(b'W'), ks(0xA0)]);
+        assert_eq!(poll(&w_shift, true, 0), (0, false));
+        assert_eq!(poll(&w_shift, true, 250), (0, false));
+        // W pressed again 400 ms later is too slow; once more within 300 ms latches.
+        assert_eq!(poll(&shift, true, 300), (0, false));
+        assert_eq!(poll(&w_shift, true, 400), (0, false));
+        assert_eq!(poll(&shift, true, 450), (0, false));
+        assert_eq!(poll(&w_shift, true, 500), (A, false));
+        assert_eq!(poll(&w_shift, true, 570), (0, true));
+        assert_eq!(poll(&w, true, 660), (A, false));
+        // Off foot (a seat, a menu, flying) drops the latch; back on foot, W only walks.
+        assert_eq!(poll(&w, false, 700), (0, false));
+        assert_eq!(poll(&w, true, 750), (0, false));
     }
 }

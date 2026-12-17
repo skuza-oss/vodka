@@ -573,6 +573,7 @@ export default {
   "Display": "العرض",
   "Dive Underwater": "الغوص",
   "Dives underwater while swimming (Ctrl by default).": "يتيح الغوص أثناء السباحة (Ctrl افتراضيًا).",
+  "Double Tap": "نقر مزدوج",
   "Down": "أسفل",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "نزّل ملفات DLL التي تم التحقق منها لتقنيات Intel XeSS SR وFrame Gen وXeLL بنقرة واحدة.",
   "Downloading": "جارٍ التنزيل",

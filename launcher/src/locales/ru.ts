@@ -616,6 +616,7 @@ export default {
   "Distance scale of object detail.": "Множитель расстояния для уровней детализации объектов.",
   "Dive Underwater": "Нырнуть",
   "Dives underwater while swimming (Ctrl by default).": "Позволяет нырнуть во время плавания (по умолчанию Ctrl).",
+  "Double Tap": "Двойное нажатие",
   "Down": "Вниз",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "Загрузите проверенные библиотеки Intel XeSS-SR, XeSS-FG и XeLL.",
   "Downloaded release archive contained no VODKA files": "В загруженном архиве нет файлов VODKA",

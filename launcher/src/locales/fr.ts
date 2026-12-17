@@ -642,6 +642,7 @@ export default {
   "Distance scale of object detail.": "Échelle de distance du détail des objets.",
   "Dive Underwater": "Plonger sous l’eau",
   "Dives underwater while swimming (Ctrl by default).": "Plonge sous l’eau en nageant (Ctrl par défaut).",
+  "Double Tap": "Double appui",
   "Down": "Bas",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "Téléchargez en un clic les DLL vérifiées Intel XeSS SR, génération d’images et XeLL.",
   "Downloading": "Téléchargement",

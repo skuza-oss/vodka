@@ -573,6 +573,7 @@ export default {
   "Display": "Ekran",
   "Dive Underwater": "Suya dal",
   "Dives underwater while swimming (Ctrl by default).": "Yüzerken suya dalmanızı sağlar (varsayılan: Ctrl).",
+  "Double Tap": "Çift dokunma",
   "Down": "Aşağı",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "Doğrulanmış Intel XeSS SR + Frame Gen + XeLL DLL dosyalarını tek tıkla indirin.",
   "Downloading": "İndiriliyor",

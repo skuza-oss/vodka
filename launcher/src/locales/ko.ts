@@ -604,6 +604,7 @@ export default {
   "Distance scale of object detail.": "사물·건물 디테일이 전환되는 거리 배율입니다.",
   "Dive Underwater": "수중 잠수",
   "Dives underwater while swimming (Ctrl by default).": "수영 중 물속으로 잠수합니다 (기본값 Ctrl).",
+  "Double Tap": "두 번 누르기",
   "Down": "아래쪽",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "검증된 Intel XeSS SR + 프레임 생성 + XeLL DLL을 한 번의 클릭으로 다운로드합니다.",
   "Downloading": "다운로드 중",

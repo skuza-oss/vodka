@@ -610,6 +610,7 @@ export default {
   "Distance scale of object detail.": "調整物體細節距離的縮放比例。",
   "Dive Underwater": "潛入水下",
   "Dives underwater while swimming (Ctrl by default).": "游泳時潛入水下（預設 Ctrl）。",
+  "Double Tap": "雙擊",
   "Down": "向下",
   "Download verified Intel XeSS SR + Frame Gen + XeLL DLLs in one click.": "一鍵下載已驗證的 Intel XeSS 超解析度、影格生成和 XeLL 的 DLL 檔案。",
   "Downloading": "正在下載",
