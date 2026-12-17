@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn ray_tracing_override_reaches_play_and_shader_preparation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut cfg = shader_config(root);
+    for (input, mode) in [
+        (Some(" off "), Some("off")),
+        (Some("OFF"), Some("off")),
+        (Some("Hardware"), Some("hardware")),
+        (Some(""), None),
+        (Some("invalid"), None),
+        (None, None),
+    ] {
+        for (prepare, kind, default) in [
+            ("fast", Kind::Shaders, None),
+            ("full", Kind::Shaders, None),
+            ("balanced", Kind::Shaders, Some("hardware")),
+            ("balanced", Kind::Play, Some("hardware")),
+        ] {
+            cfg.launch.prepare_mode = prepare.into();
+            let child = super::environment::build(&crate::platform::LaunchContext, &cfg, root, kind, None, input, true).unwrap();
+            assert_eq!(
+                child_env(&child, "LARP_RT"),
+                mode.or(default).map(std::ffi::OsStr::new),
+                "{prepare} {input:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn playtest_export_matches_full_and_play_without_writing() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
