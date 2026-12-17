@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 mod backup;
 pub(crate) mod commands;
+pub(crate) mod profiles;
 pub(crate) use backup::before_update;
 
 const IMPORT_BUSY: &str = "Stop the current operation before importing saves.";
@@ -212,9 +213,9 @@ pub struct CurrentSaves {
     label: Option<String>,
 }
 
-fn current_saves(data_dir: &Path) -> Result<CurrentSaves> {
+fn current_saves(data_dir: &Path, profile: Option<&str>) -> Result<CurrentSaves> {
     let data_dir = crate::config::data_dir(data_dir)?;
-    let path = data_dir.join(TITLE).join("saves");
+    let path = profiles::saves_root(&data_dir.join(TITLE), profile)?;
     if regular_directory(&path)? {
         fs::read_dir(&path).with_context(|| format!("Reading {}", path.display()))?;
     }
@@ -407,6 +408,8 @@ pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf>
 pub struct ImportPreview {
     source: PathBuf,
     data_dir: PathBuf,
+    #[serde(default)]
+    profile: Option<String>,
     slots: usize,
     newest: Option<u64>,
     current_newest: Option<u64>,
@@ -417,12 +420,14 @@ pub struct ImportPreview {
 fn comparison(
     source: &Path,
     data_dir: &Path,
+    profile: Option<&str>,
     incoming: &Inventory,
     current: &Inventory,
 ) -> ImportPreview {
     ImportPreview {
         source: source.to_owned(),
         data_dir: data_dir.to_owned(),
+        profile: profile.and_then(profiles::valid_profile_name).map(str::to_owned),
         slots: incoming.slots.len(),
         newest: incoming.newest,
         current_newest: current.newest,
@@ -436,8 +441,8 @@ fn comparison(
     }
 }
 
-fn preview(source: &Path, data_dir: &Path) -> Result<ImportPreview> {
-    let active = crate::config::data_dir(data_dir)?.join(TITLE).join("saves");
+fn preview(source: &Path, data_dir: &Path, profile: Option<&str>) -> Result<ImportPreview> {
+    let active = profiles::saves_root(&crate::config::data_dir(data_dir)?.join(TITLE), profile)?;
     regular_directory(&active)?;
     let incoming = inventory(&separate_source(source, data_dir)?);
     ensure!(
@@ -445,7 +450,7 @@ fn preview(source: &Path, data_dir: &Path) -> Result<ImportPreview> {
         "No story saves in {}",
         source.display()
     );
-    Ok(comparison(source, data_dir, &incoming, &inventory(&active)))
+    Ok(comparison(source, data_dir, profile, &incoming, &inventory(&active)))
 }
 
 #[derive(Debug, Serialize)]
@@ -489,11 +494,12 @@ fn keep_other_slots(
 fn import(
     source: &Path,
     data_dir: &Path,
+    profile: Option<&str>,
     confirmed: Option<&ImportPreview>,
     label: Option<&str>,
 ) -> Result<Imported> {
     let title = crate::config::data_dir(data_dir)?.join(TITLE);
-    let active = title.join("saves");
+    let active = profiles::saves_root(&title, profile)?;
     regular_directory(&active)?;
     let from = separate_source(source, data_dir)?;
     fs::create_dir_all(&title)?;
@@ -510,7 +516,7 @@ fn import(
     if let Some(expected) = confirmed {
         let current = inventory(&active);
         ensure!(
-            *expected == comparison(source, data_dir, &incoming, &current),
+            *expected == comparison(source, data_dir, profile, &incoming, &current),
             "Saves changed. Review the import again."
         );
         keep_other_slots(&current, &active, &incoming, &staged)?;
@@ -521,7 +527,7 @@ fn import(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| source.display().to_string());
-    let backup = backup::install(&staged, &title, Reason::Import(name))?;
+    let backup = backup::install(&staged, &title, profile, Reason::Import(name))?;
     let note = backup.as_ref().map_or_else(String::new, |b| {
         format!(
             " Your previous VODKA saves were kept in {}.",
@@ -537,7 +543,7 @@ fn import(
 }
 
 pub(crate) fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
-    Ok(import(source, data_dir, None, None)?.message)
+    Ok(import(source, data_dir, None, None, None)?.message)
 }
 
 fn install_or_restore(staged: &Path, to: &Path, backup: Option<&Path>, action: &str) -> Result<()> {
@@ -964,7 +970,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let title = temp.path();
         write(&title.join(LEGACY), b"original");
-        let error = backup::install(&title.join("missing"), title, Reason::Import("test".into())).unwrap_err();
+        let error = backup::install(&title.join("missing"), title, None, Reason::Import("test".into())).unwrap_err();
         assert!(error.to_string().contains("Installing the imported saves"));
         assert_unchanged(title);
     }

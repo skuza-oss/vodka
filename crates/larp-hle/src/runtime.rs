@@ -116,9 +116,26 @@ impl Title {
     }
 
     /// Where game saves live: next to persistent local storage, under the
-    /// data directory, never the cache.
+    /// data directory, never the cache. When `LARP_SAVE_PROFILE` names a
+    /// non-default profile, saves live under `save-profiles/<name>` beside
+    /// `saves` so profiles stay isolated while sharing `settings.ini` and
+    /// caches.
     pub fn saves(&self) -> PathBuf {
-        self.storage.with_file_name("saves")
+        let profile = std::env::var("LARP_SAVE_PROFILE").ok();
+        self.saves_for_profile(profile.as_deref())
+    }
+
+    /// Resolves the save directory for an optional profile name.
+    pub fn saves_for_profile(&self, profile: Option<&str>) -> PathBuf {
+        match profile.and_then(valid_save_profile) {
+            Some(name) => self.storage.with_file_name("save-profiles").join(name),
+            None => {
+                if let Some(raw) = profile.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default")) {
+                    tracing::warn!(profile = raw, "ignoring invalid LARP_SAVE_PROFILE; using default saves folder");
+                }
+                self.storage.with_file_name("saves")
+            }
+        }
     }
 
     /// The layer's settings file for the title (`crate::settings`): beside
@@ -249,6 +266,39 @@ fn set_power_throttling(mask: u32) -> bool {
         tracing::debug!(mask, %error, "could not set process power throttling");
     }
     ok != 0
+}
+
+#[path = "runtime/save_profile.rs"]
+mod save_profile;
+
+pub use save_profile::valid_save_profile;
+
+#[cfg(test)]
+#[test]
+fn save_profile_validation_and_paths() {
+    let title = Title {
+        storage: PathBuf::from(r"C:\data\7952987A\storage"),
+        ..Title::default()
+    };
+    assert_eq!(title.saves_for_profile(None), PathBuf::from(r"C:\data\7952987A\saves"));
+    assert_eq!(title.saves_for_profile(Some("")), PathBuf::from(r"C:\data\7952987A\saves"));
+    assert_eq!(title.saves_for_profile(Some("Default")), PathBuf::from(r"C:\data\7952987A\saves"));
+    assert_eq!(
+        title.saves_for_profile(Some("Hailie")),
+        PathBuf::from(r"C:\data\7952987A\save-profiles\Hailie")
+    );
+    assert_eq!(
+        title.saves_for_profile(Some("  Slot 2  ")),
+        PathBuf::from(r"C:\data\7952987A\save-profiles\Slot 2")
+    );
+    for bad in ["../evil", "a/b", r"a\b", "a:b", "CON", "nul.txt", ".", "..", "foo.", ".hidden", "a*b"] {
+        assert_eq!(valid_save_profile(bad), None, "should reject {bad:?}");
+        assert_eq!(
+            title.saves_for_profile(Some(bad)),
+            PathBuf::from(r"C:\data\7952987A\saves"),
+            "invalid profile {bad:?} must fall back to default saves"
+        );
+    }
 }
 
 #[cfg(test)]

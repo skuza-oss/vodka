@@ -33,8 +33,34 @@ fn title(data_dir: &Path) -> Result<PathBuf> {
 }
 
 #[tauri::command]
-pub(crate) async fn current_saves(data_dir: PathBuf) -> Reply<CurrentSaves> {
-    read(move || super::current_saves(&data_dir)).await
+pub(crate) async fn current_saves(
+    data_dir: PathBuf,
+    profile: Option<String>,
+) -> Reply<CurrentSaves> {
+    read(move || super::current_saves(&data_dir, profile.as_deref())).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_save_profiles(data_dir: PathBuf) -> Reply<Vec<profiles::SaveProfile>> {
+    read(move || profiles::list(&data_dir)).await
+}
+
+#[tauri::command]
+pub(crate) async fn create_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+) -> Reply<profiles::SaveProfile> {
+    change(state, SAVE_BUSY, move || profiles::create(&data_dir, &name)).await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+) -> Reply<()> {
+    change(state, SAVE_BUSY, move || profiles::delete(&data_dir, &name)).await
 }
 
 #[tauri::command]
@@ -46,9 +72,10 @@ pub(crate) async fn list_save_backups(data_dir: PathBuf) -> Reply<Vec<backup::Ba
 pub(crate) async fn backup_saves(
     state: State<'_, Launcher>,
     data_dir: PathBuf,
+    profile: Option<String>,
 ) -> Reply<backup::Backup> {
     change(state, SAVE_BUSY, move || {
-        backup::snapshot(&title(&data_dir)?, Reason::Manual)
+        backup::snapshot(&title(&data_dir)?, profile.as_deref(), Reason::Manual)
     })
     .await
 }
@@ -58,9 +85,10 @@ pub(crate) async fn restore_saves(
     state: State<'_, Launcher>,
     data_dir: PathBuf,
     backup_id: String,
+    profile: Option<String>,
 ) -> Reply<Option<String>> {
     change(state, SAVE_BUSY, move || {
-        backup::restore(&title(&data_dir)?, &backup_id)
+        backup::restore(&title(&data_dir)?, profile.as_deref(), &backup_id)
     })
     .await
 }
@@ -69,8 +97,9 @@ pub(crate) async fn restore_saves(
 pub(crate) async fn preview_save_import(
     source: PathBuf,
     data_dir: PathBuf,
+    profile: Option<String>,
 ) -> Reply<ImportPreview> {
-    read(move || preview(&source, &data_dir)).await
+    read(move || preview(&source, &data_dir, profile.as_deref())).await
 }
 
 #[tauri::command]
@@ -83,6 +112,7 @@ pub(crate) async fn import_save_slots(
         import(
             &preview.source,
             &preview.data_dir,
+            preview.profile.as_deref(),
             Some(&preview),
             label.as_deref(),
         )
@@ -104,12 +134,16 @@ pub(crate) async fn import_saves(
 }
 
 #[tauri::command]
-pub(crate) async fn open_saves_folder(data_dir: PathBuf, backup_id: Option<String>) -> Reply<()> {
+pub(crate) async fn open_saves_folder(
+    data_dir: PathBuf,
+    backup_id: Option<String>,
+    profile: Option<String>,
+) -> Reply<()> {
     read(move || {
         let title = title(&data_dir)?;
         let path = match backup_id {
             Some(id) => backup::lookup(&title, &id)?.path,
-            None => title.join("saves"),
+            None => profiles::saves_root(&title, profile.as_deref())?,
         };
         ensure!(regular_directory(&path)?, "No saves at {}", path.display());
         crate::open_directory(&path)
