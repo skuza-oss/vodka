@@ -93,6 +93,8 @@ use windows::core::Interface;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
 
+mod midframe;
+
 /// The most frames generated to one of the title's (a 4x rate).
 const MOST_GENERATED: u32 = 3;
 
@@ -1212,7 +1214,7 @@ struct Feature {
 /// One of our pictures to show.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
-    Generated(usize),
+    Generated { index: usize, injected: bool },
     Kept,
 }
 
@@ -1269,10 +1271,14 @@ struct Cadence {
     interval: Option<Duration>,
     kept: Option<Instant>,
     paired: bool,
+    injected: bool,
 }
 
 impl Cadence {
-    fn arrive(&mut self, now: Instant, focused: bool) -> Option<Duration> {
+    fn arrive(&mut self, now: Instant, focused: bool) -> Option<(Duration, bool)> {
+        // Both spacing checks for this arrival use the same local decision.
+        // Consume it even if we skip generation and never present a kept picture.
+        let injected = std::mem::take(&mut self.injected);
         if !focused {
             *self = Self::default();
             return None;
@@ -1284,12 +1290,15 @@ impl Cadence {
         }
         let sample = step.max(Duration::from_millis(4));
         self.interval = Some(self.interval.map_or(sample, |prev| (prev + sample) / 2));
-        Some(step)
+        Some((step, injected))
     }
 
-    fn permit(&self, now: Instant, caught_up: bool) -> bool {
+    fn permit(&self, now: Instant, caught_up: bool, injected: bool) -> bool {
         let Some(interval) = self.interval else { return false };
         if caught_up { return false; }
+        // CPU entry times can be adjacent even with half a frame of GPU
+        // work between the injected copy and this generated picture.
+        if injected { return true; }
         let Some(kept) = self.kept else { return true };
         let elapsed = now.saturating_duration_since(kept);
         let tolerance = interval / 4;
@@ -1350,6 +1359,7 @@ struct Presenting {
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
     /// FSR 2x queues exactly one real picture per successful generated call.
     waiting: Option<Instant>,
+    mid: Option<midframe::Pacer>,
     cadence: Cadence,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
@@ -1368,6 +1378,33 @@ static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
 
 /// Told when [`Presenting::waiting`] gains a picture.
 static WAITING: Condvar = Condvar::new();
+static BATCHES: midframe::Batches = midframe::Batches::new();
+
+#[derive(Clone, Copy)]
+enum KeptBy {
+    RealOnly,
+    Timer,
+    CatchUp,
+    Midframe,
+}
+
+/// Called with the host's submission guard released. All three claimants
+/// (worker, next present and submission thread) serialize on PRESENTING.
+pub(crate) fn graphics_submitted(host: &Host, count: usize) {
+    if !BATCHES.submitted(count) {
+        return;
+    }
+    let mut presenting = held(&PRESENTING);
+    let Some(p) = presenting.as_mut() else { return };
+    if !BATCHES.reached() || p.waiting.is_none() || p.poll_midframe() {
+        return;
+    }
+    p.waiting = None;
+    p.kept(host, KeptBy::Midframe);
+    drop(presenting);
+    WAITING.notify_one();
+}
+
 
 impl Presenting {
     fn new(owner: Generator, host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
@@ -1388,6 +1425,7 @@ impl Presenting {
             stretched: None,
             retiring: Vec::new(),
             waiting: None,
+            mid: None,
             cadence: Cadence::default(),
             earlier: None,
             anew: true,
@@ -1513,7 +1551,7 @@ impl Presenting {
         let Some(pictures) = self.pictures.clone() else { return Show::NotSubmitted };
         let source = match shown {
             Shown::Kept => &pictures.kept,
-            Shown::Generated(i) => &pictures.generated[i],
+            Shown::Generated { index, .. } => &pictures.generated[index],
         };
         // SAFETY: our swap chain.
         let back = unsafe {
@@ -1558,7 +1596,10 @@ impl Presenting {
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
-        }, |cadence| shown == Shown::Kept || cadence.permit(Instant::now(), false));
+        }, |cadence| match shown {
+            Shown::Kept => true,
+            Shown::Generated { injected, .. } => cadence.permit(Instant::now(), false, injected),
+        });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
@@ -1574,7 +1615,7 @@ impl Presenting {
         let returned = Instant::now();
         crate::host::presented(hr);
         ATTEMPTS.fetch_add(1, Relaxed);
-        if hr.0 == 0 && matches!(shown, Shown::Generated(_)) {
+        if hr.0 == 0 && matches!(shown, Shown::Generated { .. }) {
             GENERATED_PRESENTED.fetch_add(1, Relaxed);
         }
         match hr.0 {
@@ -1586,7 +1627,24 @@ impl Presenting {
         Show::Called { entered, returned, hr: hr.0 }
     }
 
+    fn poll_midframe(&mut self) -> bool {
+        if !self.mid.as_ref().is_some_and(midframe::Pacer::observing) {
+            return false;
+        }
+        let done = self.reap();
+        if let Some(mid) = &mut self.mid && mid.observe(done, Instant::now()) {
+            BATCHES.arm(0);
+            return true;
+        }
+        false
+    }
+
     fn cut(&mut self) {
+        self.cadence.injected = false;
+        if let Some(mid) = &mut self.mid {
+            BATCHES.arm(0);
+            mid.interrupt();
+        }
         self.earlier = None;
         self.anew = true;
     }
@@ -1603,14 +1661,27 @@ impl Presenting {
         if let Some(at) = self.cadence.earliest_real() {
             wait_for_picture(at);
         }
-        self.kept(host, false)
+        self.kept(host, KeptBy::RealOnly)
     }
 
-    fn kept(&mut self, host: &Host, paired: bool) -> bool {
+    fn kept(&mut self, host: &Host, by: KeptBy) -> bool {
+        let paired = !matches!(by, KeptBy::RealOnly);
+        let injected = matches!(by, KeptBy::Midframe);
+        self.cadence.injected = false;
+        if let Some(mid) = &mut self.mid {
+            BATCHES.arm(0);
+            if !injected {
+                mid.interrupt();
+            }
+        }
         match deliver_kept(paired, || self.show(host, Shown::Kept)) {
             Show::Called { entered, hr, .. } => {
                 self.cadence.kept = Some(entered);
                 self.cadence.paired = paired && hr == 0;
+                if injected && hr == 0 && let Some(mid) = &mut self.mid {
+                    mid.injected(self.sent);
+                    self.cadence.injected = true;
+                }
                 self.kept_failures = if hr < 0 { self.kept_failures.saturating_add(1) } else { 0 };
                 if self.kept_failures >= FAILURES_TO_GIVE_UP {
                     give_up(Generator::Fsr, format_args!("repeated real Present failures ({hr})"));
@@ -1633,7 +1704,7 @@ impl Presenting {
         }
     }
 
-    // Both claimants hold PRESENTING through the deadline and DXGI call.
+    // The title holds PRESENTING through the deadline and DXGI call.
     fn catch_up(&mut self, host: &Host) -> bool {
         let Some(due) = self.waiting else { return false };
         self.reap();
@@ -1641,7 +1712,7 @@ impl Presenting {
         wait_for_picture(due);
         LATE.fetch_add(1, Relaxed);
         tracing::trace!(?due, wake = ?Instant::now(), "FSR kept picture claimed by title");
-        self.kept(host, true);
+        self.kept(host, KeptBy::CatchUp);
         true
     }
 
@@ -1842,7 +1913,9 @@ fn switch(
         if let Some(p) = presenting.as_mut() {
             // Show the last frame's own picture before the caller presents this one.
             p.catch_up(host);
+            p.mid = None;
         }
+        BATCHES.set_active(false);
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
         invalidate_inputs(true);
@@ -1872,6 +1945,15 @@ fn switch(
         }
     }
     invalidate_inputs(true);
+    // Keep the existing defaults until matched hardware runs are available.
+    let midframe = generator == Generator::Fsr && wanted == 1 && crate::vendor::policy().fsr_midframe;
+    if let Some(p) = presenting.as_mut() {
+        p.mid = midframe.then(midframe::Pacer::new);
+        BATCHES.set_active(midframe);
+        if midframe {
+            tracing::info!("FSR 2x: GPU midpoint pacing enabled (LARP_FG_MIDFRAME)");
+        }
+    }
     GENERATED_EACH.store(wanted, Relaxed);
     RUNNING.store(generator.index() as u32 + 1, Relaxed);
     tracing::info!(
@@ -1951,6 +2033,9 @@ pub(crate) fn present(
     }
     let Some(p) = presenting.as_mut() else { return false };
     let caught_up = p.catch_up(host);
+    // Count each title frame separately, including real-only and warm-up
+    // frames, so skipped generations cannot inflate the next threshold.
+    let lists = p.mid.as_ref().map_or(0, |_| BATCHES.begin_frame());
     if !caught_up {
         p.reap();
     }
@@ -1978,7 +2063,7 @@ pub(crate) fn present(
     if plain {
         return aside(p, &STEPPED_ASIDE);
     }
-    let Some(step) = step else {
+    let Some((step, injected)) = step else {
         tracing::trace!("FSR warm-up or discontinuity, presenting real frame");
         p.cut();
         return false;
@@ -2149,11 +2234,11 @@ pub(crate) fn present(
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     debug_assert_eq!(each, 1);
-    if !p.cadence.permit(Instant::now(), caught_up) {
+    if !p.cadence.permit(Instant::now(), caught_up, injected) {
         DROPPED.fetch_add(1, Relaxed);
         return p.real_only(host, if caught_up { "catch-up" } else { "spacing" });
     }
-    let first = p.show(host, Shown::Generated(0));
+    let first = p.show(host, Shown::Generated { index: 0, injected });
     let Some(due) = p.cadence.interval.and_then(|interval| first.due(interval)) else {
         DROPPED.fetch_add(1, Relaxed);
         p.cut();
@@ -2170,6 +2255,15 @@ pub(crate) fn present(
         tracing::trace!(?due, ?returned, already_due = returned >= due, "FSR kept deadline");
     }
     p.waiting = Some(due);
+    if let Some(mid) = &mut p.mid && let Show::Called { entered, .. } = first {
+        let target = mid.target(lists, each);
+        if target != 0 {
+            mid.start(p.sent, entered, due);
+            BATCHES.arm(target);
+        } else {
+            mid.interrupt();
+        }
+    }
     drop(presenting);
     WAITING.notify_one();
     true
@@ -2742,13 +2836,21 @@ fn pacer(host: &'static Host) {
     crate::host::frame_thread();
     let mut presenting = held(&PRESENTING);
     loop {
-        let due = presenting.as_ref().and_then(|p| p.waiting);
+        if let Some(p) = presenting.as_mut() {
+            p.poll_midframe();
+        }
+        let observing = presenting.as_ref().and_then(|p| p.mid.as_ref()).is_some_and(midframe::Pacer::observing);
+        let due = presenting.as_ref().and_then(|p| {
+            p.waiting.map(|due| p.mid.as_ref().map_or(due, |mid| mid.deadline(due)))
+        });
         presenting = match due {
+            None if observing => WAITING.wait_timeout(presenting, midframe::POLL).unwrap_or_else(|e| e.into_inner()).0,
             None => WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner()),
             Some(at) => {
                 let now = Instant::now();
                 if at > now {
-                    let guard = WAITING.wait_timeout(presenting, at - now).unwrap_or_else(|e| e.into_inner()).0;
+                    let wait = if observing { (at - now).min(midframe::POLL) } else { at - now };
+                    let guard = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
                     tracing::trace!(due = ?at, wake_and_reacquire = ?Instant::now(), "FSR pacer");
                     guard
                 } else {
@@ -2759,7 +2861,7 @@ fn pacer(host: &'static Host) {
                         p.reap();
                         p.waiting = None;
                         tracing::trace!(due = ?at, late_us = (now - at).as_micros() as u64, "FSR worker kept picture");
-                        p.kept(host, true);
+                        p.kept(host, KeptBy::Timer);
                     }
                     presenting
                 }
@@ -2951,6 +3053,43 @@ mod tests {
     }
 
     #[test]
+    fn midframe_injection_bypasses_both_spacing_checks_for_one_arrival_only() {
+        use super::{Cadence, Duration, Instant};
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut c = Cadence::default();
+        assert_eq!(c.arrive(now, true), None);
+        let entry = now + ms(20);
+        c.kept = Some(entry);
+        c.paired = true;
+        c.injected = true;
+        let (step, injected) = c.arrive(entry, true).unwrap();
+        assert_eq!(step, ms(20));
+        assert!(injected && !c.injected);
+        assert!(c.permit(entry, false, injected));
+        assert!(c.permit(entry + ms(1), false, injected));
+        assert!(!c.permit(entry, true, injected));
+
+        // No kept() or cut() between arrivals. CPU spacing applies again.
+        let next = entry + ms(20);
+        let (_, injected) = c.arrive(next, true).unwrap();
+        assert!(!injected);
+        assert!(!c.permit(next, false, injected));
+    }
+
+    #[test]
+    fn midframe_injection_does_not_survive_focus_loss_or_a_stall() {
+        use super::{Cadence, Duration, Instant};
+        let now = Instant::now();
+        for (elapsed, focused) in [(20, false), (101, true)] {
+            let mut c = Cadence { arrival: Some(now), injected: true, ..Default::default() };
+            assert_eq!(c.arrive(now + Duration::from_millis(elapsed), focused), None);
+            assert!(!c.injected);
+            assert!(!c.permit(now, false, false));
+        }
+    }
+
+    #[test]
     fn pair_deadline_is_relative_to_actual_entry_even_when_present_blocks() {
         use super::{Cadence, Duration, Instant, Show};
         let us = Duration::from_micros;
@@ -2959,10 +3098,10 @@ mod tests {
             for prep in [0, 6000, 9000] {
                 let mut cadence = Cadence::default();
                 assert_eq!(cadence.arrive(t, true), None);
-                assert!(!cadence.permit(t, false));
+                assert!(!cadence.permit(t, false, false));
                 let entry = t + us(period + prep);
-                assert_eq!(cadence.arrive(t + us(period), true), Some(us(period)));
-                assert!(cadence.permit(entry, false));
+                assert_eq!(cadence.arrive(t + us(period), true), Some((us(period), false)));
+                assert!(cadence.permit(entry, false, false));
                 for block in [0, period / 2, period / 2 + 2000] {
                     let show = Show::Called { entered: entry, returned: entry + us(block), hr: 0 };
                     let due = show.due(us(period)).unwrap();
@@ -2971,10 +3110,10 @@ mod tests {
                     assert_eq!(due.saturating_duration_since(entry + us(block)), us((period / 2).saturating_sub(block)));
                     cadence.kept = Some(due);
                     cadence.paired = true;
-                    assert!(!cadence.permit(due, false));
-                    assert!(!cadence.permit(due + us(period / 2), true));
-                    assert!(cadence.permit(entry + us(period), false));
-                    assert!(!cadence.permit(due + us(period), false));
+                    assert!(!cadence.permit(due, false, false));
+                    assert!(!cadence.permit(due + us(period / 2), true, false));
+                    assert!(cadence.permit(entry + us(period), false, false));
+                    assert!(!cadence.permit(due + us(period), false, false));
                 }
             }
         }
@@ -2987,16 +3126,16 @@ mod tests {
         let t = Instant::now();
         let ms = Duration::from_millis;
         assert_eq!(c.arrive(t, true), None);
-        assert_eq!(c.arrive(t + ms(20), true), Some(ms(20)));
-        assert_eq!(c.arrive(t + ms(50), true), Some(ms(30)));
+        assert_eq!(c.arrive(t + ms(20), true), Some((ms(20), false)));
+        assert_eq!(c.arrive(t + ms(50), true), Some((ms(30), false)));
         assert_eq!(c.interval, Some(ms(25)));
         assert_eq!(c.arrive(t + ms(151), true), None);
         assert_eq!(c.interval, None);
-        assert_eq!(c.arrive(t + ms(152), true), Some(ms(1)));
+        assert_eq!(c.arrive(t + ms(152), true), Some((ms(1), false)));
         assert_eq!(c.interval, Some(ms(4)));
         assert_eq!(c.arrive(t + ms(153), false), None);
         assert_eq!(c.arrive(t + ms(200), true), None);
-        assert_eq!(c.arrive(t + ms(216), true), Some(ms(16)));
+        assert_eq!(c.arrive(t + ms(216), true), Some((ms(16), false)));
         assert_eq!(c.interval, Some(ms(16)));
     }
 
