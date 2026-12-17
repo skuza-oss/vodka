@@ -2067,6 +2067,21 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 list.hold(Box::new(feature));
                 evaluated_reset = result.map_err(crate::rr::eval_failed).ok();
                 if evaluated_reset.is_some() {
+                    // Report what the first successful RR evaluation actually
+                    // received, including optional inputs from outside the G-buffer.
+                    static RR_INPUTS: std::sync::Once = std::sync::Once::new();
+                    RR_INPUTS.call_once(|| {
+                        tracing::info!(
+                            world_to_view = wtv.is_some(),
+                            view_to_clip = vtc.is_some(),
+                            specular_hit_distance = guides.hit.is_some(),
+                            specular_motion_vectors = guides.specular_mv.is_some(),
+                            reactive_mask = rr_reactive.is_some(),
+                            packed = guides.packed,
+                            converted = guides.converted,
+                            "DLSS: first successful Ray Reconstruction inputs"
+                        );
+                    });
                     let keep = keep_sr_with_rr();
                     if keep != Some(true) && release_idle(&ctx.feature, |idle| {
                         idle.after_rr(dispatch, keep, Instant::now(), &SR_BACKOFF, || {
