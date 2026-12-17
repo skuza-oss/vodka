@@ -297,6 +297,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::FirstPersonFov
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
+        | Target::NeuralRenderingStrength
+        | Target::NeuralRenderingTone
+        | Target::NeuralRenderingNetwork
         | Target::RainFix
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
@@ -344,8 +347,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Sharpener => larp_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
-        Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRendering => {
+            larp_gpu::dlss::nr::ask_backend(value == Some(2.0));
+            larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0))
+        }
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
+        Target::NeuralRenderingStrength => larp_gpu::dlss::nr::ask_strength(value),
+        Target::NeuralRenderingTone => larp_gpu::dlss::nr::ask_tone(value),
+        Target::NeuralRenderingNetwork => larp_gpu::dlss::nr::ask_network(value == Some(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
@@ -404,7 +413,11 @@ fn ours_status(def: &Setting) -> String {
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
-        Target::NeuralRendering | Target::NeuralRenderingScale => larp_gpu::dlss::nr::status(),
+        Target::NeuralRendering
+        | Target::NeuralRenderingScale
+        | Target::NeuralRenderingStrength
+        | Target::NeuralRenderingTone
+        | Target::NeuralRenderingNetwork => larp_gpu::dlss::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
@@ -828,6 +841,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingTone
+            | Target::NeuralRenderingNetwork
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -874,6 +890,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingStrength
+            | Target::NeuralRenderingTone
+            | Target::NeuralRenderingNetwork
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -2096,6 +2115,8 @@ mod tests {
         assert_eq!(parse(def, "default"), Some(None));
         assert_eq!(parse(def, "off"), Some(Some(0)));
         assert_eq!(parse(def, "on"), Some(Some(1)));
+        assert_eq!(parse(def, "amd"), Some(Some(2)));
+        assert_eq!(def.choices[2].value, 2.0, "the AMD backend's value");
         assert_eq!(parse(def, "unknown"), None);
     }
 

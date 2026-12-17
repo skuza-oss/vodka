@@ -523,6 +523,9 @@ export const upscalingTabFields: string[] = [
   'ray_reconstruction',
   'neural_rendering',
   'neural_rendering_scale',
+  'neural_rendering_strength',
+  'neural_rendering_tone',
+  'neural_rendering_network',
   'upscaler_sharpening',
   'frame_generation',
   'frame_generator',
@@ -574,8 +577,11 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: '',
   upscaler_mode: 'Auto selects Quality on Series S and Performance on Series X.',
   ray_reconstruction: 'Uses DLSS to reduce noise in reflections and lighting.',
-  neural_rendering: 'Experimental DLSS 5 lighting and detail, off by default. Requires native Windows, a current driver and an active upscaler. Get Runtimes under System. RTX 50 uses NVIDIA-signed dlss/nvngx_dlssnr.dll. RTX 20/30/40 uses unsigned openNR dlss-nr-compat/nvngx_dlssnr.dll, verified by SHA-256. Reduces FPS and uses more VRAM.',
+  neural_rendering: 'Experimental DLSS 5 lighting and detail, off by default. Requires native Windows, a current driver and an active upscaler. Get Runtimes under System. RTX 50 uses NVIDIA-signed dlss/nvngx_dlssnr.dll. RTX 20/30/40 uses unsigned openNR dlss-nr-compat/nvngx_dlssnr.dll, verified by SHA-256. AMD runs DLSSNR-AMD on a Radeon RX 9000 under Proton (GE-Proton or Proton Experimental) from dlss-nr-amd beside vodka.exe, with model files made from your own nvngx_dlssnr.dll. Reduces FPS and uses more VRAM.',
   neural_rendering_scale: 'At 25%, the model processes fewer pixels, but lighting and fine detail may look softer. Display resolution stays the same.',
+  neural_rendering_strength: 'How much of the model\'s picture replaces the original. Lower keeps more of the game\'s own look. Applies at once.',
+  neural_rendering_tone: 'Lets the model also adjust local contrast and lighting. Off keeps the game\'s tone mapping. Applies at once.',
+  neural_rendering_network: 'AMD only. Small is faster. Large needs CC_SILVER_AARDWOLD.bin in dlss-nr-amd and costs more GPU time. Restart to switch.',
   upscaler_sharpening: '',
   upscaler_sharpener: 'RCAS reduces halos. CAS brings out fine detail.',
   frame_generation: 'Adds extra frames for smoother motion.',
@@ -631,7 +637,6 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   hdr: 'default',
   first_person: 'off',
   ray_reconstruction: 'off',
-  neural_rendering: 'off',
   frame_warp: 'off',
 }
 
@@ -672,11 +677,32 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'fsr', label: 'FSR' },
     { value: 'xess', label: 'XeSS' },
   ],
+  // `amd` runs DLSSNR-AMD (Radeon RX 9000 under Proton) in place of NVIDIA's NGX.
+  neural_rendering: [
+    { value: 'off', label: 'Off', matches: ['default', 'off'] },
+    { value: 'on', label: 'On' },
+    { value: 'amd', label: 'AMD' },
+  ],
   neural_rendering_scale: [
     { value: 'default', label: '100%', matches: ['default', '100%'] },
     { value: '75%', label: '75%' },
     { value: '50%', label: '50%' },
     { value: '25%', label: '25%' },
+  ],
+  neural_rendering_strength: [
+    { value: 'default', label: '100%', matches: ['default', '100%'] },
+    { value: '75%', label: '75%' },
+    { value: '50%', label: '50%' },
+    { value: '25%', label: '25%' },
+  ],
+  neural_rendering_tone: [
+    { value: 'default', label: 'Off', matches: ['default', 'off'] },
+    { value: 'half', label: 'Half' },
+    { value: 'full', label: 'Full' },
+  ],
+  neural_rendering_network: [
+    { value: 'default', label: 'Small', matches: ['default', 'small'] },
+    { value: 'large', label: 'Large' },
   ],
   upscaler_sharpener: [
     { value: 'default', label: 'RCAS', matches: ['default', 'rcas'] },

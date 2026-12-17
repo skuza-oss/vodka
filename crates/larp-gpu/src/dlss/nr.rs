@@ -266,6 +266,48 @@ pub fn asked() -> bool {
     EPOCH.load(Relaxed) != 0
 }
 
+/// `neural_rendering = amd`: DLSSNR-AMD's core in place of NVIDIA's NGX
+/// ([`runtime`]). Read once, at the first runtime check of a run.
+static ASKED_AMD: AtomicBool = AtomicBool::new(false);
+
+pub fn ask_backend(amd: bool) {
+    ASKED_AMD.store(amd, Relaxed);
+}
+
+pub(crate) fn amd_asked() -> bool {
+    ASKED_AMD.load(Relaxed)
+}
+
+// The model's tuning from settings.ini and F10: given again at every
+// evaluation, so an edit applies from the next frame.
+static ASKED_STRENGTH: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static ASKED_TONE: AtomicU32 = AtomicU32::new(0.0_f32.to_bits());
+/// `neural_rendering_network = large`: DLSSNR-AMD's CC_SILVER_AARDWOLD.
+static ASKED_LARGE: AtomicBool = AtomicBool::new(false);
+
+fn unit(value: Option<f64>, default: f32) -> u32 {
+    value
+        .filter(|v| v.is_finite())
+        .map_or(default, |v| (v as f32).clamp(0.0, 1.0))
+        .to_bits()
+}
+
+pub fn ask_strength(value: Option<f64>) {
+    ASKED_STRENGTH.store(unit(value, 1.0), Relaxed);
+}
+
+pub fn ask_tone(value: Option<f64>) {
+    ASKED_TONE.store(unit(value, 0.0), Relaxed);
+}
+
+pub fn ask_network(large: bool) {
+    ASKED_LARGE.store(large, Relaxed);
+}
+
+pub(crate) fn large_network_asked() -> bool {
+    ASKED_LARGE.load(Relaxed)
+}
+
 /// The dispatch path only needs an atomic read. Never verify a DLL or ask
 /// the driver from a dispatch, a settings query or offline preparation.
 pub(crate) fn epoch() -> u64 {
@@ -365,6 +407,14 @@ impl Tuning {
         auto_mask: true,
     };
 
+    fn asked() -> Tuning {
+        Tuning {
+            intensity: f32::from_bits(ASKED_STRENGTH.load(Relaxed)),
+            local_tone: f32::from_bits(ASKED_TONE.load(Relaxed)),
+            ..Tuning::DEFAULT
+        }
+    }
+
     /// Read by the model when the feature is made, and given again at
     /// every evaluation.
     fn set(&self, map: &Map) {
@@ -418,6 +468,49 @@ pub fn status() -> String {
         text.push_str(&format!(" Pending {}.", scale_name(requested)));
     }
     text
+}
+
+/// The F9 panel's NR row: its value, and whether NR is running (else the
+/// value says what it waits for). None while NR is not asked for.
+pub(crate) fn overlay() -> Option<(String, bool)> {
+    if !asked() {
+        return None;
+    }
+    if GIVEN_UP.get().is_some() {
+        return Some(("off, see F10".into(), false));
+    }
+    if let Some(why) = paused_row(PAUSE.load(Relaxed)) {
+        return Some((why.into(), false));
+    }
+    if !crate::dlss::on() {
+        return Some(("needs an upscaler".into(), false));
+    }
+    if amd_asked() {
+        return Some(match runtime::amd_status() {
+            Some(s) if s.running => (format!("{:.1} ms {}", s.gpu_ms, s.network), true),
+            Some(s) if s.building && s.progress > 0.0 => {
+                (format!("building {} {:.0}%", s.network, s.progress * 100.0), false)
+            }
+            Some(s) if s.building => (format!("building {}", s.network), false),
+            Some(_) => ("passing through".into(), false),
+            None => ("starting".into(), false),
+        });
+    }
+    let applied = f32::from_bits(ACTIVE_SCALE.load(Relaxed));
+    Some(if applied == 0.0 {
+        ("waiting for guides".into(), false)
+    } else {
+        (format!("on at {:.0}%", applied.min(1.0) * 100.0), true)
+    })
+}
+
+/// The F9 NR row while NR is paused, as F10's `status()` reports it.
+fn paused_row(reason: u32) -> Option<&'static str> {
+    match reason {
+        MEMORY => Some("paused, low VRAM"),
+        DIRECT => Some("paused, see F10"),
+        _ => None,
+    }
 }
 
 fn scale_name(scale: f32) -> String {
@@ -1457,7 +1550,7 @@ fn evaluate(
             Err(why) => return give_up(why),
         }
     }
-    let tuning = Tuning::DEFAULT;
+    let tuning = Tuning::asked();
     let work = work_size(size, applied);
     let made = Made {
         size,
@@ -2099,6 +2192,17 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("neural rendering's shader failed to compile: {e}"));
         assert!(code.len() > 64, "bytecode unexpectedly tiny");
+    }
+
+    #[test]
+    fn the_f9_row_names_each_pause() {
+        assert_eq!(paused_row(0), None);
+        for reason in [MEMORY, DIRECT] {
+            let row = paused_row(reason).expect("a pause has a row");
+            // The 30-column panel leaves room for "NR" and a gap.
+            assert!(row.starts_with("paused") && row.len() <= 26, "{row}");
+        }
+        assert_ne!(paused_row(MEMORY), paused_row(DIRECT));
     }
 
     #[test]

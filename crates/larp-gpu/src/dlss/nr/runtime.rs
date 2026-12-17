@@ -1,4 +1,6 @@
 //! Local, opt-in model discovery and ownership for both Feature 18 backends.
+mod amd;
+pub(crate) use amd::status as amd_status;
 mod caller;
 mod digest;
 mod direct;
@@ -28,11 +30,14 @@ const BAD_HASH: &str = "Invalid openNR DLL. Reinstall via Get Runtimes";
 pub(super) const UPDATE: &str = "Update the NVIDIA driver to 610.88 or newer";
 pub(super) const OUT_OF_DATE: u32 = 0xBAD0_000C;
 const MIN_DRIVER: u32 = 61088;
+const NOT_ELIGIBLE: &str = "Requires an eligible NVIDIA RTX GPU on native Windows";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Card {
     Legacy,
     Blackwell,
+    /// Radeon RX 9000 under Proton (`amd::amd_card`), DLSSNR route only.
+    Radeon,
 }
 
 // Keep in sync with neuralRenderingGpu in launcher/src/render.ts. Workstation
@@ -121,7 +126,14 @@ fn drive_letter(path: &Path) -> Option<u8> {
 
 // Reject UNC, network drives, SUBST aliases and ambiguous relative locations
 // before walking any directories. NGX's global search policy is unchanged.
+#[cfg(test)]
 fn local(path: &Path) -> bool {
+    local_on(path, false)
+}
+
+// Wine names a drive's device by its Unix mount, never `\Device\X`, so the
+// Proton-only route skips that one check and keeps the rest.
+fn local_on(path: &Path, wine: bool) -> bool {
     let Some(drive) = drive_letter(path) else {
         return false;
     };
@@ -147,9 +159,10 @@ fn local(path: &Path) -> bool {
         .next()
         .unwrap_or_default();
     let device = String::from_utf16_lossy(first);
-    if !device
-        .strip_prefix(r"\Device\")
-        .is_some_and(|s| !s.is_empty() && !s.contains('\\'))
+    if !wine
+        && !device
+            .strip_prefix(r"\Device\")
+            .is_some_and(|s| !s.is_empty() && !s.contains('\\'))
     {
         return false;
     }
@@ -165,19 +178,42 @@ struct LocalCopy {
     model: File,
 }
 
+#[cfg(test)]
 fn check_component(
     attributes: u32,
     is_directory: bool,
     directory: bool,
 ) -> Result<(), &'static str> {
+    check_component_on(attributes, is_directory, directory, false)
+}
+
+// Wine marks every Unix mount point (the root, a separate /home) as a mount-point
+// reparse directory and shows Unix symlinks as plain entries, so the flag
+// says nothing there. The Proton-only route accepts it on directories;
+// the core and model files are hash-checked on their pinned handles.
+fn check_component_on(
+    attributes: u32,
+    is_directory: bool,
+    directory: bool,
+    wine: bool,
+) -> Result<(), &'static str> {
     const REPARSE_POINT: u32 = 0x400;
-    if attributes & REPARSE_POINT != 0 || is_directory != directory {
+    let reparse = attributes & REPARSE_POINT != 0 && !(wine && directory);
+    if reparse || is_directory != directory {
         return Err(NOT_LOCAL);
     }
     Ok(())
 }
 
 fn open_component(path: &Path, directory: bool) -> Result<Option<File>, &'static str> {
+    open_component_on(path, directory, false)
+}
+
+fn open_component_on(
+    path: &Path,
+    directory: bool,
+    wine: bool,
+) -> Result<Option<File>, &'static str> {
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let mut options = OpenOptions::new();
@@ -196,7 +232,14 @@ fn open_component(path: &Path, directory: bool) -> Result<Option<File>, &'static
         Err(_) => return Err(UNVERIFIED),
     };
     let metadata = file.metadata().map_err(|_| UNVERIFIED)?;
-    check_component(metadata.file_attributes(), metadata.is_dir(), directory)?;
+    // std calls a mount point a symlink, never a directory: on Wine read
+    // FILE_ATTRIBUTE_DIRECTORY itself, so a mount point stays a directory.
+    let is_directory = if wine {
+        metadata.file_attributes() & 0x10 != 0
+    } else {
+        metadata.is_dir()
+    };
+    check_component_on(metadata.file_attributes(), is_directory, directory, wine)?;
     Ok(Some(file))
 }
 
@@ -247,10 +290,14 @@ fn file_id(file: &File) -> Result<[u64; 3], &'static str> {
 }
 
 fn same_location(path: &Path, resolved: &Path) -> bool {
+    same_location_on(path, resolved, false)
+}
+
+fn same_location_on(path: &Path, resolved: &Path, wine: bool) -> bool {
     // The handle uses a verbatim drive prefix even for an ordinary DOS
     // path. Compare the drive and each component, preserving non-UTF8 names.
     let name = |c: Component<'_>| c.as_os_str().to_ascii_lowercase();
-    local(resolved)
+    local_on(resolved, wine)
         && drive_letter(resolved) == drive_letter(path)
         && resolved
             .components()
@@ -260,23 +307,27 @@ fn same_location(path: &Path, resolved: &Path) -> bool {
 }
 
 fn local_copy(dir: &Path) -> Result<Option<LocalCopy>, &'static str> {
-    if !local(dir) {
+    local_copy_named(dir, RUNTIME, false)
+}
+
+fn local_copy_named(dir: &Path, name: &str, wine: bool) -> Result<Option<LocalCopy>, &'static str> {
+    if !local_on(dir, wine) {
         return Err(NOT_LOCAL);
     }
     // OPEN_REPARSE_POINT protects only the last component of an open.
     // Walk outwards from the drive root, never opening a child of a link.
     let mut parents = Vec::new();
     for parent in dir.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        let Some(handle) = open_component(parent, true)? else {
+        let Some(handle) = open_component_on(parent, true, wine)? else {
             return Ok(None);
         };
         parents.push(handle);
     }
-    let path = dir.join(RUNTIME);
+    let path = dir.join(name);
     let Some(model) = open_component(&path, false)? else {
         return Ok(None);
     };
-    if !same_location(&path, &resolved_path(&model)?) {
+    if !same_location_on(&path, &resolved_path(&model)?, wine) {
         return Err(NOT_LOCAL);
     }
     Ok(Some(LocalCopy {
@@ -361,6 +412,8 @@ impl Capabilities {
 enum Route {
     SignedNgx,
     OpenNrDirect,
+    /// The Proton-only DLSSNR core; chosen in `discover`, never by `select`.
+    AmdVk,
 }
 
 fn select(
@@ -478,7 +531,9 @@ struct Selection {
     evidence: Evidence,
     _signed: Vec<LocalCopy>,
     compat: Option<Compatibility>,
-    ngx: &'static Ngx,
+    /// None only on the Proton-only DLSSNR route, which never touches NGX.
+    ngx: Option<&'static Ngx>,
+    amd: Option<amd::Install>,
 }
 
 // Mirror dlss::prepare: NGX searches the program folder first, then the
@@ -508,8 +563,24 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
     let model = String::from_utf16_lossy(&desc.Description)
         .trim_end_matches('\0')
         .to_owned();
+    if super::amd_asked() {
+        // `neural_rendering = amd` only. Every NGX check below stays as it is.
+        let install = amd::discover(host, &desc)?;
+        return Ok(Selection {
+            evidence: Evidence {
+                model,
+                card: Card::Radeon,
+                driver: None,
+                route: Route::AmdVk,
+            },
+            _signed: Vec::new(),
+            compat: None,
+            ngx: None,
+            amd: Some(install),
+        });
+    }
     let card = card(Vendor::from(desc.VendorId), crate::host::on_wine(), &model)
-        .ok_or("Requires an eligible NVIDIA RTX GPU on native Windows")?;
+        .ok_or_else(|| amd::refusal(&desc, NOT_ELIGIBLE))?;
     let ngx = crate::dlss::ngx().ok_or(NO_NGX)?;
     let exe = std::env::current_exe().map_err(|_| "Cannot locate the program folder")?;
     let program = exe.parent().ok_or("Cannot locate the program folder")?;
@@ -528,7 +599,7 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
     let caps = Parameters::new(ngx)?.probe();
     let route = select(card, !copies.is_empty(), driver, caps)?;
     let compat = match route {
-        Route::SignedNgx => None,
+        Route::SignedNgx | Route::AmdVk => None,
         Route::OpenNrDirect => Some(compatibility(program)?),
     };
     tracing::info!(?route, ?driver, "DLSS neural rendering: selected runtime");
@@ -541,7 +612,8 @@ fn discover(host: &Host) -> Result<Selection, &'static str> {
         },
         _signed: copies,
         compat,
-        ngx,
+        ngx: Some(ngx),
+        amd: None,
     })
 }
 
@@ -567,15 +639,17 @@ pub(super) struct Calls {
 
 // Keep the owner inside the direct variant. A test can exercise the same
 // retirement path with a drop recorder in place of the loaded module.
-pub(super) enum Backend<Owner = direct::Session> {
+pub(super) enum Backend<Owner = direct::Session, Core = amd::Session> {
     SignedNgx(Calls),
     OpenNrDirect(Calls, Owner),
+    /// The DLSSNR core under Proton. No caller alias: it has no caller check.
+    AmdVk(Calls, Core),
 }
 
-impl<Owner> Backend<Owner> {
+impl<Owner, Core> Backend<Owner, Core> {
     fn call<T>(&self, call: impl FnOnce(&Calls) -> T) -> T {
         match self {
-            Self::SignedNgx(calls) => call(calls),
+            Self::SignedNgx(calls) | Self::AmdVk(calls, _) => call(calls),
             Self::OpenNrDirect(calls, _) => caller::scoped(|| call(calls)),
         }
     }
@@ -585,7 +659,11 @@ impl Backend {
     // A change of FG while arming the marker is a reversible pause.
     pub(super) fn open(host: &Host) -> Result<Option<Self>, String> {
         let selection = selection(host)?;
-        let ngx = selection.ngx;
+        if let Some(install) = &selection.amd {
+            let (calls, session) = amd::Session::open(install, &host.device)?;
+            return Ok(Some(Self::AmdVk(calls, session)));
+        }
+        let ngx = selection.ngx.ok_or(NO_NGX)?;
         match &selection.compat {
             None => Ok(Some(Self::SignedNgx(Calls {
                 create: ngx.create,
@@ -616,10 +694,17 @@ impl Feature {
         session: &Arc<Backend>,
         configure: impl FnOnce(&Map),
     ) -> Result<Self, &'static str> {
-        let params = Parameters::new(crate::dlss::ngx().ok_or(NO_NGX)?)?;
-        if params.probe().needs_update() {
-            return Err(UPDATE);
-        }
+        let params = match &**session {
+            // Its own maps, and it writes no DLSSNR.* capabilities to read.
+            Backend::AmdVk(_, amd) => amd.parameters()?,
+            _ => {
+                let params = Parameters::new(crate::dlss::ngx().ok_or(NO_NGX)?)?;
+                if params.probe().needs_update() {
+                    return Err(UPDATE);
+                }
+                params
+            }
+        };
         let _held = crate::dlss::lock();
         configure(&params.map);
         Ok(Self {
@@ -787,6 +872,10 @@ mod tests {
         assert_eq!(check_component(0x20, false, true), Err(NOT_LOCAL));
         assert_eq!(check_component(0x10, true, true), Ok(()));
         assert_eq!(check_component(0x20, false, false), Ok(()));
+        // Wine: a mount point directory passes, a reparse file never does.
+        assert_eq!(check_component_on(0x410, true, true, true), Ok(()));
+        assert_eq!(check_component_on(0x420, false, false, true), Err(NOT_LOCAL));
+        assert_eq!(check_component_on(0x10, true, false, true), Err(NOT_LOCAL));
     }
 
     #[test]
@@ -1001,6 +1090,7 @@ mod tests {
                 match expected {
                     Card::Blackwell => Err(MISSING),
                     Card::Legacy => Ok(Route::OpenNrDirect),
+                    Card::Radeon => unreachable!("NVIDIA names only"),
                 },
                 "{name}"
             );
@@ -1099,6 +1189,10 @@ mod tests {
         assert!(!local(Path::new(r"\\server\share")));
         assert!(!local(Path::new("relative")));
         assert!(!local(Path::new(r"F:\models\..\other")));
+        // The Wine variant relaxes only the device-name check.
+        for path in [r"\\server\share", "relative", r"F:\models\..\other"] {
+            assert!(!local_on(Path::new(path), true), "{path}");
+        }
     }
 
     #[test]
