@@ -152,7 +152,9 @@ pub fn set(mode: Mode) {
 pub fn status() -> String {
     let (wanted, paused) = effective_now();
     if paused {
-        return if WANTED.load(Relaxed) != Mode::Off as u8 {
+        return if crate::xefg::tick_paced() {
+            "Intel XeLL waits before each game tick while XeSS frame generation runs (LARP_XELL_TICK=1).".to_owned()
+        } else if WANTED.load(Relaxed) != Mode::Off as u8 {
             "Paused while XeSS frame generation uses Intel XeLL.".to_owned()
         } else {
             String::new()
@@ -178,11 +180,28 @@ fn reflex_with_xefg() -> bool {
 
 /// Where the calls go: Streamline's where it is set up
 /// (`crate::streamline`: DLSS frame generation needs Reflex to go through
-/// it), else NVAPI's.
+/// it), else NVAPI's; or Intel XeLL's while XeSS frame generation presents
+/// and is asked to be paced at the game tick ([`xell_paces`]).
 #[derive(Clone, Copy)]
 enum Backend {
     Nvapi(&'static Api),
     Streamline,
+    Xell,
+}
+
+/// XeLL takes the sleep and the markers in place of the driver
+/// (`LARP_XELL_TICK=1`, [`crate::xefg::tick_paced`]): the driver's mode is
+/// paused while XeSS frame generation runs ([`wanted_now`]), and XeLL is
+/// then given the same sleep before the game tick and the same frame
+/// numbers on the markers and the present (#1011).
+fn xell_paces() -> bool {
+    crate::xefg::tick_paced() && !reflex_with_xefg()
+}
+
+/// Frames are numbered and carried to their presents: the driver's mode is
+/// on, or XeLL paces the tick.
+fn numbering() -> bool {
+    ACTIVE.load(Relaxed) || xell_paces()
 }
 
 /// Effective Reflex mode:
@@ -217,6 +236,9 @@ fn api() -> Option<Backend> {
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
+    }
+    if xell_paces() {
+        return Some(Backend::Xell);
     }
     if !ACTIVE.load(Relaxed) {
         return None;
@@ -424,6 +446,7 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
 fn mark(api: Backend, frame: u64, kind: Kind) {
     let given = match api {
         Backend::Streamline => crate::streamline::marker(kind as u32, frame),
+        Backend::Xell => crate::xefg::marker(frame, kind as u32),
         Backend::Nvapi(api) => {
             let mut marker = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
             // SAFETY: the host device and a structure of the version it names.
@@ -446,6 +469,7 @@ pub fn tick_begin() {
         let before = Instant::now();
         let slept_ok = match api {
             Backend::Streamline => crate::streamline::reflex_sleep(frame),
+            Backend::Xell => crate::xefg::tick_sleep(frame),
             // SAFETY: the host device.
             Backend::Nvapi(api) => unsafe { (api.sleep)(api.device as *mut c_void) == 0 },
         };
@@ -494,7 +518,7 @@ pub fn frame_posted(token: u64) {
         NOT_BEGUN.fetch_add(u64::from(built != 0), Relaxed);
         return;
     }
-    if !ACTIVE.load(Relaxed) {
+    if !numbering() {
         return;
     }
     let frame = if built != 0 { (built, true) } else { (number(), false) };
@@ -543,7 +567,7 @@ pub(crate) fn present_end(frame: u64) {
 
 /// The log's line of what was counted since the last, while the mode is on.
 pub(crate) fn line() {
-    if !ACTIVE.load(Relaxed) {
+    if !numbering() {
         return;
     }
     let sleeps = SLEEPS.swap(0, Relaxed);
