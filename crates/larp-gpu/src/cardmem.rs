@@ -317,8 +317,9 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 /// [`LOWER_FRAMES`] frames (no refusals, the pool under nine tenths of its
 /// budget, pressure above the card's floor), the calm
 /// asked for doubling each time a lowering is undone soon after
-/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
-/// stays at level 0: nothing changes there.
+/// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings, and halving again
+/// each time one holds. A full pool holds only the levels refusals raised.
+/// A card with room stays at level 0: nothing changes there.
 /// (LarpCity PR #5691.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pressure {
@@ -328,8 +329,11 @@ pub(crate) struct Pressure {
     calm: u32,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
-    /// Frames since the last lowering (saturating).
+    /// Frames since the last lowering (saturating); `u32::MAX` once it was
+    /// undone, or before the first.
     since_lower: u32,
+    /// The highest level refusals raised to, lowered with the level.
+    refused_level: u32,
 }
 
 /// One frame's figures for [`Pressure::step`].
@@ -361,11 +365,20 @@ impl Default for Pressure {
 
 impl Pressure {
     /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure =
+        Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX, refused_level: 0 };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
+        // A lowering that held: the calm asked for halves again. It used to
+        // halve only at level 0, which a small card rarely reaches; on an
+        // 8 GB card the level then sat at 3-4 (the nearest textures thinned)
+        // for minutes after the card had room, waiting for a calm of 3600
+        // frames that one frame past the budget starts over.
+        if self.since_lower == BOUNCE_FRAMES + 1 {
+            self.bounces = self.bounces.saturating_sub(1);
+        }
         // Use the same floor for raising and recovery. A return to the
         // margin allows levels 4 and 3 to unwind while still holding 2.
         let floor = if s.refused > 0 { MOST_PRESSURE } else { s.card_floor };
@@ -376,14 +389,23 @@ impl Pressure {
                 self.hot = 0;
                 if self.since_lower <= BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
+                    self.since_lower = u32::MAX;
                 }
                 self.level += 1;
+                if s.refused > 0 {
+                    self.refused_level = self.refused_level.max(self.level);
+                }
                 return Some(self.level);
             }
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || self.level == floor {
+        // A full pool is the title's normal state on a small card: it holds
+        // the levels refusals raised, not those the card alone raised, which
+        // thin the nearest textures. (Adapted from skuza-oss/vodka #2669.)
+        let full_holds =
+            s.pool_milli >= 900 && self.level <= self.refused_level.max(CARD_OVER_MOST);
+        if full_holds || self.level == floor {
             self.calm = 0;
             return None;
         }
@@ -391,6 +413,7 @@ impl Pressure {
         if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
             self.calm = 0;
             self.level -= 1;
+            self.refused_level = self.refused_level.min(self.level);
             self.since_lower = 0;
             if self.level == 0 {
                 self.bounces = self.bounces.saturating_sub(1);
@@ -1273,11 +1296,56 @@ mod tests {
         assert_eq!(p.bounces, 1);
         assert!(run(&mut p, CALM, LOWER_FRAMES * 2 - 1).is_empty());
         assert_eq!(run(&mut p, CALM, 1), [1]);
+        // A lowering that holds halves the calm asked for again.
+        assert_eq!(run(&mut p, CALM, BOUNCE_FRAMES + 1), Vec::<u32>::new());
+        assert_eq!(p.bounces, 0);
         // Bounces are bounded.
         for _ in 0..10 {
             run(&mut p, PRESSED, RAISE_FRAMES);
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    /// The end of a session on an RTX 5060 8 GB (budget about 6.79 GB):
+    /// the card went past its budget for a frame now and then, no refusals,
+    /// the pool at 80-89% of its budget. Three lowerings undone asked for
+    /// 3600 frames of calm, and only reaching level 0 asked for less again,
+    /// so the level stayed at 3-4 for minutes with the card 170-260 MB under
+    /// its budget.
+    #[test]
+    fn card_pressure_unwinds_once_the_card_has_room_again() {
+        let over_budget = Sample { refused: 0, pool_milli: 850, card_floor: MOST_PRESSURE };
+        let over_target = Sample { card_floor: CARD_OVER_MOST, ..over_budget };
+        let room = Sample { card_floor: 0, ..over_budget };
+        let mut p = Pressure::default();
+        // Each lowering is undone at once: three bounces.
+        run(&mut p, over_budget, RAISE_FRAMES * MOST_PRESSURE);
+        for _ in 0..3 {
+            while p.step(over_target).is_none() {}
+            run(&mut p, over_budget, RAISE_FRAMES);
+        }
+        assert_eq!((p.level, p.bounces), (MOST_PRESSURE, MOST_BOUNCES));
+        // Once the card has room the first lowering still waits out the
+        // longest calm, but each that holds halves the next: level 0 within
+        // four minutes at 30 frames a second (eight before).
+        assert_eq!(run(&mut p, room, 30 * 240), [3, 2, 1, 0]);
+        assert_eq!(p.bounces, 0);
+    }
+
+    #[test]
+    fn a_full_pool_holds_only_what_refusals_raised() {
+        // The card alone raised the level: a full pool does not hold 3 and 4.
+        let mut p = Pressure::default();
+        run(&mut p, Sample { card_floor: MOST_PRESSURE, ..CALM }, RAISE_FRAMES * MOST_PRESSURE);
+        assert_eq!(p.level, MOST_PRESSURE);
+        let full = Sample { pool_milli: 990, ..CALM };
+        assert_eq!(run(&mut p, full, LOWER_FRAMES * 8), [3, CARD_OVER_MOST]);
+        assert!(run(&mut p, full, 10_000).is_empty());
+        // Refusals raised it: the full pool holds it, as before.
+        let mut q = Pressure::default();
+        run(&mut q, PRESSED, RAISE_FRAMES * MOST_PRESSURE);
+        assert!(run(&mut q, full, 10_000).is_empty());
+        assert_eq!(q.level, MOST_PRESSURE);
     }
 }
