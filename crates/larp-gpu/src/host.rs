@@ -16636,7 +16636,11 @@ fn pipeline_chunks(pipelines: Option<&[std::sync::Arc<str>]>) -> Vec<String> {
     for name in pipelines {
         let mut entry = format!("{name:?}");
         if entry.len() > 512 {
-            entry.truncate(entry.floor_char_boundary(500));
+            let mut boundary = 500;
+            while boundary > 0 && !entry.is_char_boundary(boundary) {
+                boundary -= 1;
+            }
+            entry.truncate(boundary);
             entry.push_str("...<truncated>");
         }
         if current.len() + entry.len() + 3 > LIMIT {

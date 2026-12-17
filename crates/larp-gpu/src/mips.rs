@@ -3209,7 +3209,11 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             });
         } else {
             add(FALLBACK, 1);
+            #[cfg(feature = "diagnostics")]
+            let started = Instant::now();
             (upload, loading.readback) = loaded_detile(texture, shape, hosted, bytes);
+            #[cfg(feature = "diagnostics")]
+            record_inline_detile(0, started.elapsed());
         }
     } else {
         premise(PLACE, || {
@@ -3226,7 +3230,11 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
                 Ok(()) => add(DEFERRED, 1),
                 Err(job) => {
                     add(FALLBACK, 1);
+                    #[cfg(feature = "diagnostics")]
+                    let started = Instant::now();
                     job.run();
+                    #[cfg(feature = "diagnostics")]
+                    record_inline_detile(1, started.elapsed());
                 }
             }
         }
@@ -3420,7 +3428,11 @@ pub(crate) fn land_needed() {
     for job in jobs {
         // Leave unclaimed jobs on the worker queue once the budget is spent.
         if Instant::now() < deadline && let Some(detile) = job.claim() {
+            #[cfg(feature = "diagnostics")]
+            let started = Instant::now();
             run_loaded_detile(job.handle, detile);
+            #[cfg(feature = "diagnostics")]
+            record_inline_detile(2, started.elapsed());
         } else if !job.landing.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
             LAND_TIMEOUTS.fetch_add(1, Relaxed);
         }
@@ -4294,6 +4306,21 @@ const FALLBACK: usize = 53;
 const LANDING_US: usize = 54;
 const COUNTS: usize = 55;
 
+// Calls, total elapsed microseconds, and worst call for each inline path:
+// staging unavailable/disabled, queue unavailable/full, and drain claim.
+// Diagnostic builds only: these elapsed times include blocking and scheduling.
+#[cfg(feature = "diagnostics")]
+static INLINE_DETILE: [[AtomicU64; 3]; 3] = [const { [const { AtomicU64::new(0) }; 3] }; 3];
+
+#[cfg(feature = "diagnostics")]
+fn record_inline_detile(path: usize, elapsed: std::time::Duration) {
+    let micros = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
+    let counts = &INLINE_DETILE[path];
+    counts[0].fetch_add(1, Relaxed);
+    counts[1].fetch_add(micros, Relaxed);
+    counts[2].fetch_max(micros, Relaxed);
+}
+
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 #[inline]
@@ -4320,6 +4347,17 @@ pub(crate) fn line(frames: f64) {
     let land_timeouts = LAND_TIMEOUTS.swap(0, Relaxed);
     #[cfg(feature = "diagnostics")]
     {
+        let inline: [[u64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| INLINE_DETILE[i][j].swap(0, Relaxed))
+        });
+        if inline.iter().any(|counts| counts[0] != 0) {
+            tracing::debug!(
+                staging_calls = inline[0][0], staging_total_us = inline[0][1], staging_max_us = inline[0][2],
+                queue_calls = inline[1][0], queue_total_us = inline[1][1], queue_max_us = inline[1][2],
+                drain_calls = inline[2][0], drain_total_us = inline[2][1], drain_max_us = inline[2][2],
+                "loaded texture inline detiling since the last report (elapsed time, including waits)"
+            );
+        }
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
         let mb = |i: usize| c[i] / 1e6;
         if c.iter().any(|&n| n > 0.0) {
