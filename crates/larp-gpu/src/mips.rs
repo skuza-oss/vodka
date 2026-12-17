@@ -1662,6 +1662,22 @@ impl<T> WorkQueue<T> {
         state.jobs.pop_front().map(|(job, _)| job)
     }
 
+    // Move an existing job without changing capacity or duplicating its
+    // queue token. A worker may already have taken it; in that case it is
+    // already being processed and there is nothing to move.
+    fn prioritize(&self, matches: impl Fn(&T) -> bool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = state.jobs.iter().position(|(job, _)| matches(job)) else { return false };
+        if let Some(job) = state.jobs.remove(index) {
+            state.jobs.push_front(job);
+            drop(state);
+            self.ready.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close(&self) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.ready.notify_all();
@@ -1735,6 +1751,20 @@ mod work_queue_tests {
         assert_eq!(q.try_push(40), Err((Given::Stopped, 40)));
         assert_eq!(q.pop(), Some(20));
         assert_eq!(q.pop(), Some(30));
+        assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn prioritizing_existing_job_keeps_capacity_and_other_jobs() {
+        let q = WorkQueue::new(3);
+        for job in [1, 2, 3] { q.try_push(job).unwrap(); }
+        assert!(q.prioritize(|job| *job == 3));
+        assert!(!q.prioritize(|job| *job == 4));
+        assert_eq!(q.try_push(4), Err((Given::Full, 4)));
+        q.close();
+        assert_eq!(q.pop(), Some(3));
+        assert_eq!(q.pop(), Some(1));
+        assert_eq!(q.pop(), Some(2));
         assert_eq!(q.pop(), None);
     }
 
@@ -2052,21 +2082,18 @@ fn detile(
         d.misplaced = true;
         return d;
     }
-    // Each piece's footprint in the upload memory, from its start.
+    // Query each piece's footprint. CPU offsets are packed after GPU-eligible
+    // pieces are removed; GPU preparation assigns its own output offset.
     let mut parts = Vec::with_capacity(pieces.len());
-    let mut total = 0u64;
     for &(level, slice) in &pieces {
         let Some(sub) = subresource(shape, hosted, level, slice) else {
             d.misplaced = true;
             continue;
         };
-        let Some((mut f, rows, row_bytes, n)) = footprint(hosted.desc(), sub) else {
+        let Some((f, rows, row_bytes, n)) = footprint(hosted.desc(), sub) else {
             d.misplaced = true;
             continue;
         };
-        total = total.next_multiple_of(PLACEMENT);
-        f.Offset = total;
-        total += n;
         parts.push((level, slice, sub, f, rows, row_bytes, n));
     }
     if parts.is_empty() {
@@ -2104,7 +2131,7 @@ fn detile(
     if cpu_parts.is_empty() {
         return d;
     }
-    total = 0;
+    let mut total = 0u64;
     for p in &mut cpu_parts {
         total = total.next_multiple_of(PLACEMENT);
         p.3.Offset = total;
@@ -2119,14 +2146,20 @@ fn detile(
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
-        let (r, in_layout) = if whole { (layout.clone(), slice) } else { (relocated(layout, slice, offset, len, &pieces, shift), 0) };
+        let relocated_layout;
+        let (r, in_layout) = if whole {
+            (layout, slice)
+        } else {
+            relocated_layout = relocated(layout, slice, offset, len, &pieces, shift);
+            (&relocated_layout, 0)
+        };
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
             cpu_parts.iter().filter(|p| p.1 == slice).collect();
         let detile_parts: Vec<crate::texture::Part> = these
             .iter()
             .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
-        if !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
+        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -3206,7 +3239,11 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             });
         } else {
             add(FALLBACK, 1);
+            #[cfg(feature = "diagnostics")]
+            let started = Instant::now();
             (upload, loading.readback) = loaded_detile(texture, shape, hosted, bytes);
+            #[cfg(feature = "diagnostics")]
+            record_inline_detile(0, started.elapsed());
         }
     } else {
         premise(PLACE, || {
@@ -3223,7 +3260,11 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
                 Ok(()) => add(DEFERRED, 1),
                 Err(job) => {
                     add(FALLBACK, 1);
+                    #[cfg(feature = "diagnostics")]
+                    let started = Instant::now();
                     job.run();
+                    #[cfg(feature = "diagnostics")]
+                    record_inline_detile(1, started.elapsed());
                 }
             }
         }
@@ -3346,6 +3387,7 @@ struct LoadedJob {
 static PENDING_LOADED: Mutex<FastMap<usize, Arc<LoadedJob>>> = Mutex::new(FastMap::with_hasher(FastHash::new()));
 static NEEDED: Mutex<Vec<Arc<LoadedJob>>> = Mutex::new(Vec::new());
 static NEEDED_ANY: AtomicBool = AtomicBool::new(false);
+static LOADED_WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
 const LAND_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 static LAND_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static VIEWS_BEFORE_COPY: AtomicU64 = AtomicU64::new(0);
@@ -3391,8 +3433,28 @@ pub(crate) fn needed(hosted: &Arc<Hosted>) {
     let Some(job) = job else { return };
     let mut jobs = NEEDED.lock().unwrap_or_else(|e| e.into_inner());
     if !job.landing.needed.swap(true, Relaxed) {
+        if loaded_priority_enabled() {
+            jobs.push(job.clone());
+            NEEDED_ANY.store(true, Release);
+            drop(jobs);
+            prioritize_loaded(&job);
+            return;
+        }
         jobs.push(job);
         NEEDED_ANY.store(true, Release);
+    }
+}
+
+/// Experimental: prioritize queued loaded textures requested by a view.
+/// Off unless explicitly enabled for a measured and visually checked run.
+fn loaded_priority_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_LOADED_PRIORITY").as_deref() == Ok("1"))
+}
+
+fn prioritize_loaded(job: &Arc<LoadedJob>) {
+    if loaded_priority_enabled() && let Some(Some(workers)) = LOADED_WORKERS.get() {
+        workers.queue.prioritize(|queued| Arc::ptr_eq(queued, job));
     }
 }
 
@@ -3417,7 +3479,11 @@ pub(crate) fn land_needed() {
     for job in jobs {
         // Leave unclaimed jobs on the worker queue once the budget is spent.
         if Instant::now() < deadline && let Some(detile) = job.claim() {
+            #[cfg(feature = "diagnostics")]
+            let started = Instant::now();
             run_loaded_detile(job.handle, detile);
+            #[cfg(feature = "diagnostics")]
+            record_inline_detile(2, started.elapsed());
         } else if !job.landing.wait_timeout(deadline.saturating_duration_since(Instant::now())) {
             LAND_TIMEOUTS.fetch_add(1, Relaxed);
         }
@@ -3427,12 +3493,19 @@ pub(crate) fn land_needed() {
 fn send_loaded_detile(job: Arc<LoadedJob>) -> Result<(), Arc<LoadedJob>> {
     // Bound small jobs as well as snapshot bytes (STAGED). A full queue
     // returns the original snapshot and Landing for immediate inline work.
-    static WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
-    let workers = WORKERS.get_or_init(|| {
+    let workers = LOADED_WORKERS.get_or_init(|| {
         Workers::start("larp-detile", EARLY_MOST as usize, |job: Arc<LoadedJob>| job.run())
     });
     match workers {
-        Some(workers) => workers.queue.try_push(job).map_err(|(_, job)| job),
+        Some(workers) => {
+            // A view can request the job before it reaches the queue.
+            let requested = loaded_priority_enabled().then(|| job.clone());
+            workers.queue.try_push(job).map_err(|(_, job)| job)?;
+            if let Some(requested) = requested && requested.landing.needed.load(Relaxed) {
+                prioritize_loaded(&requested);
+            }
+            Ok(())
+        }
         None => Err(job),
     }
 }
@@ -4291,6 +4364,21 @@ const FALLBACK: usize = 53;
 const LANDING_US: usize = 54;
 const COUNTS: usize = 55;
 
+// Calls, total elapsed microseconds, and worst call for each inline path:
+// staging unavailable/disabled, queue unavailable/full, and drain claim.
+// Diagnostic builds only: these elapsed times include blocking and scheduling.
+#[cfg(feature = "diagnostics")]
+static INLINE_DETILE: [[AtomicU64; 3]; 3] = [const { [const { AtomicU64::new(0) }; 3] }; 3];
+
+#[cfg(feature = "diagnostics")]
+fn record_inline_detile(path: usize, elapsed: std::time::Duration) {
+    let micros = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
+    let counts = &INLINE_DETILE[path];
+    counts[0].fetch_add(1, Relaxed);
+    counts[1].fetch_add(micros, Relaxed);
+    counts[2].fetch_max(micros, Relaxed);
+}
+
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 #[inline]
@@ -4317,6 +4405,17 @@ pub(crate) fn line(frames: f64) {
     let land_timeouts = LAND_TIMEOUTS.swap(0, Relaxed);
     #[cfg(feature = "diagnostics")]
     {
+        let inline: [[u64; 3]; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| INLINE_DETILE[i][j].swap(0, Relaxed))
+        });
+        if inline.iter().any(|counts| counts[0] != 0) {
+            tracing::debug!(
+                staging_calls = inline[0][0], staging_total_us = inline[0][1], staging_max_us = inline[0][2],
+                queue_calls = inline[1][0], queue_total_us = inline[1][1], queue_max_us = inline[1][2],
+                drain_calls = inline[2][0], drain_total_us = inline[2][1], drain_max_us = inline[2][2],
+                "loaded texture inline detiling since the last report (elapsed time, including waits)"
+            );
+        }
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
         let mb = |i: usize| c[i] / 1e6;
         if c.iter().any(|&n| n > 0.0) {
