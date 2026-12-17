@@ -20,23 +20,23 @@ fn rollback_version(tag: &str) -> Result<SemVer> {
     Ok(version)
 }
 
-pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
+pub(super) fn response_bytes(response: reqwest::blocking::Response, limit: u64) -> Result<Vec<u8>> {
     ensure!(
-        allowed_update_url(response.url().as_str()),
+        allowed_update_url(response.url()),
         "Unexpected release host"
     );
-    let mut text = String::new();
-    response.take(limit + 1).read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    response.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
-        text.len() as u64 <= limit,
+        bytes.len() as u64 <= limit,
         "Release response exceeds size limit"
     );
-    Ok(text)
+    Ok(bytes)
 }
 
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
-    let mut request = client.get(format!("{}{suffix}", source.api()));
+    let mut request = client.get(update_endpoint(&format!("{}{suffix}", source.api()))?);
     if source == Source::GitHub {
         request = request
             .header("Accept", "application/vnd.github+json")
@@ -53,7 +53,7 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
         "{name} returned HTTP {}",
         response.status()
     );
-    serde_json::from_str(&response_text(response, 8 * 1024 * 1024)?)
+    serde_json::from_slice(&response_bytes(response, 8 * 1024 * 1024)?)
         .with_context(|| format!("Parsing {name} release metadata"))
 }
 
@@ -93,8 +93,11 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
     };
     let zip = asset(ASSET_NAME)?;
     let sums = asset(CHECKSUMS_NAME)?;
+    let sig = asset(SIGNATURE_NAME)?;
     ensure!(
-        (1..=MAX_RELEASE_ZIP).contains(&zip.size) && (1..=65536).contains(&sums.size),
+        (1..=MAX_RELEASE_ZIP).contains(&zip.size)
+            && (1..=65536).contains(&sums.size)
+            && sig.size == signature::SIZE,
         "Invalid release asset size"
     );
     let latest_version = tag[1..].to_owned();
@@ -111,6 +114,7 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         asset_url: Some(zip.browser_download_url.clone()),
         asset_size: Some(zip.size),
         checksums_url: Some(sums.browser_download_url.clone()),
+        signature_url: sig.browser_download_url.clone(),
         source: source.name().to_owned(),
     })
 }
@@ -156,6 +160,7 @@ fn list(source: Source) -> Result<Vec<UpdateInfo>> {
 }
 
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
+    signature::trusted_key()?;
     list(Source::GitHub).or_else(|github| {
         list(Source::Mirror).map_err(|mirror| {
             anyhow!("Could not list releases. GitHub: {github:#}. Mirror: {mirror:#}")
@@ -234,10 +239,10 @@ mod tests {
             html_url: format!("{}/tag/{tag}", source.page()),
             draft: false,
             prerelease: false,
-            assets: [ASSET_NAME, CHECKSUMS_NAME]
+            assets: [ASSET_NAME, CHECKSUMS_NAME, SIGNATURE_NAME]
                 .map(|name| GitHubAsset {
                     name: name.into(),
-                    size: 42,
+                    size: if name == SIGNATURE_NAME { signature::SIZE } else { 42 },
                     browser_download_url: format!("{}/download/{tag}/{name}", source.page()),
                 })
                 .into(),
@@ -300,6 +305,9 @@ mod tests {
         let mut dup = fixture(mirror, tag);
         dup.assets.push(fixture(mirror, tag).assets.remove(0));
         assert!(info(mirror, dup, Some(tag)).is_err());
+        let mut unsigned = fixture(mirror, tag);
+        unsigned.assets.pop();
+        assert!(info(mirror, unsigned, Some(tag)).is_err());
     }
 
     #[test]

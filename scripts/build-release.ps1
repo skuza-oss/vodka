@@ -477,6 +477,7 @@ try {
 
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
     $sumLines = New-Object System.Collections.Generic.List[string]
+    $sumLines.Add("# VODKA update manifest v1: v$version")
     $sumLines.Add("$hash  $zipName")
 
     $setup = $null
@@ -527,6 +528,7 @@ try {
         # folder or zip appears. File.Delete is a no-op when no installer exists.
         if ($SkipInstaller) { [IO.File]::Delete((Join-Path $dist $setupName)) }
         if (-not $WithLinux) { [IO.File]::Delete((Join-Path $dist $linuxName)) }
+        [IO.File]::Delete((Join-Path $dist 'SHA256SUMS.txt.sig'))
         [IO.Directory]::Move($payload, $release)
     } catch {
         if (Test-Path -LiteralPath $backup) { [IO.Directory]::Move($backup, $release) }

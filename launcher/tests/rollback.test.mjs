@@ -259,7 +259,7 @@ test('forward review guards double clicks, held keys, concurrent work and repeat
   const dialog = s.dialog
   assert.match(dialog.innerHTML, /Fix a display issue/)
   assert.match(dialog.innerHTML, /settings, saves and shader cache are kept/)
-  assert.match(dialog.innerHTML, /will verify the download against the SHA-256 checksum/)
+  assert.match(dialog.innerHTML, /verifies the release signature and SHA-256 checksum/)
   assert.doesNotMatch(dialog.innerHTML, /Verified with SHA-256/)
   let repeats = 0
   for (const key of ['Enter', ' ', 'Escape']) dialog.onkeydown({ key, repeat: true, preventDefault() { repeats++ } })

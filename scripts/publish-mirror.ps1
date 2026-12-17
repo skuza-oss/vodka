@@ -4,7 +4,7 @@ Copies a GitHub release of VODKA to the git.gtahub.st mirror (Forgejo), which th
 
 .DESCRIPTION
 Pushes main and all tags to https://git.gtahub.st/skuza/vodka, creates the release for -Tag with the
-GitHub release's title and notes (unless it exists), and uploads vodka-win64.zip and SHA256SUMS.txt
+GitHub release's title and notes (unless it exists), and uploads vodka-win64.zip, SHA256SUMS.txt and its signature
 from -Dist. VODKA-Setup.exe and vodka-linux-x86_64.tar.gz are included when listed in SHA256SUMS.txt.
 Each artifact is checked against its own checksum before anything is uploaded.
 
@@ -25,11 +25,13 @@ param(
     [string]$TokenFile = '',
     [string]$Owner = 'skuza',
     [string]$Repo = 'vodka',
+    [string]$UpdatePublicKey = $env:VODKA_UPDATE_PUBLIC_KEY,
     [switch]$CheckAssets
 )
 $ErrorActionPreference = 'Stop'
 
 $sums = Join-Path $Dist 'SHA256SUMS.txt'
+& (Join-Path $PSScriptRoot 'sign-release.ps1') -Verify -Tag $Tag -Dist $Dist -PublicKey $UpdatePublicKey
 $lines = @(Get-Content -LiteralPath $sums)
 $assets = @()
 foreach ($name in 'vodka-win64.zip', 'VODKA-Setup.exe', 'vodka-linux-x86_64.tar.gz') {
@@ -47,7 +49,7 @@ foreach ($name in 'vodka-win64.zip', 'VODKA-Setup.exe', 'vodka-linux-x86_64.tar.
     }
     $assets += $path
 }
-$assets += $sums
+$assets += @($sums, (Join-Path $Dist 'SHA256SUMS.txt.sig'))
 if ($CheckAssets) {
     $assets | ForEach-Object { Split-Path -Leaf $_ }
     return

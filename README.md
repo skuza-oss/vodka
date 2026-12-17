@@ -274,6 +274,27 @@ To package a clean checkout, run the release script. For a local test build with
 
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with `vodka-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
+### Sign Windows updates
+
+The Windows launcher requires a publisher signature for both updates and rollbacks. GitHub and the mirror must carry the same `vodka-win64.zip`, `SHA256SUMS.txt`, and `SHA256SUMS.txt.sig`. Unsigned versions are not eligible for in-app rollback; install them manually if needed. Install the first signed launcher manually: older launchers do not verify its signature. For an independent check, run `scripts\sign-release.ps1 -Verify -Tag vX.Y.Z -PublicKey <trusted-public-modulus> -Dist <download-folder>`, then compare the downloaded artifact's SHA-256 with that verified manifest. Obtain the public modulus through a trusted channel independent of the download.
+
+Use a dedicated RSA-2048 release-signing certificate (exponent 65537) and keep its private key on the signing host or in a hardware provider. On the signing host, obtain the public modulus; transfer **only** that value to the build host and mirror publisher.
+
+```powershell
+# Signing host: use the certificate from your signing provider.
+$cert = Get-Item -LiteralPath 'Cert:\CurrentUser\My\<thumbprint>'
+.\scripts\sign-release.ps1 -Certificate $cert -PublicKeyOnly
+
+# Build host: pin the trusted public modulus before building.
+$env:VODKA_UPDATE_PUBLIC_KEY = '<public modulus in hex>'
+.\scripts\build-release.ps1
+
+# Signing host: after checking the build provenance, sign the exact manifest.
+.\scripts\sign-release.ps1 -Certificate $cert -Tag vX.Y.Z -Dist 'C:\trusted-build\dist'
+```
+
+Upload the signature with the other release assets. `publish-mirror.ps1` verifies it with `VODKA_UPDATE_PUBLIC_KEY` (or `-UpdatePublicKey`) before publishing. Do not edit the manifest after signing. Builds without a pinned key can run normally but cannot check for or install in-app Windows updates. Changing the signing key requires manually installing a launcher that trusts the new key.
+
 ## License and credits
 
 VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).

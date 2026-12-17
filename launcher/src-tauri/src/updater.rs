@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use reqwest::Url;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +20,7 @@ use crate::config::Config;
 
 mod history;
 mod install;
+mod signature;
 pub use history::previous_releases;
 
 pub const REPO: &str = "skuza-oss/vodka";
@@ -72,6 +74,7 @@ impl Source {
 }
 pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
+const SIGNATURE_NAME: &str = "SHA256SUMS.txt.sig";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
@@ -89,6 +92,8 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
+    #[serde(skip_serializing)]
+    signature_url: String,
     /// Which release host this came from ("GitHub" or "git.gtahub.st").
     pub source: String,
 }
@@ -230,46 +235,50 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
 }
 
 fn parse_checksum(contents: &str, filename: &str) -> Option<String> {
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
+    let mut entries = contents.lines().filter_map(|line| {
+        let mut parts = line.split_whitespace();
         let hash = parts.next()?;
-        let name = parts.next().unwrap_or("").trim_start_matches('*');
-        if hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            && (name.eq_ignore_ascii_case(filename)
-                || Path::new(name)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(filename)))
-        {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
+        let name = parts.next()?.trim_start_matches('*');
+        (name == filename).then_some((hash, parts.next()))
+    });
+    let (hash, extra) = entries.next()?;
+    (entries.next().is_none()
+        && extra.is_none()
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    .then(|| hash.to_ascii_lowercase())
 }
 
-fn allowed_update_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    matches!(
-        host,
-        "api.github.com"
-            | "github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-            | "uploads.github.com"
-            | "git.gtahub.st"
-    )
+fn allowed_update_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(
+            url.host_str(),
+            Some("api.github.com" | "github.com" | "objects.githubusercontent.com"
+                | "release-assets.githubusercontent.com" | "git.gtahub.st")
+        )
+}
+
+fn update_endpoint(url: &str) -> Result<Url> {
+    let url = Url::parse(url).context("Invalid update URL")?;
+    ensure!(allowed_update_url(&url), "Unexpected release host");
+    Ok(url)
 }
 
 fn http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|hop| {
+            if !allowed_update_url(hop.url()) {
+                hop.error("Unexpected release host")
+            } else if hop.previous().len() >= 10 {
+                hop.error("Too many release redirects")
+            } else {
+                hop.follow()
+            }
+        }))
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
         .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))
@@ -304,6 +313,7 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// The latest release, from GitHub or, when GitHub fails, from the mirror.
 pub fn check() -> Result<UpdateInfo> {
+    signature::trusted_key()?;
     match check_source(Source::GitHub) {
         Ok(info) => Ok(info),
         Err(github) => check_source(Source::Mirror).map_err(|mirror| {
@@ -370,19 +380,14 @@ fn download_verified_zip(
         .asset_url
         .as_deref()
         .context("Release is missing vodka-win64.zip")?;
-    ensure!(
-        allowed_update_url(asset_url),
-        "Refusing download from an unknown host"
-    );
-
+    let asset_url = update_endpoint(asset_url)?;
     let checksums_url = info
         .checksums_url
         .as_deref()
         .context("Release is missing SHA256SUMS.txt — cannot verify update integrity")?;
-    ensure!(
-        allowed_update_url(checksums_url),
-        "Refusing checksums from an unknown host"
-    );
+    let checksums_url = update_endpoint(checksums_url)?;
+    let signature_url = update_endpoint(&info.signature_url)?;
+    let key = signature::trusted_key()?;
 
     emit_progress(
         app,
@@ -398,9 +403,11 @@ fn download_verified_zip(
         "SHA256SUMS.txt download returned HTTP {}",
         sums_resp.status()
     );
-    let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    let sums = history::response_bytes(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
+    let sig = client.get(signature_url).send().context("Downloading release signature")?;
+    ensure!(sig.status().is_success(), "Release signature download returned HTTP {}", sig.status());
+    let sig = history::response_bytes(sig, signature::SIZE).context("Reading release signature")?;
+    let expected_hash = signature::verify(&key, &sums, &sig, &info.latest_version)?;
 
     emit_progress(
         app,
@@ -416,7 +423,7 @@ fn download_verified_zip(
         "Update download returned HTTP {}",
         response.status()
     );
-    ensure!(allowed_update_url(response.url().as_str()), "Unexpected download host");
+    ensure!(allowed_update_url(response.url()), "Unexpected download host");
     let total = response.content_length().or(info.asset_size);
     if let Some(len) = total {
         ensure!(len <= MAX_RELEASE_ZIP, "Update archive exceeds size limit");
@@ -775,6 +782,7 @@ impl UpdateTarget<'_> {
 
 /// Resolve the selected tag again. Only the official release hosts determine what to install.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
+    signature::trusted_key()?;
     let mut info = match version {
         Some(tag) => history::rollback(tag)?,
         None => check()?,
@@ -802,7 +810,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     let (package, shaders) = match download(&info) {
         Ok(package) => package,
         // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
+        // version from the mirror, still verified with the embedded release key.
         Err(github) if info.source == Source::GitHub.name() => {
             let mirror = history::release(Source::Mirror, Some(&format!("v{}", info.latest_version))).map_err(|e| {
                 anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
@@ -1224,8 +1232,10 @@ mod tests {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
         let text = format!("# release sums\n{hash}  vodka-win64.zip\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *vodka-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
+        assert_eq!(parse_checksum(&format!("{text}{star}"), ASSET_NAME), None);
+        assert_eq!(parse_checksum(&format!("{hash}  dist/vodka-win64.zip\n"), ASSET_NAME), None);
         assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
     }
 
@@ -1538,18 +1548,25 @@ mod tests {
 
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
-        assert!(allowed_update_url(
+        assert!(update_endpoint(
             "https://github.com/skuza-oss/vodka/releases/download/v0.2.0/vodka-win64.zip"
-        ));
-        assert!(allowed_update_url(
+        ).is_ok());
+        assert!(update_endpoint(
             "https://objects.githubusercontent.com/abc/vodka-win64.zip"
-        ));
-        assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
-        assert!(allowed_update_url(
+        ).is_ok());
+        assert!(update_endpoint(
             "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
-        ));
-        assert!(!allowed_update_url("https://git.gtahub.st.evil.example/x.zip"));
-        assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
+        ).is_ok());
+        for rejected in [
+            "http://github.com/skuza-oss/vodka",
+            "https://git.gtahub.st.evil.example/x.zip",
+            "https://evil.example.com/vodka-win64.zip",
+            "https://github.com@evil.example/vodka-win64.zip",
+            "https://user:pass@github.com/vodka-win64.zip",
+            "https://github.com:444/vodka-win64.zip",
+        ] {
+            assert!(update_endpoint(rejected).is_err(), "{rejected}");
+        }
     }
 
     /// Network: `cargo test -- --ignored mirror_release_is_usable`.
@@ -1558,8 +1575,8 @@ mod tests {
     fn mirror_release_is_usable() {
         let info = check_source(Source::Mirror).expect("mirror answers");
         assert_eq!(info.source, "git.gtahub.st");
-        assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
-        assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));
+        assert!(update_endpoint(info.asset_url.as_deref().unwrap()).is_ok());
+        assert!(update_endpoint(info.checksums_url.as_deref().unwrap()).is_ok());
         println!("mirror latest v{} {:?}", info.latest_version, info.asset_url);
     }
 }

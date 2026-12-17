@@ -57,6 +57,20 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VODKA_SOURCE_COMMIT");
     let commit = env::var("VODKA_SOURCE_COMMIT").unwrap_or_else(|_| "dev".into());
     println!("cargo:rustc-env=VODKA_SOURCE_COMMIT={commit}");
+    println!("cargo:rerun-if-env-changed=VODKA_UPDATE_PUBLIC_KEY");
+    let key = if let Some(key) = env::var_os("VODKA_UPDATE_PUBLIC_KEY") {
+        let key = key.into_string().expect("The update public key must be ASCII hex");
+        assert!(
+            key.len() == 512
+                && matches!(key.as_bytes()[0], b'8'..=b'9' | b'a'..=b'f' | b'A'..=b'F')
+                && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "VODKA_UPDATE_PUBLIC_KEY must be a 2048-bit RSA modulus in hex"
+        );
+        key.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    println!("cargo:rustc-env=VODKA_UPDATE_PUBLIC_KEY={key}");
     emit_shipped_shaders();
     tauri_build::build();
 }

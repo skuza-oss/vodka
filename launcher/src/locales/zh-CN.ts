@@ -130,7 +130,7 @@ export default {
   "Shaders · Not checked": "着色器 · 未检查",
   "RTX 20/30/40 needs Streamline and MFG-Unlocker for DLSS Frame Generation. Until they're installed, the game uses FSR.": "RTX 20/30/40 系列显卡需要安装 Streamline 和 MFG-Unlocker 才能使用 DLSS 帧生成。两者都安装好之前，游戏会使用 FSR。",
   "Installed v{0}": "已安装 v{0}",
-  "VODKA will verify the download against the SHA-256 checksum from {0}.": "VODKA 将根据 {0} 提供的 SHA-256 校验值验证下载的文件。",
+  "VODKA verifies the release signature and SHA-256 checksum before installing.": "VODKA 会在安装前验证发布签名和 SHA-256 校验值。",
   "Open System": "打开“系统”",
   "{0}. Review {1} under PC recommendations in System and try again.": "{0}。请在“系统 → 电脑优化建议”中检查以下项目后重试：{1}。",
   "check {0} under PC recommendations in System": "在“系统 → 电脑优化建议”中检查{0}",

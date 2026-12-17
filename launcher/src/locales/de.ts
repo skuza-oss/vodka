@@ -129,7 +129,7 @@ export default {
   "Shaders · Not checked": "Shader · Nicht geprüft",
   "RTX 20/30/40 needs Streamline and MFG-Unlocker for DLSS Frame Generation. Until they're installed, the game uses FSR.": "Für DLSS Frame Generation auf RTX 20/30/40 sind Streamline und MFG-Unlocker erforderlich. Bis beide installiert sind, nutzt das Spiel FSR.",
   "Installed v{0}": "v{0} installiert",
-  "VODKA will verify the download against the SHA-256 checksum from {0}.": "VODKA prüft den Download anhand der SHA-256-Prüfsumme von {0}.",
+  "VODKA verifies the release signature and SHA-256 checksum before installing.": "VODKA prüft vor der Installation die Signatur der Veröffentlichung und die SHA-256-Prüfsumme.",
   "Open System": "System öffnen",
   "{0}. Review {1} under PC recommendations in System and try again.": "{0}. Prüfe unter „System → PC-Empfehlungen“ folgende Punkte und versuche es erneut: {1}.",
   "check {0} under PC recommendations in System": "{0} unter „System → PC-Empfehlungen“ prüfen",

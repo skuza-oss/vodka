@@ -4,8 +4,12 @@ $temp = [IO.Path]::GetTempPath()
 $fixture = Join-Path $temp ('vodka-package-[local]-' + [guid]::NewGuid().ToString('N'))
 $packager = Join-Path $fixture 'scripts\build-release.ps1'
 $mirror = Join-Path $PSScriptRoot '..\publish-mirror.ps1'
+$signer = Join-Path $PSScriptRoot '..\sign-release.ps1'
 $mirrorArgs = @{ Tag = 'v1.2.3'; Dist = Join-Path $fixture 'dist'; CheckAssets = $true }
+$signaturePath = Join-Path $mirrorArgs.Dist 'SHA256SUMS.txt.sig'
 $target = Join-Path $fixture 'target'
+$rsa = $null
+$certificate = $null
 
 function Set-FixtureFile([string]$Name, [string]$Content) {
     $path = Join-Path $fixture $Name
@@ -40,6 +44,13 @@ function Assert-PackageFailure([string]$Pattern) {
 }
 
 try {
+    $rsa = [Security.Cryptography.RSACng]::new(2048)
+    $certRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=VODKA packaging test', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $now = [DateTimeOffset]::UtcNow
+    $certificate = $certRequest.CreateSelfSigned($now.AddMinutes(-1), $now.AddMinutes(10))
+    $mirrorArgs.UpdatePublicKey = & $signer -Certificate $certificate -PublicKeyOnly
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\build-release.ps1') -Destination $packager
     foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
@@ -76,7 +87,7 @@ try {
     Set-FixtureFile 'target/shader-replace/nvidia-od/bbbbbbbbbbbbbbbb.compute.dxil' 'unrelated'
     $id = 'VODKA-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
     Set-FixtureFile 'target/x86_64-pc-windows-msvc/release/vodka.exe' $id
-    Set-FixtureFile 'target/launcher/release/larp-launcher.exe' $id
+    Set-FixtureFile 'target/launcher/release/larp-launcher.exe' "$id VODKA-UPDATE-KEY:$($mirrorArgs.UpdatePublicKey);"
     $native = Join-Path $target 'linux launcher'
     $header = [byte[]]::new(64)
     $header[0] = 127
@@ -151,8 +162,10 @@ try {
         }
     }
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
-    $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
-    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
+    $manifestPath = Join-Path $mirrorArgs.Dist 'SHA256SUMS.txt'
+    $sums = @(Get-Content -LiteralPath $manifestPath)
+    if ($sums.Count -ne 2 -or $sums[0] -cne '# VODKA update manifest v1: v1.2.3' -or
+        $sums[1] -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $scripts = @($archive.Entries.FullName -like 'linux/*')
@@ -172,8 +185,19 @@ try {
     $linuxName = 'vodka-linux-x86_64.tar.gz'
     $linuxArchive = Join-Path $fixture "dist\$linuxName"
     Set-FixtureFile "dist/$linuxName" 'old archive'
+    Assert-MirrorFailure 'SHA256SUMS\.txt\.sig'
+    & $signer -Certificate $certificate -Tag $mirrorArgs.Tag -Dist $mirrorArgs.Dist
     $assets = @(& $mirror @mirrorArgs)
-    if (Compare-Object @('vodka-win64.zip', 'SHA256SUMS.txt') $assets) { throw "Unexpected Windows assets: $assets" }
+    if (Compare-Object @('vodka-win64.zip', 'SHA256SUMS.txt', 'SHA256SUMS.txt.sig') $assets) {
+        throw "Unexpected Windows assets: $assets"
+    }
+    $original = [IO.File]::ReadAllBytes($manifestPath)
+    Add-Content -LiteralPath $manifestPath -Value '# changed after signing'
+    Assert-MirrorFailure 'Invalid release signature'
+    [IO.File]::WriteAllBytes($manifestPath, $original)
+    $mirrorArgs.Tag = 'v1.2.4'
+    Assert-MirrorFailure 'must identify v1\.2\.4'
+    $mirrorArgs.Tag = 'v1.2.3'
 
     foreach ($bad in @(
         @{},
@@ -190,14 +214,19 @@ try {
         if ([IO.File]::ReadAllText($linuxArchive) -ne 'old archive') { throw 'Failed build replaced the archive' }
     }
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -WithLinux @linuxBuild
+    if (Test-Path -LiteralPath $signaturePath) { throw 'Old signature survived repackaging.' }
     $sums = @(Get-Content -LiteralPath (Join-Path $fixture 'dist\SHA256SUMS.txt'))
     $expectedSums = @(
+        '# VODKA update manifest v1: v1.2.3'
         "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip"
         "$((Get-FileHash -LiteralPath $linuxArchive).Hash)  $linuxName"
     )
     if (Compare-Object $expectedSums $sums) { throw "Incorrect combined sums: $sums" }
+    & $signer -Certificate $certificate -Tag $mirrorArgs.Tag -Dist $mirrorArgs.Dist
     $assets = @(& $mirror @mirrorArgs)
-    if (Compare-Object @('vodka-win64.zip', $linuxName, 'SHA256SUMS.txt') $assets) { throw "Unexpected combined assets: $assets" }
+    if (Compare-Object @('vodka-win64.zip', $linuxName, 'SHA256SUMS.txt', 'SHA256SUMS.txt.sig') $assets) {
+        throw "Unexpected combined assets: $assets"
+    }
     $entries = @(python -B -c "import sys, tarfile; print(*tarfile.open(sys.argv[1]).getnames(), sep='\n')" $linuxArchive)
     if ($LASTEXITCODE -or 'vodka/vodka-launcher' -notin $entries -or
         @($entries -like '*launcher*').Count -ne 1 -or @($entries -like '*.py').Count -ne 0 -or
@@ -252,6 +281,8 @@ try {
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -AllowDirty
     Write-Host 'Release packaging checks passed.'
 } finally {
+    if ($certificate) { $certificate.Dispose() }
+    if ($rsa) { $rsa.Dispose() }
     if ((Test-Path -LiteralPath $fixture) -and (Resolve-Path -LiteralPath $fixture).ProviderPath -eq $fixture -and
         $fixture.StartsWith($temp, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $fixture -Recurse -Force
