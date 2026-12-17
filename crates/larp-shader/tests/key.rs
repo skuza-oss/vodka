@@ -513,6 +513,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/key.rs", "manifest", "TABLE", Memo),
     ("emit/key.rs", "module", "FACTS", Setting("facts")),
     ("emit/key.rs", "module", "SETTINGS_GEN", Memo),
+    ("emit/lower.rs", "place_values", "ON", EnvCache("LARP_PLACE_VALUES")),
     ("emit/lower.rs", "tls", "PROMOTE_CBVS_DISABLED", ThreadScope),
     ("emit/lower.rs", "tls", "ABI_SHRINK", ThreadScope),
     (
