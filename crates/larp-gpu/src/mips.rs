@@ -1662,6 +1662,22 @@ impl<T> WorkQueue<T> {
         state.jobs.pop_front().map(|(job, _)| job)
     }
 
+    // Move an existing job without changing capacity or duplicating its
+    // queue token. A worker may already have taken it; in that case it is
+    // already being processed and there is nothing to move.
+    fn prioritize(&self, matches: impl Fn(&T) -> bool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = state.jobs.iter().position(|(job, _)| matches(job)) else { return false };
+        if let Some(job) = state.jobs.remove(index) {
+            state.jobs.push_front(job);
+            drop(state);
+            self.ready.notify_one();
+            true
+        } else {
+            false
+        }
+    }
+
     fn close(&self) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.ready.notify_all();
@@ -1735,6 +1751,20 @@ mod work_queue_tests {
         assert_eq!(q.try_push(40), Err((Given::Stopped, 40)));
         assert_eq!(q.pop(), Some(20));
         assert_eq!(q.pop(), Some(30));
+        assert_eq!(q.pop(), None);
+    }
+
+    #[test]
+    fn prioritizing_existing_job_keeps_capacity_and_other_jobs() {
+        let q = WorkQueue::new(3);
+        for job in [1, 2, 3] { q.try_push(job).unwrap(); }
+        assert!(q.prioritize(|job| *job == 3));
+        assert!(!q.prioritize(|job| *job == 4));
+        assert_eq!(q.try_push(4), Err((Given::Full, 4)));
+        q.close();
+        assert_eq!(q.pop(), Some(3));
+        assert_eq!(q.pop(), Some(1));
+        assert_eq!(q.pop(), Some(2));
         assert_eq!(q.pop(), None);
     }
 
@@ -3357,6 +3387,7 @@ struct LoadedJob {
 static PENDING_LOADED: Mutex<FastMap<usize, Arc<LoadedJob>>> = Mutex::new(FastMap::with_hasher(FastHash::new()));
 static NEEDED: Mutex<Vec<Arc<LoadedJob>>> = Mutex::new(Vec::new());
 static NEEDED_ANY: AtomicBool = AtomicBool::new(false);
+static LOADED_WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
 const LAND_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 static LAND_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static VIEWS_BEFORE_COPY: AtomicU64 = AtomicU64::new(0);
@@ -3402,8 +3433,28 @@ pub(crate) fn needed(hosted: &Arc<Hosted>) {
     let Some(job) = job else { return };
     let mut jobs = NEEDED.lock().unwrap_or_else(|e| e.into_inner());
     if !job.landing.needed.swap(true, Relaxed) {
+        if loaded_priority_enabled() {
+            jobs.push(job.clone());
+            NEEDED_ANY.store(true, Release);
+            drop(jobs);
+            prioritize_loaded(&job);
+            return;
+        }
         jobs.push(job);
         NEEDED_ANY.store(true, Release);
+    }
+}
+
+/// Experimental: prioritize queued loaded textures requested by a view.
+/// Off unless explicitly enabled for a measured and visually checked run.
+fn loaded_priority_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("LARP_LOADED_PRIORITY").as_deref() == Ok("1"))
+}
+
+fn prioritize_loaded(job: &Arc<LoadedJob>) {
+    if loaded_priority_enabled() && let Some(Some(workers)) = LOADED_WORKERS.get() {
+        workers.queue.prioritize(|queued| Arc::ptr_eq(queued, job));
     }
 }
 
@@ -3442,12 +3493,19 @@ pub(crate) fn land_needed() {
 fn send_loaded_detile(job: Arc<LoadedJob>) -> Result<(), Arc<LoadedJob>> {
     // Bound small jobs as well as snapshot bytes (STAGED). A full queue
     // returns the original snapshot and Landing for immediate inline work.
-    static WORKERS: OnceLock<Option<Workers<Arc<LoadedJob>>>> = OnceLock::new();
-    let workers = WORKERS.get_or_init(|| {
+    let workers = LOADED_WORKERS.get_or_init(|| {
         Workers::start("larp-detile", EARLY_MOST as usize, |job: Arc<LoadedJob>| job.run())
     });
     match workers {
-        Some(workers) => workers.queue.try_push(job).map_err(|(_, job)| job),
+        Some(workers) => {
+            // A view can request the job before it reaches the queue.
+            let requested = loaded_priority_enabled().then(|| job.clone());
+            workers.queue.try_push(job).map_err(|(_, job)| job)?;
+            if let Some(requested) = requested && requested.landing.needed.load(Relaxed) {
+                prioritize_loaded(&requested);
+            }
+            Ok(())
+        }
         None => Err(job),
     }
 }
