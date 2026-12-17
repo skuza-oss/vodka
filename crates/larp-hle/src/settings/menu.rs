@@ -1105,6 +1105,10 @@ fn show(s: &mut State) {
     rows.push(rule());
     let selected = list.get(at).map(|&o| &s.opts[o]);
     let mut about = selected.map_or_else(Vec::new, |o| wrap(o.def.about, (COLUMNS - 2) as usize));
+    // Append this hint only in F10 so the shared launcher description stays unchanged.
+    if selected.is_some_and(|o| o.def.key == "rt_local_shadows") {
+        about.push("If dark rectangles appear around lights at night, try Low.".to_owned());
+    }
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
