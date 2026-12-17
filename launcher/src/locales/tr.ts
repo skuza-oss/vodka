@@ -1,4 +1,8 @@
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · Kayıtlı PSO hazırlanıyor",
+  "Workers: {0}": "{0} iş parçacığı",
+  "Compiled": "Derlenen",
+  "No recorded PSOs yet. Play once, then prepare again.": "Kayıtlı PSO yok. Oyunu çalıştırıp tekrar hazırlayın.",
   "Settings profile": "Ayar profili",
   "Manage profiles": "Profilleri yönet",
   "Choose the settings to use next time you play.": "Bir sonraki oyun oturumunda kullanılacak ayarları seç.",

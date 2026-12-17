@@ -1,5 +1,9 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · 正在预编译历史管线 (PSO)",
+  "Workers: {0}": "{0} 个工作线程",
+  "Compiled": "新编译",
+  "No recorded PSOs yet. Play once, then prepare again.": "尚无管线记录，请先运行一次游戏再准备。",
   "Settings profile": "设置方案",
   "Manage profiles": "管理方案",
   "Choose the settings to use next time you play.": "选择下次启动游戏时使用的设置。",

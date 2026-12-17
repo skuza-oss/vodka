@@ -1,6 +1,10 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · Préparation des PSO enregistrés",
+  "Workers: {0}": "{0} threads",
+  "Compiled": "Compilés",
+  "No recorded PSOs yet. Play once, then prepare again.": "Aucun PSO enregistré. Jouez puis relancez la préparation.",
   "Settings profile": "Profil de réglages",
   "Manage profiles": "Gérer les profils",
   "Choose the settings to use next time you play.": "Choisissez les réglages à utiliser au prochain lancement du jeu.",

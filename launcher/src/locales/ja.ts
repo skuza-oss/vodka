@@ -1,6 +1,10 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · 記録済み PSO を準備中",
+  "Workers: {0}": "{0} スレッド",
+  "Compiled": "コンパイル済み",
+  "No recorded PSOs yet. Play once, then prepare again.": "PSO の記録がありません。一度プレイしてから再度準備してください。",
   "Settings profile": "設定プロファイル",
   "Manage profiles": "プロファイルを管理",
   "Choose the settings to use next time you play.": "次回のプレイで使用する設定を選択します。",

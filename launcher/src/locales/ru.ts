@@ -1,5 +1,9 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · Подготовка записанных PSO",
+  "Workers: {0}": "Потоков: {0}",
+  "Compiled": "Скомпилировано",
+  "No recorded PSOs yet. Play once, then prepare again.": "Нет записанных PSO. Запустите игру, затем повторите подготовку.",
   "Settings profile": "Профиль настроек",
   "Manage profiles": "Управление профилями",
   "Choose the settings to use next time you play.": "Выберите настройки для следующего запуска игры.",

@@ -1,6 +1,10 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · 正在預編譯歷史管線 (PSO)",
+  "Workers: {0}": "{0} 個工作執行緒",
+  "Compiled": "新編譯",
+  "No recorded PSOs yet. Play once, then prepare again.": "尚無管線記錄，請先執行一次遊戲再準備。",
   "Settings profile": "設定檔",
   "Manage profiles": "管理設定檔",
   "Choose the settings to use next time you play.": "選擇下次啟動遊戲時要使用的設定。",

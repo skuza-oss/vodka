@@ -1,4 +1,8 @@
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · Przygotowanie zapisanych PSO",
+  "Workers: {0}": "Wątki: {0}",
+  "Compiled": "Skompilowano",
+  "No recorded PSOs yet. Play once, then prepare again.": "Brak zapisanych PSO. Zagraj raz i ponów przygotowanie.",
   "Settings profile": "Profil ustawień",
   "Manage profiles": "Zarządzaj profilami",
   "Choose the settings to use next time you play.": "Wybierz ustawienia na następne uruchomienie gry.",

@@ -1,4 +1,8 @@
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · إعداد مسارات PSO المسجلة",
+  "Workers: {0}": "{0} من خيوط العمل",
+  "Compiled": "تم التجميع",
+  "No recorded PSOs yet. Play once, then prepare again.": "لا توجد مسارات PSO مسجلة بعد. شغّل اللعبة ثم أعد التحضير.",
   "Settings profile": "ملف إعدادات شخصي",
   "Manage profiles": "إدارة الملفات الشخصية",
   "Choose the settings to use next time you play.": "اختر الإعدادات التي ستستخدمها في المرة القادمة التي تلعب فيها.",

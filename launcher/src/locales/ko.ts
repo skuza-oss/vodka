@@ -1,6 +1,10 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "2/2 · Preparing recorded PSOs": "2/2 · 기록된 PSO 준비 중",
+  "Workers: {0}": "작업 스레드 {0}개",
+  "Compiled": "컴파일됨",
+  "No recorded PSOs yet. Play once, then prepare again.": "기록된 PSO가 없습니다. 게임을 실행한 뒤 다시 준비하세요.",
   "Settings profile": "설정 프로필",
   "Manage profiles": "프로필 관리",
   "Choose the settings to use next time you play.": "다음에 게임을 시작할 때 사용할 설정을 선택하세요.",
