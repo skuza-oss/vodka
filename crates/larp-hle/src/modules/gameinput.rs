@@ -31,6 +31,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+pub(crate) mod calibration;
 mod feedback;
 mod haptics;
 pub(crate) mod menumouse;
@@ -482,9 +483,8 @@ fn alert_key_waits_for_the_settings_menu() {
     // F10 open: F11 is the menu's (its key rebinding hears it), never
     // the advisor's or the title's.
     assert_eq!(press(&[0x79]), Vec::<u8>::new());
-    // Tab three times to Controls, then move to the first binding and press Enter.
-    let downs = std::iter::repeat_n(0x28, crate::settings::first_binding_row());
-    for vk in [0x09; 3].into_iter().chain(downs).chain([0x0d]) {
+    // Open Controls and Movement & Camera, then edit the first binding.
+    for vk in [0x09, 0x09, 0x28, 0x28, 0x28, 0x0d, 0x0d] {
         assert!(press(&[vk]).is_empty());
     }
     assert_eq!(press(&[ALERT_KEY]), Vec::<u8>::new());
@@ -561,10 +561,12 @@ fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
-    // The left stick as a d-pad.
-    for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
-        if on {
-            held |= action;
+    // Leave the left stick free for the live calibration readout.
+    if !calibration::monitoring() {
+        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
+            if on {
+                held |= action;
+            }
         }
     }
     if chord {
@@ -1844,12 +1846,16 @@ impl Hub {
     ) {
         stats::poll_begins();
         let mode = playstation::mode();
-        let (mut pads, host_ids, ps_slots, keys, scripted, script_b) = {
+        let calibration_values = calibration::values();
+        let monitoring = calibration::monitoring();
+        let (raw_pads, mut pads, host_ids, ps_slots, keys, scripted, script_b) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
             let samples: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            let pads = samples.map(|sample| sample.map(|(pad, _)| pad));
+            let raw_pads = samples.map(|sample| sample.map(|(pad, _)| pad));
+            let pads = raw_pads
+                .map(|pad| pad.map(|pad| calibration::correct(pad, calibration_values)));
             let host_ids = samples.map(|sample| sample.map_or(0, |(_, id)| id));
             let ps_slots: [bool; PADS] = std::array::from_fn(|slot| source.pad_is_playstation(slot));
             let mut scripted = pads[0];
@@ -1857,9 +1863,16 @@ impl Hub {
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
-            (pads, host_ids, ps_slots, keys, scripted, script_b)
+            (raw_pads, pads, host_ids, ps_slots, keys, scripted, script_b)
         };
-        auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
+        // Keep remapper detection and motor routing on raw physical input.
+        let mut raw_hid = None;
+        auto.sample_into(mode, &raw_pads, &ps_slots, reports, |reports| {
+            playstation::pads_into(reports);
+            if monitoring {
+                raw_hid = reports.first().map(|&(_, pad)| pad);
+            }
+        });
         {
             let mut targets = lock(&self.motor_targets);
             if mode == playstation::Mode::Native {
@@ -1869,13 +1882,32 @@ impl Hub {
                     tracing::info!(active, "native PlayStation input");
                 }
             }
-            auto.motor_targets(mode, &pads, reports, &mut targets);
+            auto.motor_targets(mode, &raw_pads, reports, &mut targets);
+        }
+        if monitoring {
+            let host = raw_pads.iter().zip(&pads).enumerate()
+                .find_map(|(slot, (&raw, &corrected))| {
+                    raw.zip(corrected).map(|(raw, corrected)| {
+                        calibration::Sample::new(Some(slot), raw, corrected)
+                    })
+                });
+            let hid = || {
+                raw_hid.map(|raw| {
+                    calibration::Sample::new(None, raw, calibration::correct(raw, calibration_values))
+                })
+            };
+            let sample = if mode == playstation::Mode::Native {
+                hid().or(host)
+            } else {
+                host.or_else(hid)
+            };
+            calibration::publish(sample);
         }
         let activity = host_activity(&pads, &ps_slots);
         let physical_zero = pads[0];
         pads[0] = scripted;
         let hid = reports.first().copied();
-        let hid_ps_pad = hid.map(|(_, pad)| pad);
+        let hid_ps_pad = hid.map(|(_, pad)| calibration::correct(pad, calibration_values));
         let activity = select_host_pads(mode, &mut pads, activity, hid_ps_pad);
         if let Some(input) = activity {
             note_input(input);
@@ -2397,7 +2429,7 @@ fn forget(this: This, token: u64) {
 extern "system" fn stop_callback(this: This, token: u64) {
     forget(this, token);
 }
-/// Stops the callback, then waits up to `timeout` µs for a call of it that
+/// Stops the callback, then waits up to `timeout` Âµs for a call of it that
 /// is running; false on time-out, or from inside that callback (it cannot
 /// wait for itself), as documented. Either way it is never called again.
 extern "system" fn unregister_callback(this: This, token: u64, timeout: u64) -> bool {

@@ -1,6 +1,18 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Native requested \u00b7 Quality predicted": "要求原生 · 預計使用品質模式",
+  "Choose how the image is reconstructed.": "選擇影像重建方式。",
+  "Rendered FPS cap": "算繪幀率上限",
+  "Before frame generation.": "以畫格生成前為準。",
+  "Renderer reset": "重設算繪器",
+  "Unverified": "未驗證",
+  "Live request": "即時請求",
+  "Native effects and live safety are unverified.": "原生效果與遊戲中修改的安全性尚未驗證。",
+  "Estimated input size. Check F9 during play.": "預估輸入尺寸。遊戲中按 F9 查看。",
+  "Reduces detail on streamed textures only.": "只降低串流載入材質的細節。",
+  "Streamed texture detail": "串流材質細節",
+  "DLSS / FSR": "DLSS / FSR",
   "Settings profile": "設定檔",
   "Manage profiles": "管理設定檔",
   "Choose the settings to use next time you play.": "選擇下次啟動遊戲時要使用的設定。",

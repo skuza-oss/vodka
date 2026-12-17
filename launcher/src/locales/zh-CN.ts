@@ -1,5 +1,17 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Native requested \u00b7 Quality predicted": "请求原生 · 预计使用质量模式",
+  "Choose how the image is reconstructed.": "选择图像重建方式。",
+  "Rendered FPS cap": "渲染帧率上限",
+  "Before frame generation.": "以帧生成前为准。",
+  "Renderer reset": "重置渲染器",
+  "Unverified": "未经验证",
+  "Live request": "实时请求",
+  "Native effects and live safety are unverified.": "原生效果及游戏中修改的安全性未经验证。",
+  "Estimated input size. Check F9 during play.": "预计输入尺寸。游戏中按 F9 查看。",
+  "Reduces detail on streamed textures only.": "仅降低流式加载纹理的细节。",
+  "Streamed texture detail": "流式纹理细节",
+  "DLSS / FSR": "DLSS / FSR",
   "Settings profile": "设置方案",
   "Manage profiles": "管理方案",
   "Choose the settings to use next time you play.": "选择下次启动游戏时使用的设置。",

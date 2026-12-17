@@ -1,5 +1,17 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Native requested \u00b7 Quality predicted": "Запрошено исходное · ожидается качество",
+  "Choose how the image is reconstructed.": "Выберите способ реконструкции изображения.",
+  "Rendered FPS cap": "Лимит отрисованных FPS",
+  "Before frame generation.": "До генерации кадров.",
+  "Renderer reset": "Сброс рендера",
+  "Unverified": "Не проверено",
+  "Live request": "Запрос в игре",
+  "Native effects and live safety are unverified.": "Эффекты и безопасность изменений во время игры не проверены.",
+  "Estimated input size. Check F9 during play.": "Расчётное разрешение. Проверьте в игре через F9.",
+  "Reduces detail on streamed textures only.": "Снижает детализацию только потоковых текстур.",
+  "Streamed texture detail": "Детализация потоковых текстур",
+  "DLSS / FSR": "DLSS / FSR",
   "Settings profile": "Профиль настроек",
   "Manage profiles": "Управление профилями",
   "Choose the settings to use next time you play.": "Выберите настройки для следующего запуска игры.",

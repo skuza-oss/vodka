@@ -252,6 +252,8 @@ mod tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                 .env(CHILD, "1")
+                // Keep personal controller deadzones out of the default-response fixture.
+                .env_remove("APPDATA")
                 .env("LARP_DUALSENSE", "0")
                 .env("LARP_MNK", "0")
                 .output()

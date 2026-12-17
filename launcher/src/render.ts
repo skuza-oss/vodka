@@ -264,6 +264,9 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }
   }
+  if (key === 'upscaler_sharpening' && up === 'xess') {
+    return { disabled: true, offHint: t('DLSS / FSR') }
+  }
   if (key === 'upscaler_mode' || key === 'upscaler_sharpening') {
     if (up === 'off') return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
   }
@@ -273,8 +276,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
-      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).') }
+    if (!isNvidiaGpu() || up === 'off' || up === 'fsr' || up === 'xess') {
+      return { disabled: true, offHint: t('Only when Upscaler is set to DLSS or Auto.') }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
@@ -311,8 +314,8 @@ function renderSegmentedHtml(
 ): string {
   const label = kind === 'setting' ? state.definitions.get(key)?.label : launchFields.find(f => f.key === key)?.label
   if (!isNvidiaGpu() && (key === 'upscaler' || key === 'frame_generator')) {
-    options = options.filter(option => option.value !== 'dlss')
-    if (current === 'dlss') current = 'default'
+    options = options.map(option => option.value === 'dlss'
+      ? { ...option, disabled: true, title: t('DLSS needs an RTX card. FSR works on most GPUs.') } : option)
   }
   const pinned = !!state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)
   return renderChoices(kind, key, label ?? key, current, options, disabled || pinned)
@@ -417,7 +420,7 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const { console: profile, resolution } = state.config.launch
   const backend = settingValue('upscaler')
   const opts = ['default', ...choices].map(mode => {
-    const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
+    const size = state.config.launch.ultrawide ? '' : renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
     const label = mode === 'default' && size
       ? t('Auto ({0})', formatChoiceLabel(defaultUpscalerMode(profile))) : formatChoiceLabel(mode)
     return [mode, size ? `${label} · \u2066${size}\u2069` : label]
@@ -431,6 +434,14 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
     </div>`
 }
 
+function timingLabel(def: Definition): string {
+  if (def.timing === 'start' || (def.xessStartup && settingValue('frame_generator') === 'xess')) {
+    return t('Next launch')
+  }
+  if (def.timing === 'reset') return 'F10 · ' + t('Renderer reset')
+  return def.advanced ? t('Unverified') : 'F10 · ' + t('Live request')
+}
+
 function renderTitleSettingRow(def: Definition): string {
   const decoration = def.key === 'decoration_resolution_shift' ? decorationResolution : undefined
   const label = decoration?.label ?? def.label
@@ -439,7 +450,11 @@ function renderTitleSettingRow(def: Definition): string {
   const modified = isRes ? isLaunchModified('resolution') : isTitleModified(def.key)
   const dim = getFieldDimState(def.key)
   const id = 'setting-' + def.key
+  const limit = def.key === 'frame_generation' && frameGenerationOptions().find(o => o.value === current && o.disabled)
   const desc = dim.disabled && dim.offHint ? dim.offHint
+    : current === 'dlss' && !isNvidiaGpu() ? 'DLSS needs an RTX card. FSR works on most GPUs.'
+    : limit && limit.title ? limit.title
+    : def.key === 'upscaler_mode' && current !== settingValue(def.key) ? 'Native requested · Quality predicted'
     : def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
       ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
       : friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description)
@@ -495,8 +510,9 @@ function renderTitleSettingRow(def: Definition): string {
             ? `<span class="setting-label">${tx(label)}</span>`
             : `<label class="setting-label" for="${id}">${tx(label)}</label>`}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
+          <span class="setting-match">${def.evidence === 'Experimental' ? tx('Experimental') + ' · ' : ''}${esc(timingLabel(def))}</span>
         </div>
-        ${desc ? '<p class="setting-desc">' + tx(desc) + '</p>' : ''}
+        ${def.advanced && !decoration ? '<code class="setting-desc">' + esc(def.key) + '</code>' : desc ? '<p class="setting-desc">' + tx(desc) + '</p>' : ''}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"
