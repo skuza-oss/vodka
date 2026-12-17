@@ -163,15 +163,52 @@ fn pipeline_keys() {
     // because HostPipeline::new intentionally routes only the two NVIDIA
     // sun-tile compute shaders to lean=true without altering fn build or any
     // other pipeline's root signature or blob key.
+    // Keep the entire build range covered. Separate snapshots identify
+    // which part changed without masking edits in neighbouring stages.
+    let build = section(HOST, "fn build(", "let make = |desc:");
+    let (part, build) = build.split_at(build.find("let dwords = t.user_data_dwords();").unwrap());
+    pin(
+        "stage selection",
+        [part],
+        "c271714f1180992852178d835836d58dcdcbf8dcfc911e6cae4c8fdd14f9ef0c",
+    );
+    let (part, build) = build.split_at(build.find("bound.push(stage);").unwrap());
+    pin(
+        "root parameters and sampler placement",
+        [part],
+        "3119c9d4d3c78b845067af373b19acaac42ed62a05d9f8d78ac76c89b43af8ff",
+    );
+    let (part, build) = build.split_at(build.find("name: format!(\"{shaders:?}\").into(),").unwrap());
+    pin(
+        "compute pipeline construction",
+        [part],
+        "9824eeec45c0cc19c5f17594ec21be57047895a22977361f3d4a18ec255c141d",
+    );
+    let (part, build) = build.split_at(build.find("let Some(g) = g else {").unwrap());
+    pin(
+        "compute pipeline state",
+        [part],
+        "f2394b6ed90fa6aaf90533657141b859d2ab0f3f68365c541c554a8dc7c91e3f",
+    );
+    let (part, build) = build.split_at(build.find("name: format!(\"{shaders:?}\").into(),").unwrap());
+    pin(
+        "mesh pipeline construction",
+        [part],
+        "f842c0eac528353041ca37b4948e07350372bd2e812fd33735c28fe582133bd8",
+    );
+    pin(
+        "mesh pipeline state",
+        [build],
+        "ba1ddea4232f93c44e6e9fa4988373195730064af5aff0003f9deaa885c73cf0",
+    );
     pin(
         "root signature and blob inputs",
         [
             section(HOST, "const RECTANGLES:", "pub(crate) struct Stage"),
             section(HOST, "pub(crate) fn table_srv_range_flags(", "\n}"),
-            section(HOST, "fn build(", "let make = |desc:"),
             section(HOST, "fn code_bytes", "\n#[cfg(test)]"),
         ],
-        "166e4234f6dee1ad79e7d08bcb762b7b6fb540ba45a82ca0430f1d6720b3ec29",
+        "891e64c09f9c2377a5f11ea4f108eec54839c913abea7c249bb0e61d1365a792",
     );
     // Include the conversion both to and from sampler words, as well as
     // the ordered table and the places appended to the serialized root.
