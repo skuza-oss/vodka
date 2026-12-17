@@ -1384,6 +1384,34 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+// A miss-only kernel can inherit the translator's RT bindings even after
+// DXC eliminated the walk. Plan::new would then require a TLAS or skip it.
+// Only prune reserved roots that the validated replacement does not read.
+fn prune_unused_rt(srvs: &mut Vec<u8>, uavs: &mut Vec<u8>, bindings: &[Binding]) {
+    let used = |kind, slot: u8| bindings.iter().any(|b| {
+        b.kind == kind && b.space == ROOT_CBV_SPACE && (b.lower..=b.upper).contains(&u32::from(slot))
+    });
+    srvs.retain(|&s| !(is_rtas_slot(s) || s == larp_shader::emit::SLOT_MEMORY) || used(4, s));
+    uavs.retain(|&s| {
+        !(crate::rt::is_positions_slot(s) || s == SLOT_RT_COUNTS || s == larp_shader::emit::SLOT_FAULTS)
+            || used(7, s)
+    });
+}
+
+#[test]
+fn miss_kernel_keeps_live_roots_and_table_slots() {
+    use larp_shader::emit::{SLOT_MEMORY, SLOT_TABLES, SLOT_FAULTS};
+    let mut srvs = vec![0, SLOT_TABLES, SLOT_MEMORY, SLOT_RTAS];
+    let mut uavs = vec![1, SLOT_FAULTS, SLOT_RT_COUNTS, crate::rt::SLOT_POOL];
+    let memory = u32::from(SLOT_MEMORY);
+    let b = Binding { kind: 4, space: ROOT_CBV_SPACE, lower: memory, upper: memory, structure: false };
+    prune_unused_rt(&mut srvs, &mut uavs, &[b]);
+    assert_eq!(srvs, [0, SLOT_TABLES, SLOT_MEMORY]);
+    assert_eq!(uavs, [1]);
+    prune_unused_rt(&mut srvs, &mut uavs, &[]);
+    assert_eq!(srvs, [0, SLOT_TABLES]);
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -1512,6 +1540,12 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     *host = with;
+    if stage == "compute" && file.views.is_empty() && !file.heap
+        && file.path.parent().is_some_and(|p| p.ends_with("ham-no-dxr"))
+        && !file.bindings.iter().any(|b| b.structure)
+    {
+        prune_unused_rt(&mut host.root_srvs, &mut host.root_uavs, &file.bindings);
+    }
     host.dxil = file.bytes.clone();
     // The replacement's own code says how it reads its views: no place is
     // shown an unsigned twin for it (`crate::halves`).

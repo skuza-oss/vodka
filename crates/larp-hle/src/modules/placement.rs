@@ -879,9 +879,13 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
+<<<<<<< HEAD
+/// Number of logical processors available to the frame recording pool.
+=======
 /// Effective logical processor count available to title and frame threads
 /// (the bound P-core / L3-domain pool when fast or primary mode binds, else total
 /// logical processors).
+>>>>>>> upstream/main
 pub fn effective_frame_threads() -> usize {
     bound_to()
         .map(|m| m.count_ones() as usize)

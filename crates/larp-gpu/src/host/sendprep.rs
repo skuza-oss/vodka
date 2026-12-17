@@ -372,6 +372,12 @@ fn plan(lists: &[This]) -> Plan {
 }
 
 fn plan_with(lists: &[This], threshold: u64) -> Plan {
+<<<<<<< HEAD
+    let mut seen = super::FastSet::<This>::default();
+    if lists.iter().copied().filter(|list| !list.is_null()).any(|list| !seen.insert(list)) {
+        add(CUT_TWICE, 1);
+        return Plan { cuts: Cuts::Fallback, hosts: Vec::new(), summaries: Vec::new() };
+=======
     thread_local! {
         static SCRATCH: RefCell<PlanScratch> = RefCell::new(PlanScratch::default());
     }
@@ -392,17 +398,26 @@ fn plan_in(lists: &[This], threshold: u64, scratch: &mut PlanScratch) -> Plan {
             #[cfg(feature = "diagnostics")]
             summaries: Vec::new(),
         };
+>>>>>>> upstream/main
     }
     let hosts: Vec<Vec<&super::HostList>> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
     let counts: Vec<usize> = hosts.iter().map(Vec::len).collect();
     {
         let line = super::line();
+<<<<<<< HEAD
+        (line.written.clone(), line.by_copy.clone())
+    };
+    let mut textures = TextureWrites::new();
+    let sums: Vec<Summary> = lists.iter().zip(&hosts).map(|(&list, hosts)| {
+        let mut summary = summary(hosts, Some((&written, &by_copy)), &mut textures);
+=======
         written.extend_from_slice(&line.written);
         by_copy.extend_from_slice(&line.by_copy);
     }
     let mut textures = TextureWrites::new();
     let sums: Vec<Summary> = lists.iter().zip(&hosts).map(|(&list, hosts)| {
         let mut summary = summary(hosts, Some((written, by_copy)), &mut textures);
+>>>>>>> upstream/main
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
         summary.run |= crate::list::has_setup_sync(list);
@@ -413,12 +428,16 @@ fn plan_in(lists: &[This], threshold: u64, scratch: &mut PlanScratch) -> Plan {
     let cuts = cut_bounds_with(&sums, parts(), threshold, || {
         crate::copyback::buffers::will_copy(&textures)
     });
+<<<<<<< HEAD
+    Plan { cuts, hosts: counts, summaries: sums }
+=======
     Plan {
         cuts,
         hosts: counts,
         #[cfg(feature = "diagnostics")]
         summaries: sums,
     }
+>>>>>>> upstream/main
 }
 
 #[cfg(test)]
@@ -573,9 +592,13 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
             CALL.with(|c| {
                 *c.borrow_mut() = Some(Call {
                     mode: m,
+<<<<<<< HEAD
+                    bounds,
+=======
                     #[cfg(feature = "diagnostics")]
                     bounds,
                     #[cfg(feature = "diagnostics")]
+>>>>>>> upstream/main
                     summaries: Vec::new(),
                     run_ends,
                     group: 0,
@@ -594,9 +617,13 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     CALL.with(|c| {
         *c.borrow_mut() = Some(Call {
             mode: m,
+<<<<<<< HEAD
+            bounds: bounds.clone(),
+=======
             #[cfg(feature = "diagnostics")]
             bounds: bounds.clone(),
             #[cfg(feature = "diagnostics")]
+>>>>>>> upstream/main
             summaries: plan.summaries,
             run_ends: Vec::new(),
             group: 0,
@@ -870,6 +897,8 @@ mod tests {
         // The duplicate guard returns before the title lists are inspected.
         let list: This = std::ptr::dangling();
         assert_eq!(plan(&[list, list]).cuts, Cuts::Fallback);
+<<<<<<< HEAD
+=======
     }
 
     #[test]
@@ -884,6 +913,7 @@ mod tests {
         assert!(scratch.seen.is_empty() && scratch.written.is_empty() && scratch.by_copy.is_empty());
         assert_eq!(capacities, (scratch.seen.capacity(), scratch.written.capacity(), scratch.by_copy.capacity()));
         assert!(scratch.seen.insert(list));
+>>>>>>> upstream/main
     }
 
     #[test]

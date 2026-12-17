@@ -322,6 +322,26 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
     let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: the runtime's context and a description of the type it names.
     Some(unsafe { (api.query)(&mut context.handle, copy.as_mut_ptr().cast()) })
+<<<<<<< HEAD
+}
+
+/// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
+/// barriers give them (`ffxGetDX12StateFromResourceState`).
+fn legacy_state(state: u32) -> u32 {
+    const MAP: [(u32, u32); 9] = [
+        (ffx::STATE_UNORDERED_ACCESS, 0x8),
+        (ffx::STATE_COMPUTE_READ, 0x40),
+        (1 << 3, 0x80),   // pixel read
+        (1 << 4, 0x800),  // copy source
+        (1 << 5, 0x400),  // copy destination
+        (1 << 6, 0x200),  // indirect argument
+        (1 << 8, 0x4),    // render target
+        (1 << 9, 0x10),   // depth attachment
+        (1 << 0, 0),      // common
+    ];
+    MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
+=======
+>>>>>>> upstream/main
 }
 
 fn once_failed(what: &str, result: u32) {
@@ -351,15 +371,22 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         ran = true;
         // A refused context can still receive dispatches. Resolve the list
         // first so its miss is attached to the correct deferred recording.
+<<<<<<< HEAD
+        let (Some(api), Some(runtime)) = (ffx::api(), ctx.runtime.as_ref()) else {
+=======
         // Match frame generation's device-loss guard. Keep the miss on this
         // list and skip resource transitions as well as the SDK dispatch.
         let api = ffx::api().filter(|_| !ffx::device_removed());
         let (Some(api), Some(runtime)) = (api, ctx.runtime.as_ref()) else {
+>>>>>>> upstream/main
             if let Some(runtime) = &ctx.runtime {
                 runtime.missed();
             }
             SKIPPED.fetch_add(1, Relaxed);
+<<<<<<< HEAD
+=======
             crate::dlssfg::missed_upscale(Some(title_list));
+>>>>>>> upstream/main
             return;
         };
         let named = title.resources.map(|r| r.resource as This);
@@ -418,7 +445,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
         }
         let Some((result, reset)) = result else {
+<<<<<<< HEAD
+=======
             crate::dlssfg::missed_upscale(Some(title_list));
+>>>>>>> upstream/main
             return;
         };
         // The runtime left the list in a state of its own.
@@ -457,7 +487,10 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         if let Some(runtime) = &ctx.runtime {
             runtime.missed();
         }
+<<<<<<< HEAD
+=======
         crate::dlssfg::missed_upscale(None);
+>>>>>>> upstream/main
         SKIPPED.fetch_add(1, Relaxed);
     }
     code

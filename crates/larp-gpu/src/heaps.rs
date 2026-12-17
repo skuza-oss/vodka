@@ -35,9 +35,14 @@
 //! with every piece free is released, but for one spare of each kind kept
 //! empty for the next buffers (uploads keep a bounded burst reserve): made and let go every frame, they would
 //! otherwise make and release a heap at the boundary. When memory use
+<<<<<<< HEAD
+//! reaches the target on a tight-budget card, the sweep can release a card
+//! spare of each kind after 5 seconds idle, or 1 second over budget. A heap's number stays
+=======
 //! reaches the target on a tight-budget card, the sweep can release each
 //! idle card spare. Past the budget, it shortens the wait on any card.
 //! A heap's number stays
+>>>>>>> upstream/main
 //! its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
@@ -289,14 +294,34 @@ static UPLOAD_GROWTH: crate::refill::Refill = crate::refill::Refill::new();
 const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const UPLOAD_LIMIT: usize = 8;
 const UPLOAD_IDLE_MS: u64 = 10_000;
+<<<<<<< HEAD
+static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+=======
 // Publish the entire reserve policy at once to growth and return paths.
 static UPLOAD_SPARES: AtomicUsize = AtomicUsize::new(UPLOAD_LIMIT);
+>>>>>>> upstream/main
 static LOW_RAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn low_ram() -> bool {
     LOW_RAM.load(Ordering::Relaxed)
 }
 
+<<<<<<< HEAD
+fn ram_pressure(previous: bool, available: Option<u64>) -> bool {
+    available.map_or(previous, |bytes| bytes < if previous { 3 << 30 } else { 2 << 30 })
+}
+
+#[test]
+fn ram_pressure_requires_headroom_before_retaining_pages_again() {
+    for previous in [false, true] {
+        assert_eq!(ram_pressure(previous, None), previous);
+        assert!(ram_pressure(previous, Some((2 << 30) - 1)));
+        assert_eq!(ram_pressure(previous, Some(2 << 30)), previous);
+        assert!(!ram_pressure(previous, Some(3 << 30)));
+    }
+}
+
+=======
 // Adapted from JamesCicada's #1675. The arena and upload reserve share
 // one sample and stay lean until both commit and physical RAM recover.
 fn ram_pressure(previous: bool, headroom: Option<(u64, u64)>) -> bool {
@@ -319,6 +344,7 @@ fn upload_spares(ram: bool, headroom: Option<(u64, u64)>, video: Option<[u64; 4]
 fn upload_growth_allowed() -> bool {
     UPLOAD_SPARES.load(Ordering::Relaxed) == UPLOAD_LIMIT
 }
+>>>>>>> upstream/main
 
 fn needs_room(pool: &Pool) -> bool {
     if pool.growth != Growth::Ready || !upload_growth_allowed() {
@@ -377,6 +403,20 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, limit: usize, newest:
 /// newest warm spare survives, and under critical pressure none do.
 /// Freeing a heap can enter the driver, so release after unlocking the table.
 pub(crate) fn second() {
+<<<<<<< HEAD
+    let ram = ram_pressure(low_ram(), crate::host::available_physical_ram());
+    LOW_RAM.store(ram, Ordering::Relaxed);
+    if ram {
+        crate::pager::reclaim_kept();
+    }
+    if !crate::perf_flags::upload_heap_retain() && !crate::perf_flags::heap_grow_one() {
+        return;
+    }
+    let pressure = ram || crate::host::host().and_then(|h| h.video_memory())
+        .is_some_and(|[_, _, budget, used]| budget > 0 && used > budget / 4 * 3);
+    PRESSURE.store(pressure, Ordering::Relaxed);
+    if !crate::perf_flags::upload_heap_retain() {
+=======
     let headroom = crate::pipeline::avail_memory_headroom();
     let ram = ram_pressure(low_ram(), headroom);
     LOW_RAM.store(ram, Ordering::Relaxed);
@@ -389,6 +429,7 @@ pub(crate) fn second() {
     crate::detile_gpu::trim_idle();
     let pressure = limit < UPLOAD_LIMIT;
     if !pressure && !crate::perf_flags::upload_heap_retain() {
+>>>>>>> upstream/main
         return;
     }
     let now = crate::host::now_ms();
@@ -723,6 +764,19 @@ pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
     let now = crate::host::now_ms();
+<<<<<<< HEAD
+    let released = {
+        let mut pools = pools();
+        CARD_KINDS.map(|kind| {
+            let pool = &mut pools[kind as usize];
+            let growth = pool.growth;
+            let spare = pool.heaps.iter_mut()
+                .find(|h| h.as_ref().is_some_and(|h| trim_card_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
+                .and_then(Option::take);
+            (kind, spare)
+        })
+    };
+=======
     let released = CARD_KINDS.map(|kind| {
         let mut pool = pool(kind);
         let growth = pool.growth;
@@ -731,6 +785,7 @@ pub(crate) fn trim_idle_card_spare() {
             .and_then(Option::take);
         (kind, spare)
     });
+>>>>>>> upstream/main
     // This sweep only runs at or above target. Reclaim before returning,
     // even if the next memory sample would allow deferral again.
     for (kind, spare) in released {
@@ -862,6 +917,8 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
+=======
     fn repeated_upload_bursts_reuse_one_spare_unless_ram_is_critical() {
         let gib = 1 << 30;
         let allocations = |sample| {
@@ -910,6 +967,7 @@ mod tests {
     }
 
     #[test]
+>>>>>>> upstream/main
     fn only_over_budget_cards_use_the_short_spare_timeout() {
         use crate::cardmem::Figures;
         for (budget, tight) in [(7_u64 << 30, true), (16 << 30, false)] {

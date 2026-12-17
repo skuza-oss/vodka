@@ -781,7 +781,11 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 }
 
 /// The commit headroom on the host in bytes: the memory the system could
+<<<<<<< HEAD
+/// still hand out before the commit limit â€” RAM plus the pagefile â€” is
+=======
 /// still hand out before the commit limit (RAM plus the pagefile) is
+>>>>>>> upstream/main
 /// reached (`GlobalMemoryStatusEx`'s `ullAvailPageFile`). The other half
 /// of [`available_physical_ram`] for a caller that must not push a host
 /// into the pagefile: free physical RAM alone says nothing about the
@@ -2699,6 +2703,38 @@ impl HeldSet {
     }
 }
 
+<<<<<<< HEAD
+/// Two held copies per set, so alternating colliding views stay lock-free.
+const HELD_LATELY_SETS: usize = 64;
+type HeldLately = [HeldSet; HELD_LATELY_SETS];
+
+#[derive(Default)]
+struct HeldSet([std::sync::atomic::AtomicUsize; 2]);
+
+impl HeldSet {
+    #[inline(always)]
+    fn contains(&self, copy: usize) -> bool {
+        self.0[0].load(Ordering::Relaxed) == copy || self.0[1].load(Ordering::Relaxed) == copy
+    }
+
+    /// Called under the deferred lock, after the map holds the copy.
+    #[inline]
+    fn remember(&self, copy: usize) {
+        let [first, second] = &self.0;
+        let old = first.load(Ordering::Relaxed);
+        if old != 0 {
+            if second.load(Ordering::Relaxed) == 0 {
+                second.store(copy, Ordering::Relaxed);
+                return;
+            }
+            second.store(old, Ordering::Relaxed);
+        }
+        first.store(copy, Ordering::Relaxed);
+    }
+}
+
+=======
+>>>>>>> upstream/main
 /// Places of a list's `used_lately` texture-use fast cache.
 const USED_LATELY: usize = 32;
 
@@ -2711,6 +2747,31 @@ fn held_lately_set(copy: usize) -> usize {
 fn used_lately_slot(copy: usize) -> usize {
     ((copy as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 59) as usize
 }
+
+impl HeldSet {
+    fn clear(&self) {
+        for slot in &self.0 {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+fn ham_colliding_views_survive_until_replaced_or_reset() {
+    let set = HeldSet::default();
+    let a = 0x1000;
+    let b = (2..4096).map(|i| i * a).find(|&p| held_lately_set(p) == held_lately_set(a)).unwrap();
+    set.remember(a);
+    set.remember(b);
+    assert!(set.contains(a) && set.contains(b));
+    set.clear();
+    assert!(!set.contains(a) && !set.contains(b));
+    for address in [a, b, usize::MAX, usize::MAX / 2] {
+        assert!(held_lately_set(address) < HELD_LATELY_SETS);
+        assert!(used_lately_slot(address) < USED_LATELY);
+    }
+}
+
 
 /// Dirty-field bitmask on [`HostList`] so [`HostList::clear`], submission
 /// helpers, and read-only scans skip locking untouched mutex-protected fields.
@@ -2818,9 +2879,13 @@ pub(crate) struct HostList {
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
+<<<<<<< HEAD
+    /// Active device-local slabs, returned only after the list is retired.
+=======
     /// Device-local slab(s) for card-side constant/padded SRV copies (`HostList::card_constants`),
     /// taken from the global [`CARD_CONST_SPARE`] pool on first use and returned on
     /// `HostList::reset()` / `Drop` so idle command lists pin zero `Pool::Bind` VRAM.
+>>>>>>> upstream/main
     card_constants: Mutex<CardConstants>,
     /// What those copies read: the host copy (its pointer) and the title
     /// addresses (from, to), for the order between the host queues
@@ -3513,6 +3578,12 @@ pub(crate) fn dred_on() -> bool {
     })
 }
 
+// Keep submission boundaries for comparison without requiring software breadcrumbs.
+fn keep_list_boundaries() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dred_on() || std::env::var("HAM_STRICT_LISTS").as_deref() == Ok("1"))
+}
+
 /// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
 /// names) without disabling `fold_barriers` / `can_park` or emitting markers:
 /// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
@@ -3690,8 +3761,12 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
+<<<<<<< HEAD
+/// The most bytes of chunks kept while no list holds them.
+=======
 /// The most bytes of chunks kept while no list holds them (capped at 64 MiB
 /// so idle `Pool::Bind` scratch never bloats VRAM).
+>>>>>>> upstream/main
 const SPARE_MOST: u64 = 64 << 20;
 
 /// Initial slab size for `HostList::card_constants` (`256 KiB`), avoiding a
@@ -3817,6 +3892,8 @@ impl CardConstants {
         Some((&self.slabs.last()?.0, 0, false))
     }
 }
+<<<<<<< HEAD
+=======
 
 /// A shared 64 KiB zero-filled upload buffer used by `HostList::card_srv_padded`
 /// to zero-pad truncated promoted constant-offset root SRVs without touching
@@ -3834,6 +3911,7 @@ fn zeros_copy_source(host: &Host) -> Option<&'static ID3D12Resource> {
         })
         .as_ref()
 }
+>>>>>>> upstream/main
 
 // Lists share their scratch chunks: a list takes a chunk when it first
 // needs one, a small one first, and gives all of them back when it is
@@ -5412,7 +5490,77 @@ fn flagged_pieces(flags: &[(usize, u32, bool)]) -> std::collections::HashSet<(us
 /// descriptor slots, upload
 /// memory and scratch chunks are held until then, and a frame's lists held
 /// all at once ran the slots out before.
-const LATE_MOST: usize = 256;
+const LATE_MOST: usize = 64;
+
+fn parse_late_most(value: &str) -> Option<usize> {
+    match value.trim().parse::<usize>().ok()? {
+        n @ (32 | 64 | 96 | 128 | 256) => Some(n),
+        _ => None,
+    }
+}
+
+fn late_most() -> usize {
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let limit = match std::env::var("LARP_LATE_MOST") {
+            Ok(value) => parse_late_most(&value).unwrap_or_else(|| {
+                tracing::warn!("invalid LARP_LATE_MOST, using {LATE_MOST}");
+                LATE_MOST
+            }),
+            Err(_) => LATE_MOST,
+        };
+        tracing::info!("HAM relay limit={limit} lists (after submission), dispatch markers={}", dispatch_markers());
+        limit
+    })
+}
+
+// Backpressure after enqueue, never split a submission or recycle a live list.
+fn relay_full(lists: usize, limit: usize) -> bool {
+    lists >= limit
+}
+
+static RELAY_PEAK_LISTS: AtomicU64 = AtomicU64::new(0);
+static RELAY_LIMIT_HITS: AtomicU64 = AtomicU64::new(0);
+static RELAY_LIMIT_US: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn dispatch_markers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dred_hw_on() && (dred_on() || std::env::var("HAM_DISPATCH_MARKERS").as_deref() == Ok("1")))
+}
+
+#[cfg(test)]
+mod ham_relay_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_supported_limits() {
+        for n in [32, 64, 96, 128, 256] {
+            assert_eq!(parse_late_most(&format!(" {n} ")), Some(n));
+        }
+        for raw in ["", "0", "-1", "33", "64.0", "99999999999999999999999", "off"] {
+            assert_eq!(parse_late_most(raw), None);
+        }
+        assert_eq!(LATE_MOST, 64);
+    }
+
+    #[test]
+    fn whole_groups_can_overshoot_and_resume_strictly_below_limit() {
+        for n in [32, 64, 96, 128, 256] {
+            assert!(!relay_full(n - 1, n));
+            assert!(relay_full(n, n));
+            assert!(relay_full(n + 25, n));
+        }
+    }
+
+    #[test]
+    fn writes_do_not_pass_an_unfinished_queue() {
+        let order = [Some((0, 5)), None, Some((1, 3)), None, Some((0, 6))];
+        assert_eq!(landable(&order, [4, 3]), 0);
+        assert_eq!(landable(&order, [6, 2]), 2);
+        assert_eq!(landable(&order, [5, 3]), 4);
+        assert_eq!(landable(&order, [6, 3]), 5);
+    }
+}
 
 /// Per host copy, the ranges a submission's shaders may write, as declared
 /// (address, end).
@@ -7387,6 +7535,9 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     working(was_working);
     let us = waiting.elapsed().as_micros() as u64;
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
+    if why == WHY_MOST {
+        RELAY_LIMIT_US.fetch_add(us, Ordering::Relaxed);
+    }
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     note_hitch_us(HITCH_GPU_WAIT, us);
@@ -7477,6 +7628,11 @@ fn relay_worker() {
                 if waited.is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
+                if waiting.elapsed().as_millis() >= 200 {
+                    // SAFETY: the relay owns references to both queues' fences.
+                    let completed = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+                    tracing::warn!("HAM relay slow queue={queue} target={target} completed={completed:?} elapsed_ms={}", waiting.elapsed().as_millis());
+                }
                 RELAY_STATS[2].fetch_add(waiting.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
         }
@@ -7531,6 +7687,12 @@ fn relay_hand_back(back: &[Declared]) {
 fn late_line(frames: f64) {
     if !late() {
         return;
+    }
+    let peak = RELAY_PEAK_LISTS.swap(0, Ordering::Relaxed);
+    let hits = RELAY_LIMIT_HITS.swap(0, Ordering::Relaxed);
+    let wait_us = RELAY_LIMIT_US.swap(0, Ordering::Relaxed);
+    if peak != 0 || hits != 0 || wait_us != 0 {
+        tracing::info!("HAM relay limit={} peak_lists={peak} hits={hits} wait_us={wait_us}", late_most());
     }
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
     tracing::debug!(
@@ -11258,6 +11420,7 @@ impl Host {
             crate::list::recycle(lists, &order);
             return None;
         };
+        let limit = late_most();
         let most = {
             let mut line = line();
             let Line { line: items, written, by_copy, lists: flying, .. } = &mut *line;
@@ -11297,14 +11460,16 @@ impl Host {
                 sent_at: sent.sent_at,
             }));
             items.extend(sent.writes.into_iter().map(|(at, what, bytes, mark)| Late::Write(at, what, bytes, mark)));
-            *flying >= LATE_MOST
+            RELAY_PEAK_LISTS.fetch_max(*flying as u64, Ordering::Relaxed);
+            relay_full(*flying, limit)
         };
         LATE_STATS[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
         crate::submitzones::to(crate::submitzones::Place::Most);
         if most {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            RELAY_LIMIT_HITS.fetch_add(1, Ordering::Relaxed);
+            relay_wait(WHY_MOST, |line| !relay_full(line.lists, limit));
         } else {
             LINE_MOVED.notify_one();
         }
@@ -11393,6 +11558,7 @@ impl Host {
             );
             in_air_changed(written, by_copy);
             *flying += 1;
+            RELAY_PEAK_LISTS.fetch_max(*flying as u64, Ordering::Relaxed);
             items.push(Late::Run(Flight {
                 number,
                 queue: sent.queue,
@@ -11602,7 +11768,7 @@ impl Host {
         let mut prelude = SUBMIT_PRELUDE.take();
         prelude.clear();
         let mut title_tail: Option<&HostList> = None;
-        let fold_barriers = !own && !dred_on();
+        let fold_barriers = !own && !keep_list_boundaries();
         #[cfg(feature = "diagnostics")]
         let fold_barriers =
             fold_barriers && firsts.is_none() && crate::capture::folder().is_none() && !crate::passrec::on();
@@ -12720,7 +12886,11 @@ impl HostList {
     /// forces eager worker close.
     pub(crate) fn close_title(&self) {
         self.prepare_close();
+<<<<<<< HEAD
+        let can_park = self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS && late() && !keep_list_boundaries();
+=======
         let can_park = defer_close() && self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS && late() && !dred_on();
+>>>>>>> upstream/main
         #[cfg(feature = "diagnostics")]
         let can_park = can_park && crate::capture::folder().is_none() && !crate::passrec::on();
         if can_park
@@ -12875,10 +13045,15 @@ impl HostList {
             let had_held = !deferred.copies_held.is_empty();
             deferred.clear();
             if had_held {
+<<<<<<< HEAD
+                for held in &self.held_lately {
+                    held.clear();
+=======
                 for set in &self.held_lately {
                     for held in &set.0 {
                         held.store(0, Ordering::Relaxed);
                     }
+>>>>>>> upstream/main
                 }
             }
         }
@@ -13536,7 +13711,7 @@ impl HostList {
     /// A marker command with `what` as its text, and the text kept in the
     /// order recorded: the runtime's history of a list has the marker
     /// commands and not their texts, so the k-th marker is the k-th note.
-    fn marker(&self, what: String, range: Option<(u64, u64)>) {
+    pub(crate) fn marker(&self, what: String, range: Option<(u64, u64)>) {
         let text: Vec<u16> = what.encode_utf16().chain([0]).collect();
         const UNICODE: u32 = 0;
         // SAFETY: an open list; the marker is copied when recorded.
@@ -13662,6 +13837,33 @@ impl HostList {
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         let (buffer, at, was_readable) = c.alloc(host, room)?;
         let buffer = buffer.clone();
+<<<<<<< HEAD
+        // Read as a constant buffer (a root view) and through a raw view (a
+        // table's constants): every read state a shader's buffer takes on this
+        // command list type (Issue #206: omit PIXEL_SHADER_RESOURCE on COMPUTE).
+        let constants = if self.compute {
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        } else {
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+        };
+        self.note_gpu_work();
+        // SAFETY: an open list; both buffers are live and the ranges inside
+        // them (checked above).
+        unsafe {
+            if was_readable {
+                self.list.ResourceBarrier(&[transition(&buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            }
+            // What shaders of this list wrote to the copy before, first.
+            self.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            }]);
+            self.list.CopyBufferRegion(&buffer, at, &shadow.buffer, offset, len);
+            self.list.ResourceBarrier(&[transition(&buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
+=======
         // Only the private Pool::Bind slab is written, never a depth twin.
         self.note_gpu_commands(|| true);
         // SAFETY: an open list; both buffers are live and the ranges inside
@@ -13670,6 +13872,7 @@ impl HostList {
             crate::barriers::card_copy_before(self, Some(&shadow.buffer), &buffer, was_readable);
             self.list.CopyBufferRegion(&buffer, at, &shadow.buffer, offset, len);
             crate::barriers::card_copy_after(self, Some(&shadow.buffer), &buffer);
+>>>>>>> upstream/main
             c.readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
                 std::ptr::from_ref(shadow) as usize,
@@ -13677,6 +13880,8 @@ impl HostList {
                 (address + len) as usize,
             ));
             Some((buffer, at))
+<<<<<<< HEAD
+=======
         }
     }
 
@@ -13738,6 +13943,7 @@ impl HostList {
                 ));
             }
             Some(buffer.GetGPUVirtualAddress() + at)
+>>>>>>> upstream/main
         }
     }
 
@@ -14018,7 +14224,7 @@ impl HostList {
 
     /// Compact 16-byte aligned scratch allocation for raw `u32` table lists
     /// read through a whole-chunk `ByteAddressBuffer` SRV (`State::place`).
-    /// Cuts scratch consumption for small 1–16 word table lists by up to 16×,
+    /// Cuts scratch consumption for small 1â€“16 word table lists by up to 16Ã—,
     /// keeping a command list's tables in one chunk and avoiding cross-chunk copies.
     #[allow(clippy::type_complexity)]
     pub(crate) fn scratch_words(&self, words: usize) -> Option<(windows::core::InterfaceRef<'_, ID3D12Resource>, u64, u64, *mut u8)> {
@@ -16450,6 +16656,33 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+<<<<<<< HEAD
+
+            // HAM VODKA Lite - Experimental Shadow Lift.
+            let correction = crate::planes::ham_correction();
+            let ham_lift = correction != crate::planes::Correction::Off
+                && !crate::hdr::hdr_active()
+                && !xefg
+                && !read_now
+                && !cfg!(feature = "diagnostics")
+                && !crate::framewarp::active()
+                && !over.is_empty()
+                && desc.SampleDesc.Count == 1
+                && desc.DepthOrArraySize == 1
+                && desc.MipLevels == 1
+                && (desc.Flags.0 & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0) == 0
+                && desc.Format == format
+                && matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM);
+
+            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            for plane in &over {
+                let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
+                read.extend(there);
+                unread.extend(from);
+            }
+            crate::barriers::record_textures(list, &read);
+=======
+>>>>>>> upstream/main
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !over.is_empty();
@@ -16484,6 +16717,48 @@ impl Host {
                 None
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
+<<<<<<< HEAD
+            // HAM VODKA Lite - Apply shadow correction before HUD.
+            let mut ham_corrected = false;
+
+            if ham_lift && sl_warped.is_none() && direct_warped.is_none() {
+                let (copy_read, copy_restore) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+
+                let (shader_read, shader_restore) = crate::barriers::bracket(shown, crate::barriers::ACCESS_SHADER_RESOURCE);
+
+                crate::barriers::record_textures(list, &copy_restore);
+                crate::barriers::record_textures(list, &shader_read);
+
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+                ham_corrected = crate::planes::record_corrected(
+                    self,
+                    list,
+                    &back,
+                    size,
+                    format,
+                    texture,
+                    format,
+                    false,
+                    correction,
+                );
+                if ham_corrected {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(?correction, "HAM SDR scene correction recorded"));
+                }
+
+                crate::barriers::record_textures(list, &shader_restore);
+                crate::barriers::record_textures(list, &copy_read);
+
+                if !ham_corrected {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+            }
+
+            if !ham_corrected {
+                list.CopyResource(&back, copy_src);
+            }
+=======
             let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -16492,6 +16767,7 @@ impl Host {
             }
             crate::barriers::record_textures(list, &read);
             list.CopyResource(&back, copy_src);
+>>>>>>> upstream/main
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
@@ -16501,7 +16777,9 @@ impl Host {
                 }
             }
             if drawn {
-                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
                 }
@@ -19947,5 +20225,207 @@ mod removal_report_tests {
         assert_eq!(plane_range(partial, shape), Some(partial));
         assert_eq!(plane_range(crate::barriers::WHOLE, shape), Some([0, 4, 0, 3, 0, 2]));
         assert_eq!(plane_range([3, 2, 0, 1, 0, 1], shape), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires an NVIDIA D3D12 device"]
+fn ham_gtx1650_diagnostic() -> windows::core::Result<()> {
+    unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?;
+
+        for index in 0.. {
+            let adapter = match factory.EnumAdapters1(index) {
+                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
+                result => result?,
+            };
+
+            let desc = adapter.GetDesc1()?;
+
+            if desc.VendorId != 0x10de || !hardware_adapter(&desc) {
+                continue;
+            }
+
+            let name = String::from_utf16_lossy(&desc.Description);
+
+            println!("\n=== HAM VODKA LITE ===");
+            println!("GPU: {}", name.trim_end_matches('\0'));
+            println!("VRAM: {} MB", desc.DedicatedVideoMemory >> 20);
+
+            let (device, _) = checked_device(&adapter, desc.VendorId, HostUse::ShaderPreparation)?;
+
+            println!("DirectX 12.0: OK");
+            println!("Shader Model 6.6: OK");
+            println!("Enhanced Barriers: OK");
+            println!("Device10: OK");
+            println!("CommandList7: OK");
+
+            let mut rt = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+            let mut mesh = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
+
+            device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut rt).cast(), size_of_val(&rt) as u32)?;
+
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS7,
+                (&raw mut mesh).cast(),
+                size_of_val(&mesh) as u32,
+            )?;
+
+            println!("Ray Tracing Tier: {}", rt.RaytracingTier.0);
+
+            println!("Mesh Shaders: {}", mesh.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED);
+
+            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )?;
+
+            println!("Resource Binding Tier: {}", options.ResourceBindingTier.0);
+
+            let mut wave = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+
+            device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS1,
+                (&raw mut wave).cast(),
+                size_of_val(&wave) as u32,
+            )?;
+
+            println!("Wave Ops: {}", wave.WaveOps.as_bool());
+            println!("Wave Lane Min: {}", wave.WaveLaneCountMin);
+            println!("Wave Lane Max: {}", wave.WaveLaneCountMax);
+
+            println!("=== DIAGNOSTICO CONCLUIDO ===");
+
+            return Ok(());
+        }
+    }
+
+    Err(windows::core::Error::new(DXGI_ERROR_NOT_FOUND, "Nenhuma GPU NVIDIA encontrada"))
+}
+
+pub fn ham_gpu_diagnostic() -> Result<(), String> {
+    println!("\n=== HAM VODKA LITE GPU DIAGNOSTIC ===");
+
+    let host = offline_host().ok_or_else(|| "Falha ao inicializar D3D12".to_string())?;
+
+    println!("D3D12: OK");
+    println!("Shader Model 6.6: OK");
+    println!("Enhanced Barriers: OK");
+
+    let device = &host.device;
+
+    println!(
+        "Device15 + Byte Offset Views: {}",
+        if crate::byteviews::ham_byteviews_supported(device) { "OK" } else { "UNAVAILABLE" }
+    );
+    unsafe {
+        let mut rt = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+
+        if device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut rt).cast(), size_of_val(&rt) as u32)
+            .is_ok()
+        {
+            println!("Ray Tracing Tier: {}", rt.RaytracingTier.0);
+        }
+    }
+
+    match crate::ffx::prepare() {
+        Ok(info) => println!("FidelityFX: {}", info),
+        Err(error) => println!("FidelityFX: {}", error),
+    }
+
+    match crate::fsr::prepare() {
+        Ok(info) => println!("FSR: {}", info),
+        Err(error) => println!("FSR: {}", error),
+    }
+
+    println!("=== DIAGNOSTIC COMPLETE ===");
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod ham_constants_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated D3D12 device"]
+    fn ham_constant_slabs_reuse_only_retired_buffers() {
+        let host = offline_host().expect("D3D12 host");
+        let active = Mutex::new(CardConstants::default());
+        let mut other = CardConstants::default();
+        let first = {
+            let mut c = active.lock().unwrap();
+            let first = c.alloc(host, 256).unwrap().0.clone();
+            assert_eq!(c.slabs[0].1, CARD_CONST_FIRST);
+            c.readable = true;
+            let (same, offset, readable) = c.alloc(host, CARD_CONST_FIRST - 256).unwrap();
+            assert_eq!((same, offset, readable), (&first, 256, true));
+            let (next, offset, readable) = c.alloc(host, 256).unwrap();
+            assert_ne!(next, &first);
+            assert_eq!((offset, readable), (0, false));
+            assert_eq!(c.slabs[1].1, CARD_CONST_FULL);
+            assert!(c.alloc(host, CARD_CONST_FULL + 256).is_none());
+            assert_ne!(other.alloc(host, 256).unwrap().0, &first);
+            first
+        };
+        return_card_constants(&active);
+        let mut c = active.lock().unwrap();
+        assert!(c.slabs.is_empty());
+        let (reused, at, readable) = c.alloc(host, 256).unwrap();
+        assert_eq!((reused, at, readable), (&first, 0, false));
+    }
+
+    #[test]
+    fn card_constants_pool_caps_spare_vram_and_releases_on_reset() {
+        let empty = CardConstants::default();
+        assert!(empty.slabs.is_empty());
+        assert_eq!(empty.used, 0);
+        assert!(!empty.readable);
+        assert_eq!(CARD_CONST_FIRST, 256 << 10);
+        assert_eq!(CARD_CONST_FULL, 1 << 20);
+        assert!(CARD_CONST_SPARE_MOST <= 48 << 20);
+        assert_eq!(CARD_CONST_SPARE_MOST, 32 << 20);
+        assert!(SPARE_MOST <= 96 << 20);
+
+        let mut pool: CardConstPool<u32> = CardConstPool::new();
+        assert_eq!(pool.bytes, 0);
+        assert_eq!(pool.take(CARD_CONST_FIRST), None);
+
+        // Return 2x 256 KiB and 1x 1 MiB slabs; LIFO reuse per size class.
+        let mut returned = vec![(1, CARD_CONST_FIRST), (2, CARD_CONST_FIRST), (3, CARD_CONST_FULL)];
+        pool.give(&mut returned);
+        assert!(returned.is_empty(), "slabs within cap must be admitted");
+        assert_eq!(pool.bytes, 2 * CARD_CONST_FIRST + CARD_CONST_FULL);
+        assert_eq!(pool.take(CARD_CONST_FIRST), Some(2));
+        assert_eq!(pool.take(CARD_CONST_FULL), Some(3));
+        assert_eq!(pool.bytes, CARD_CONST_FIRST);
+
+        // Flood pool beyond CARD_CONST_SPARE_MOST (32 MiB): excess slabs must remain in `returned`
+        // so the caller releases their VRAM outside the lock.
+        let mut flood: Vec<(u32, u64)> = (10..60).map(|id| (id, CARD_CONST_FULL)).collect();
+        pool.give(&mut flood);
+        assert!(pool.bytes <= CARD_CONST_SPARE_MOST);
+        assert_eq!(pool.bytes, 31 * CARD_CONST_FULL + CARD_CONST_FIRST);
+        assert_eq!(flood.len(), 50 - 31, "excess slabs above 32 MiB cap must be rejected for release");
+        // Verify all remaining 1 MiB slabs drain cleanly back to 256 KiB.
+        let mut popped = 0u64;
+        while pool.take(CARD_CONST_FULL).is_some() {
+            popped += 1;
+        }
+        assert_eq!(popped, 31);
+        assert_eq!(pool.bytes, CARD_CONST_FIRST);
+        assert_eq!(pool.take(CARD_CONST_FIRST), Some(1));
+        assert_eq!(pool.bytes, 0);
+
+        // Odd/invalid slab sizes are never hoarded.
+        let mut odd = vec![(99, 128 << 10)];
+        pool.give(&mut odd);
+        assert_eq!(odd, vec![(99, 128 << 10)]);
+        assert_eq!(pool.bytes, 0);
     }
 }

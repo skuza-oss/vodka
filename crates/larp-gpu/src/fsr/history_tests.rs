@@ -53,17 +53,53 @@ fn a_failed_title_reset_is_retried_on_the_next_success() {
 #[test]
 #[ignore = "requires a D3D12 device and signed FidelityFX binaries under LARP_FSR_PATH"]
 fn native_aa_recovers_from_a_missed_dispatch() {
+<<<<<<< HEAD
+    check_recovery([320, 192], [320, 192], 0.0, 16.67);
+}
+
+#[test]
+#[ignore = "requires a D3D12 device and signed FidelityFX binaries under LARP_FSR_PATH"]
+fn ham_720p_recovers_from_a_missed_dispatch() {
+    check_recovery([640, 368], [1280, 720], 0.1, 50.0);
+}
+
+#[test]
+#[ignore = "requires D3D12 and signed FidelityFX binaries under LARP_FSR_PATH"]
+fn ham22_balance_720p_history() {
+    check_recovery([640, 368], [1280, 720], 0.2, 50.0);
+}
+
+#[test]
+#[ignore = "requires D3D12 and signed FidelityFX binaries under LARP_FSR_PATH"]
+fn ham22_detail_720p_history() {
+    // 54% rounded to the nearest whole 16x16 tiles.
+    check_recovery([688, 384], [1280, 720], 0.2, 50.0);
+}
+
+fn check_recovery(size: [u32; 2], display: [u32; 2], sharpness: f32, frame_ms: f32) {
+    use crate::host::transition;
+    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    let center = ((display[1] / 2) * display[0] + display[0] / 2) as usize;
+    let host = crate::host::host().unwrap();
+    let device = &host.device;
+    println!("{}", prepare().unwrap());
+=======
     use crate::host::transition;
     use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
     let host = crate::host::host().unwrap();
     let device = &host.device;
     println!("{}", prepare().unwrap());
     let size = [320, 192];
+>>>>>>> upstream/main
     let desc = CreateUpscale {
         header: Header::new(ffx::CREATE_UPSCALE),
         flags: 0,
         max_render: size,
+<<<<<<< HEAD
+        max_upscale: display,
+=======
         max_upscale: size,
+>>>>>>> upstream/main
         message: None,
     };
     let run = |gap: bool, explicit: bool| {
@@ -80,11 +116,20 @@ fn native_aa_recovers_from_a_missed_dispatch() {
             let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             let src = D3D12_RESOURCE_STATE_COPY_SOURCE;
             let make = |fmt, output| {
+<<<<<<< HEAD
+                let extent = if output { display } else { size };
+                let mut resource: Option<ID3D12Resource> = None;
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: extent[0] as u64,
+                    Height: extent[1],
+=======
                 let mut resource: Option<ID3D12Resource> = None;
                 let desc = D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                     Width: size[0] as u64,
                     Height: size[1],
+>>>>>>> upstream/main
                     DepthOrArraySize: 1,
                     MipLevels: 1,
                     Format: fmt,
@@ -163,8 +208,13 @@ fn native_aa_recovers_from_a_missed_dispatch() {
                         let rect = RECT {
                             left: 0,
                             top: 0,
+<<<<<<< HEAD
+                            right: (size[0] / 2) as i32 + i32::from(n >= 2),
+                            bottom: size[1] as i32,
+=======
                             right: if n < 2 { 160 } else { 161 },
                             bottom: 192,
+>>>>>>> upstream/main
                         };
                         list.ClearRenderTargetView(rtv(slot), &red, Some(&[rect]));
                     }
@@ -180,12 +230,21 @@ fn native_aa_recovers_from_a_missed_dispatch() {
                     command_list: list.as_raw(),
                     resources,
                     jitter: [if n % 2 == 0 { 0.25 } else { -0.25 }, 0.0],
+<<<<<<< HEAD
+                    vectors_scale: [size[0] as f32, size[1] as f32],
+                    render: size,
+                    upscale: display,
+                    sharpen: u8::from(sharpness > 0.0),
+                    sharpness,
+                    frame_ms,
+=======
                     vectors_scale: [320.0, 192.0],
                     render: size,
                     upscale: size,
                     sharpen: 0,
                     sharpness: 0.0,
                     frame_ms: 16.67,
+>>>>>>> upstream/main
                     pre_exposure: 1.0,
                     reset: 0,
                     planes: [0.1, 1000.0],
@@ -218,18 +277,31 @@ fn native_aa_recovers_from_a_missed_dispatch() {
                 assert_eq!(fence.GetCompletedValue(), n + 1);
                 let mut ptr = std::ptr::null_mut();
                 buffer.Map(0, None, Some(&mut ptr)).unwrap();
+<<<<<<< HEAD
+                let mut pixels = Vec::with_capacity((display[0] * display[1]) as usize);
+                for y in 0..display[1] as usize {
+                    let offset =
+                        footprint.Offset as usize + y * footprint.Footprint.RowPitch as usize;
+                    let row = ptr.cast::<u8>().add(offset).cast::<[u8; 4]>();
+                    let row = std::slice::from_raw_parts(row, display[0] as usize);
+=======
                 let mut pixels = Vec::with_capacity((size[0] * size[1]) as usize);
                 for y in 0..size[1] as usize {
                     let offset =
                         footprint.Offset as usize + y * footprint.Footprint.RowPitch as usize;
                     let row = ptr.cast::<u8>().add(offset).cast::<[u8; 4]>();
                     let row = std::slice::from_raw_parts(row, size[0] as usize);
+>>>>>>> upstream/main
                     pixels.extend(row.iter().map(|p| [p[0], p[1], p[2]]));
                 }
                 buffer.Unmap(0, None);
                 println!(
                     "frame {n}, reset {reset}, center {:?}",
+<<<<<<< HEAD
+                    pixels[center]
+=======
                     pixels[96 * 320 + 160]
+>>>>>>> upstream/main
                 );
                 frames.push(pixels);
             }
@@ -250,8 +322,20 @@ fn native_aa_recovers_from_a_missed_dispatch() {
             "frame {n}, RGB pixels differing from explicit reset: before {before}, after {after}"
         );
         assert_eq!(after, 0);
+<<<<<<< HEAD
+        let rgb = recovered[n][center];
+        if size == display {
+            assert!(rgb[if n < 2 { 2 } else { 0 }] > rgb[if n < 2 { 0 } else { 2 }]);
+        } else {
+            // The subpixel sample at the edge can blend both colours.
+            let left = recovered[n][center - 8];
+            let right = recovered[n][center + 8];
+            assert!(left[0] > left[2] && right[2] > right[0]);
+        }
+=======
         let rgb = recovered[n][96 * 320 + 160];
         assert!(rgb[if n < 2 { 2 } else { 0 }] > rgb[if n < 2 { 0 } else { 2 }]);
+>>>>>>> upstream/main
     }
     assert!(discriminated, "control run did not exercise temporal history");
 }

@@ -305,6 +305,8 @@ mod tests {
         assert_eq!(resolve_workers(Some("bad"), 8, 12), Some(6));
         assert_eq!(resolve_workers(None, 8, 12), Some(6));
     }
+<<<<<<< HEAD
+=======
 
     #[test]
     fn track_cell_4096_slot_cache_handles_many_distinct_records() {
@@ -1109,6 +1111,7 @@ mod tests {
             assert_eq!(gctx[0x1237C], 2);
         }
     }
+>>>>>>> upstream/main
 }
 
 unsafe extern "C" {

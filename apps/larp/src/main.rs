@@ -89,6 +89,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+<<<<<<< HEAD
+    /// HAM VODKA Lite GPU diagnostic.
+    GpuDiagnostic,
+    /// HAM VODKA Lite GPU benchmark.
+    GpuBenchmark,
+=======
     /// Replay a private descriptor table trace on the CPU with the title closed.
     #[cfg(feature = "replay")]
     ReplayTables {
@@ -119,6 +125,7 @@ enum Command {
         #[arg(long, default_value_t = 24)]
         blocks: u32,
     },
+>>>>>>> upstream/main
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -359,6 +366,8 @@ fn main() -> Result<()> {
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
+        Command::GpuDiagnostic => larp_hle::ham_gpu_diagnostic().map_err(anyhow::Error::msg),
+        Command::GpuBenchmark => larp_hle::ham_gpu_benchmark().map_err(anyhow::Error::msg),
         Command::Config => show_config(),
         Command::Nvprofile => {
             let status = larp_hle::nvprofile::command();

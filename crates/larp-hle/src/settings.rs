@@ -214,6 +214,69 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
+fn ham_tree_value(text: &str) -> Option<f64> {
+    match text.trim() {
+        "0" => Some(0.0),
+        "1" => Some(1.0),
+        _ => None,
+    }
+}
+
+#[test]
+fn ham_tree_switch_is_a_boolean_only() {
+    assert_eq!(ham_tree_value("0"), Some(0.0));
+    assert_eq!(ham_tree_value("1"), Some(1.0));
+    assert_eq!(ham_tree_value("30"), None);
+    assert_eq!(ham_tree_value(""), None);
+}
+
+// For these opt-in effects use the existing named choices, never an
+// arbitrary integer meant for the frame-rate field. No settings file edits.
+fn ham_fx_value(s: &Setting, text: &str) -> Option<f64> {
+    s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
+}
+
+#[cfg(test)]
+mod ham_fx_tests {
+    use super::*;
+
+    #[test]
+    fn effects_only_accept_named_choices() {
+        let mut count = 0;
+        for s in SETTINGS.iter().filter(|s| s.env.is_some_and(|v| v.starts_with("HAM_FX_"))) {
+            count += 1;
+            for invalid in ["", "1", "0", "200", "-1", "nan", "default"] {
+                assert_eq!(ham_fx_value(s, invalid), None);
+            }
+            for choice in s.choices {
+                assert_eq!(ham_fx_value(s, &choice.text.to_uppercase()), Some(choice.value));
+            }
+        }
+        assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn low_and_off_touch_only_the_intended_fields() {
+        let mut block = vec![0xa5u8; BLOCK_SIZE];
+        let mut expected = block.clone();
+        for (key, value, at, bytes) in [
+            ("shadow_grass_shadows", "low", 0x5a4, 4),
+            ("shadow_particle_shadows", "off", 0x5a9, 1),
+            ("volumetrics_quality", "low", 0x4d8, 4),
+            ("volumetrics_lighting_quality", "low", 0x5e0, 4),
+            ("volumetrics_raymarch_resolution_unclamped", "off", 0x5e8, 1),
+        ] {
+            let s = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let v = ham_fx_value(s, value).unwrap();
+            assert_eq!(v, 0.0);
+            // SAFETY: synthetic private block, sized like the settings table.
+            unsafe { put(block.as_mut_ptr(), s.target, v) };
+            expected[at..at+bytes].fill(0);
+            assert_eq!(block, expected, "{key}");
+        }
+    }
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -224,6 +287,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             .parse::<f64>()
             .ok()
             .filter(|v| (0.33..=1.0).contains(v)),
+        Target::Field { .. } if var.starts_with("HAM_FX_") => ham_fx_value(s, &text),
+        Target::Field { .. } if var == "HAM_TREE_TESSELLATION" => ham_tree_value(&text),
         Target::Field { .. } => text
             .trim()
             .parse::<u32>()

@@ -1,3 +1,9 @@
+#if HAM_TEMPORAL_BLUE
+#include "ham_sky.hlsli"
+#endif
+#if HAM_SHADOW_FILL || HAM_GLINT
+#include "ham_indirect.hlsli"
+#endif
 // 34fb51b8a0312e82, compute: Temporal GI reprojection & accumulation (diffuse, specular, translucent, half-res RGB565).
 // Runs every frame in 23/24 windows (0.207 ms avg / 0.318 ms max).
 //
@@ -222,6 +228,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
     uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
     float3 curDiff   = curDiffTex.Load(int3(pix, 0)).xyz * expCur.x;
+#if HAM_INTERIOR
+    curDiff = ham_interior(curDiff, 0.87f, 0.58f);
+#elif HAM_SHADOW_FILL
+    curDiff = ham_shadow_fill(curDiff);
+#endif
     float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
 
     float4 cam8    = asfloat(camBuf.Load4(camBias + 8u));
@@ -234,6 +245,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint n24 = n8.x | (n8.y << 8u) | (n8.z << 16u);
     float2 octRaw = mad(0.000488400517f, float2(n24 & 4095u, (n24 >> 12u) & 4095u), -1.0f);
     float3 N = decode_oct(octRaw);
+#if HAM_TEMPORAL_BLUE
+    // Filter incoming light only. Filtering history every frame would
+    // progressively remove saturation even from a stationary scene.
+    // Fixed strength parameter, no exterior/interior classification.
+    curDiff = ham_filter_sky(curDiff, 0.0f, N.z);
+#endif
 
     // Decode roughness and material surface class (branchless).
     uint roughBits3 = (roughWord >> 4u) & 7u;
@@ -485,17 +502,40 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasSpec)
     {
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+#if HAM_TEMPORAL_BLUE
+        curSpec = ham_filter_sky(curSpec, 0.0f, N.z);
+#endif
+#if HAM_INTERIOR
+        curSpec = ham_interior(curSpec, 0.68f * smoothstep(0.25f, 0.8f, rough4), 0.0f);
+#endif
+#if HAM_GLINT
+        float historyWeight = saturate((blendFactor * specHistFactor) * viewAlign);
+        float3 tmSpec;
+        // Avoid three gathers when the old reflection has zero weight.
+        [branch] if (historyWeight > 0.0f)
+#else
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
-
         if (blendFactor > 0.0f)
+#endif
         {
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
+#if HAM_GLINT
+            float3 limited = ham_limit_glint(curSpec, prevSpec, rough4, historyWeight);
+            tmSpec = lerp(tonemap_fwd(limited, tonemapScale), tmPrevSpec, historyWeight);
+#else
             tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+#endif
         }
+#if HAM_GLINT
+        else
+        {
+            tmSpec = tonemap_fwd(curSpec, tonemapScale);
+        }
+#endif
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
 

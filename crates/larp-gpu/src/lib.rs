@@ -225,3 +225,6 @@ fn enabled_by_default(name: &str) -> bool {
         value == "0" || value.eq_ignore_ascii_case("off")
     })
 }
+pub use host::ham_gpu_diagnostic;
+mod ham_benchmark;
+pub use ham_benchmark::ham_gpu_benchmark;

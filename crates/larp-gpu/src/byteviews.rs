@@ -150,3 +150,6 @@ pub(crate) fn srv(
         });
     }
 }
+pub(crate) fn ham_byteviews_supported(device: &ID3D12Device) -> bool {
+    by_offset(device).is_some()
+}

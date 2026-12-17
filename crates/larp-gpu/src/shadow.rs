@@ -6806,6 +6806,61 @@ mod taken_memory_tests {
     }
 
     #[test]
+<<<<<<< HEAD
+    fn existing_window_is_available_during_an_unrelated_allocation() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let existing = (WINDOW, WINDOW);
+        let missing = (2 * WINDOW, WINDOW);
+        let windows = RwLock::new(BTreeMap::from([(existing, Arc::new(7))]));
+        let making = Mutex::new(());
+        let (started, wait_start) = mpsc::channel();
+        let (ready, wait_ready) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let windows = &windows;
+            let making = &making;
+            let allocation = scope.spawn(move || {
+                loose_window(
+                    windows,
+                    making,
+                    || Some(missing),
+                    |_| {},
+                    |_, _| {
+                        started.send(()).unwrap();
+                        // A serialized hit would time out here. No sleeps or timing assumptions.
+                        wait_ready.recv_timeout(timeout).unwrap();
+                        Some(Arc::new(9))
+                    },
+                    |_, _, _| true,
+                    |_, _| {},
+                )
+                .unwrap()
+            });
+            wait_start.recv_timeout(timeout).unwrap();
+            let (held, made) = loose_window(
+                windows,
+                making,
+                || Some(existing),
+                |_| {},
+                |_, _| panic!("duplicate allocation"),
+                |_, _, _| true,
+                |_, _| panic!("published a hit"),
+            )
+            .unwrap();
+            ready.send(()).unwrap();
+            assert!(!made);
+            assert_eq!(*held, 7);
+            let (other, made) = allocation.join().unwrap();
+            assert!(made);
+            assert_eq!(*other, 9);
+        });
+    }
+
+    #[test]
+=======
+>>>>>>> upstream/main
     fn loose_window_retries_after_failure_and_publishes_once_for_racing_asks() {
         let windows = RwLock::new(BTreeMap::new());
         let making = Mutex::new(());
@@ -6857,6 +6912,8 @@ mod taken_memory_tests {
     }
 
     #[test]
+<<<<<<< HEAD
+=======
     fn holding_entry_matches_holding_span_across_nested_buffers() {
         let mut map = BTreeMap::<(u64, usize), Entry<u32>>::new();
         let entry = |end: u64, id: u32| Entry {
@@ -6890,6 +6947,7 @@ mod taken_memory_tests {
     }
 
     #[test]
+>>>>>>> upstream/main
     fn outside_ranges_keeps_writes_across_gaps_and_skips_nested_writes() {
         let ranges = [(2, 5), (8, 10), (12, 20), (21, 24), (30, 36)];
         let busy = vec![(31, 33), (8, 9), (3, 14), (20, 21), (15, 17), (16, 19), (23, 30), (0, 2)];

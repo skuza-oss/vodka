@@ -6789,8 +6789,17 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
-        #[cfg(not(feature = "diagnostics"))]
-        list.note_program(|| self.program_text("dispatch"));
+        // Mark each native dispatch immediately before recording, including split grids.
+        let dispatch = |width: u32, base: u32| {
+            #[cfg(not(feature = "diagnostics"))]
+            if crate::host::dispatch_markers() {
+                list.marker(format!("dispatch {width}x{y}x{z} base={base} {}", p.name), None);
+            }
+            #[cfg(feature = "diagnostics")]
+            let _ = base;
+            // SAFETY: caller bound this pipeline on an open compute-capable list.
+            unsafe { list.list.Dispatch(width, y, z) };
+        };
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
         list.note_gpu_commands(|| {
@@ -6815,15 +6824,14 @@ impl State {
                     let mut base = 0;
                     while base < x {
                         list.list.SetComputeRoot32BitConstant(param, base, dword);
-                        list.list.Dispatch((x - base).min(crate::indirect::PART), y, z);
+                        dispatch((x - base).min(crate::indirect::PART), base);
                         base += crate::indirect::PART;
                     }
                     list.list.SetComputeRoot32BitConstant(param, 0, dword);
                 }
                 self.sent.forget(true, param);
             }
-            // SAFETY: an open list with everything set.
-            _ => unsafe { list.list.Dispatch(x, y, z) },
+            _ => dispatch(x, 0),
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);

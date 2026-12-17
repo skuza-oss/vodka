@@ -1,0 +1,792 @@
+{
+  "version": "2.2",
+  "settings": {
+    "LARP_DRAW_SCALE": "0.30",
+    "LARP_RESOLUTION": "1280x720",
+    "LARP_FRAME_RATE": "30",
+    "LARP_DISPLAY_MODE": "borderless",
+    "LARP_HDR": "off",
+    "LARP_UPSCALER": "fsr",
+    "LARP_UPSCALER_SCALE": "0.50",
+    "LARP_SHARPENING": "0",
+    "HAM_SHADOW_LIFT": "0.025",
+    "HAM_SDR_CURVE": "1",
+    "LARP_FRAME_GENERATION": "off",
+    "LARP_RR": "off",
+    "LARP_REFLEX": "off",
+    "LARP_OPT_VIEW_MIRROR": "0",
+    "LARP_VIEW_STRIPES": "1",
+    "LARP_TEXTURE_DETAIL": "2 levels down",
+    "LARP_MIP_BIAS": "0.5",
+    "LARP_KEPT_MIPS_MB": "64",
+    "LARP_COMPACT_TEXTURES": "1",
+    "LARP_LITE_PLACEMENT_PERCENT": "80",
+    "LARP_DEPTH_OF_FIELD": "off",
+    "LARP_DROP_UNBUILT_RT": "1",
+    "LARP_DARK_EDGES": "0",
+    "LARP_HEAT_HAZE": "0",
+    "LARP_HOST_RAM_FLOOR_MB": "2048",
+    "LARP_PIPELINE_WORKERS": "",
+    "LARP_IN_WORLD_PIPELINE_WORKERS": "1",
+    "LARP_LAZY_PIPELINES": "1",
+    "LARP_KEEP_GRAPHICS_PIPELINES": "",
+    "LARP_MEM_LOG": "0",
+    "LARP_CARD_TIMES": "0",
+    "LARP_SUBRENDER_WORKERS": "6",
+    "LARP_GPU_DETILE": "1",
+    "HAM_CARD_MB": "3072"
+  },
+  "profiles": [
+    {
+      "id": "stable161226",
+      "label": "Estável 16/12/2026",
+      "description": "Mais estável até agora. Cópia da 38 de 16/12/2026 com 64 listas, fila direta e texturas na CPU.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0",
+        "LARP_ASYNC_COMPUTE": "0"
+      }
+    },
+    {
+      "id": "fill",
+      "label": "Somente sombras",
+      "description": "Ajusta apenas a luz indireta nas partes escuras.",
+      "shader": "ham11/fill",
+      "settings": {}
+    },
+    {
+      "id": "glint",
+      "label": "Somente reflexos",
+      "description": "Reduz picos de brilho em superfícies ásperas.",
+      "shader": "ham11/glint",
+      "settings": {}
+    },
+    {
+      "id": "reference",
+      "label": "Referência",
+      "description": "Repete a opção 5 da versão 1.0 para comparação.",
+      "shader": "ham8/sky",
+      "settings": {}
+    },
+    {
+      "id": "memory",
+      "label": "Memória",
+      "description": "Usa os dois filtros e reduz o limite de cópias para 75%.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_LITE_PLACEMENT_PERCENT": "75"
+      }
+    },
+    {
+      "id": "diagnostic",
+      "label": "Diagnóstico",
+      "description": "Ativa os dois filtros e mede os tempos da GPU. Pode afetar os FPS.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_CARD_TIMES": "1"
+      }
+    },
+    {
+      "id": "balanced",
+      "label": "Imagem equilibrada",
+      "description": "FSR a 58% e nitidez leve em todas as cenas. Mantém a iluminação da opção 1.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_UPSCALER_SCALE": "0.58",
+        "LARP_SHARPENING": "0.1"
+      }
+    },
+    {
+      "id": "quality",
+      "label": "Imagem detalhada",
+      "description": "FSR a 67% com a mesma nitidez da opção 7. Pode reduzir os FPS.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_UPSCALER_SCALE": "0.6666667",
+        "LARP_SHARPENING": "0.1"
+      }
+    },
+    {
+      "id": "trace",
+      "label": "Rastrear travadas",
+      "description": "Usa os gráficos da opção 1 e registra envios de comandos a partir de 100 ms.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_THIN_TRACE_MS": "100"
+      }
+    },
+    {
+      "id": "texture",
+      "label": "Detalhe de texturas",
+      "description": "Testa texturas mais definidas na resolução da opção 1. Pode causar cintilação.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_MIP_BIAS": "0"
+      }
+    },
+    {
+      "id": "dred",
+      "label": "Falha da GPU",
+      "description": "Usa a opção 1 com diagnóstico de falhas do DirectX 12. Pode reduzir os FPS.",
+      "shader": "ham11/combined",
+      "settings": {
+        "LARP_D3D12_DRED": "hw"
+      }
+    },
+    {
+      "id": "aim20",
+      "label": "Meta 20 FPS",
+      "description": "Novo motor, limite de 20 FPS, nitidez leve e menos trânsito. Comece por aqui.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_CROWD_DENSITY": "0.50",
+        "LARP_TRAFFIC_DENSITY": "0.65"
+      }
+    },
+    {
+      "id": "city20",
+      "label": "Cidade leve",
+      "description": "Mesma imagem de perto da opção 12. Menos pedestres, trânsito e detalhes distantes.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40"
+      }
+    },
+    {
+      "id": "control15",
+      "label": "Controle do motor",
+      "description": "Repete os ajustes da opção 1 com o motor novo para medir o efeito da atualização.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {}
+    },
+    {
+      "id": "aim20-dred",
+      "label": "Diagnóstico 20 FPS",
+      "description": "Repete a opção 12 com diagnóstico do DirectX 12. Use se a GPU falhar.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_CROWD_DENSITY": "0.50",
+        "LARP_TRAFFIC_DENSITY": "0.65",
+        "LARP_D3D12_DRED": "hw"
+      }
+    },
+    {
+      "id": "steady20",
+      "label": "Estabilidade 20 FPS",
+      "description": "Imagem da opção 12 com menos RAM em reserva e envios separados para a GPU.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_CROWD_DENSITY": "0.50",
+        "LARP_TRAFFIC_DENSITY": "0.65",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_SEND_AS_PREPARED": "0",
+        "LARP_COALESCE_SENDS": "0",
+        "LARP_D3D12_DRED": "hw"
+      }
+    },
+    {
+      "id": "guard20",
+      "label": "Cidade protegida",
+      "description": "Distância de 20% e menos trânsito. Registra as operações da GPU para localizar falhas.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "1"
+      }
+    },
+    {
+      "id": "light20",
+      "label": "Cidade 20 FPS",
+      "description": "Mesmas distâncias e texturas da opção 17 com diagnóstico simplificado.",
+      "shader": "ham11/combined",
+      "engine": "ham15",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw"
+      }
+    },
+    {
+      "id": "city17",
+      "label": "Cidade 1.7",
+      "description": "Meta de 20 FPS. Menos trânsito, controle de RAM e recuperação do FSR.",
+      "shader": "ham11/combined",
+      "engine": "ham17",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1"
+      }
+    },
+    {
+      "id": "trace17",
+      "label": "Diagnóstico 1.7",
+      "description": "Use se a opção 19 falhar. Registra marcadores da GPU e pode reduzir o desempenho.",
+      "shader": "ham11/combined",
+      "engine": "ham17",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "1",
+        "HAM_STRICT_LISTS": "1"
+      }
+    },
+    {
+      "id": "city18",
+      "label": "Cidade 1.8",
+      "description": "Teste recomendado. Meta de 20 FPS com consultas simultâneas de memória.",
+      "shader": "ham11/combined",
+      "engine": "ham18",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1"
+      }
+    },
+    {
+      "id": "trace18",
+      "label": "Diagnóstico 1.8",
+      "description": "Use se a opção 21 falhar. Registra marcadores da GPU e pode reduzir o desempenho.",
+      "shader": "ham11/combined",
+      "engine": "ham18",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "1",
+        "HAM_STRICT_LISTS": "1"
+      }
+    },
+    {
+      "id": "clear19",
+      "label": "Equilíbrio 1.9",
+      "description": "Sombras mais claras, suavização de diagonais e menos detalhes nas árvores.",
+      "shader": "ham11/combined",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "0",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200"
+      }
+    },
+    {
+      "id": "detail19",
+      "label": "Detalhe 1.9",
+      "description": "Mesmo perfil da 23 com mais pixels internos. Pode reduzir os FPS.",
+      "shader": "ham11/combined",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "0",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_UPSCALER_SCALE": "0.58"
+      }
+    },
+    {
+      "id": "trace19",
+      "label": "Diagnóstico 1.9",
+      "description": "Use se a 23 falhar. Registra marcadores e tempos da GPU. Pode reduzir os FPS.",
+      "shader": "ham11/combined",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "1",
+        "HAM_STRICT_LISTS": "0",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_CARD_TIMES": "1"
+      }
+    },
+    {
+      "id": "control19",
+      "label": "Controle 1.9",
+      "description": "Mesmo motor da 23 com o filtro de imagem antigo para comparar nitidez e FPS.",
+      "shader": "ham11/combined",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "0",
+        "HAM_SDR_CURVE": "1",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200"
+      }
+    },
+    {
+      "id": "interior20",
+      "label": "Interior 2.0",
+      "description": "Primeiro teste com sombras mais claras, menos azul e marcadores de falha. Pode custar FPS.",
+      "shader": "ham20/interior",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "32",
+        "LARP_INFLATE_CACHE_MB": "64",
+        "LARP_D3D12_DRED": "1",
+        "HAM_STRICT_LISTS": "1",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_LITE_PLACEMENT_PERCENT": "75"
+      }
+    },
+    {
+      "id": "lite20",
+      "label": "Leve 2.0",
+      "description": "Mesmo ajuste da 27 com menos diagnóstico para comparar FPS.",
+      "shader": "ham20/interior",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "32",
+        "LARP_INFLATE_CACHE_MB": "64",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_LITE_PLACEMENT_PERCENT": "75"
+      }
+    },
+    {
+      "id": "detail20",
+      "label": "Detalhe 2.0",
+      "description": "Como a 28 com mais pixels internos. Pode aumentar o tempo por quadro.",
+      "shader": "ham20/interior",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "32",
+        "LARP_INFLATE_CACHE_MB": "64",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_LITE_PLACEMENT_PERCENT": "75",
+        "LARP_UPSCALER_SCALE": "0.58"
+      }
+    },
+    {
+      "id": "control20",
+      "label": "Controle 2.0",
+      "description": "Como a 28 com a luz indireta da 23 para comparar o piso e o corredor.",
+      "shader": "ham11/combined",
+      "engine": "ham19",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "32",
+        "LARP_INFLATE_CACHE_MB": "64",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_LITE_PLACEMENT_PERCENT": "75"
+      }
+    },
+    {
+      "id": "relay64",
+      "label": "Listas 64",
+      "description": "Imagem da 18, texturas preparadas na CPU e espera a partir de 64 listas.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0"
+      }
+    },
+    {
+      "id": "relay32",
+      "label": "Listas 32",
+      "description": "Imagem da 18, texturas preparadas na CPU e espera a partir de 32 listas.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "32",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0"
+      }
+    },
+    {
+      "id": "relay96",
+      "label": "Listas 96",
+      "description": "Imagem da 18, texturas preparadas na CPU e espera a partir de 96 listas.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "96",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0"
+      }
+    },
+    {
+      "id": "relay128",
+      "label": "Listas 128",
+      "description": "Imagem da 18, texturas preparadas na CPU e espera a partir de 128 listas.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "128",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0"
+      }
+    },
+    {
+      "id": "relay256",
+      "label": "Listas 256",
+      "description": "Imagem da 18, texturas preparadas na CPU e espera a partir de 256 listas.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "256",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0"
+      }
+    },
+    {
+      "id": "interior64",
+      "label": "Interior 64",
+      "description": "Motor 2.1 com os ajustes da 28, limite de 64 listas e marcadores de compute.",
+      "shader": "ham20/interior",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "32",
+        "LARP_INFLATE_CACHE_MB": "64",
+        "LARP_D3D12_DRED": "hw",
+        "HAM_STRICT_LISTS": "1",
+        "HAM_SDR_CURVE": "2",
+        "LARP_ASYNC_COMPUTE": "0",
+        "LARP_SUBMIT_AHEAD": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "LARP_HITCH_MS": "200",
+        "LARP_LITE_PLACEMENT_PERCENT": "75",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1"
+      }
+    },
+    {
+      "id": "gpu64",
+      "label": "GPU 64",
+      "description": "Igual ao 31 com texturas preparadas na GPU. Controle experimental.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "1"
+      }
+    },
+    {
+      "id": "direct64",
+      "label": "Direta 64",
+      "description": "Igual ao 31 com uma segunda fila direta para compute.",
+      "shader": "ham11/combined",
+      "engine": "ham21",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.1",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0",
+        "LARP_ASYNC_COMPUTE": "0"
+      }
+    },
+    {
+      "id": "combined",
+      "label": "Sombras e reflexos",
+      "description": "Clareia sombras e suaviza pontos brilhantes nos reflexos.",
+      "shader": "ham11/combined",
+      "settings": {}
+    },
+    {
+      "id": "balance22",
+      "label": "Equilíbrio 2.2",
+      "description": "Base 1 com mais nitidez, menos sombras na grama e névoa simplificada. Primeiro teste.",
+      "shader": "ham11/combined",
+      "engine": "ham22",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.2",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0",
+        "LARP_ASYNC_COMPUTE": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "HAM_FX_GRASS_SHADOWS": "low",
+        "HAM_FX_PARTICLE_SHADOWS": "off",
+        "HAM_FX_FOG_QUALITY": "low",
+        "HAM_FX_FOG_LIGHTING": "low",
+        "HAM_FX_FOG_UNCLAMPED": "off"
+      }
+    },
+    {
+      "id": "detail22",
+      "label": "Detalhe 2.2",
+      "description": "Como a 40, com escala FSR de 54% para melhorar contornos. Pode custar FPS.",
+      "shader": "ham11/combined",
+      "engine": "ham22",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.2",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0",
+        "LARP_ASYNC_COMPUTE": "0",
+        "HAM_TREE_TESSELLATION": "0",
+        "HAM_FX_GRASS_SHADOWS": "low",
+        "HAM_FX_PARTICLE_SHADOWS": "off",
+        "HAM_FX_FOG_QUALITY": "low",
+        "HAM_FX_FOG_LIGHTING": "low",
+        "HAM_FX_FOG_UNCLAMPED": "off",
+        "LARP_UPSCALER_SCALE": "0.54"
+      }
+    },
+    {
+      "id": "sharp22",
+      "label": "Nitidez 2.2",
+      "description": "Mesmas opções da 1 com nitidez 0,2 no motor 2.2. Controle para comparar com a 40.",
+      "shader": "ham11/combined",
+      "engine": "ham22",
+      "settings": {
+        "LARP_FRAME_RATE": "20",
+        "LARP_MIP_BIAS": "0",
+        "LARP_SHARPENING": "0.2",
+        "LARP_DRAW_SCALE": "0.20",
+        "LARP_CROWD_DENSITY": "0.25",
+        "LARP_TRAFFIC_DENSITY": "0.40",
+        "LARP_ARENA_KEEP": "64",
+        "LARP_INFLATE_CACHE_MB": "96",
+        "LARP_D3D12_DRED": "hw",
+        "LARP_LATE_MOST": "64",
+        "HAM_DISPATCH_MARKERS": "1",
+        "LARP_GPU_DETILE": "0",
+        "LARP_ASYNC_COMPUTE": "0"
+      }
+    }
+  ]
+}

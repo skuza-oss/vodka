@@ -199,6 +199,51 @@ impl Mirror {
     }
 }
 
+#[cfg(test)]
+mod ham_mirror_tests {
+    use super::*;
+
+    #[test]
+    fn suppresses_only_repeated_values_in_the_same_slot() {
+        let m = Mirror {
+            strides: (0..2).map(|_| AtomicU32::new(0)).collect(),
+            buffers: Box::new([AtomicU64::new(0)]),
+        };
+        let mut reference = [0u32; 2];
+        for (slot, value) in [(0, 0), (0, 16), (1, 16), (0, 16), (1, 0x8000_0010),
+                              (1, 0x8000_0010), (0, 0), (0, 0), (1, 0)] {
+            let previous = std::mem::replace(&mut reference[slot], value);
+            assert_eq!(m.stride_changes(slot as u32, value), previous != value);
+        }
+    }
+
+    #[test]
+    fn adjacent_slots_share_words_without_losing_updates() {
+        let m = Mirror {
+            strides: Box::new([]),
+            buffers: Box::new([AtomicU64::new(0), AtomicU64::new(0)]),
+        };
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for stripe in 0..8u32 {
+                let (m, start) = (&m, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for round in 0..128 {
+                        for slot in (stripe..128).step_by(8) {
+                            m.set_buffer(slot, (round + slot) % 3 != 0);
+                            assert_eq!(m.is_buffer(slot), (round + slot) % 3 != 0);
+                        }
+                    }
+                });
+            }
+        });
+        for slot in 0..128 {
+            assert_eq!(m.is_buffer(slot), (127 + slot) % 3 != 0);
+        }
+    }
+}
+
 const MOST_OBJECTS: usize = 16_384;
 const MOST_BYTES: u64 = 64 << 20;
 const SLICE: usize = 256;

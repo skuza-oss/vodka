@@ -88,3 +88,31 @@ inherits = "release"
 # folder beside release and diag.
 [profile.tracy]
 inherits = "release"
+
+# Isolate the GTX test executable and its shaders from the baseline.
+[profile.ham]
+inherits = "release"
+
+[profile.ham6]
+inherits = "release"
+
+[profile.ham8]
+inherits = "release"
+
+[profile.ham15]
+inherits = "release"
+
+[profile.ham17]
+inherits = "release"
+
+[profile.ham18]
+inherits = "release"
+
+[profile.ham19]
+inherits = "release"
+
+[profile.ham21]
+inherits = "release"
+
+[profile.ham22]
+inherits = "release"

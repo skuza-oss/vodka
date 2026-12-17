@@ -790,6 +790,44 @@ struct State {
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
+<<<<<<< HEAD
+    /// Pages kept committed after being given back (`LARP_ARENA_KEEP`):
+    /// one bit per arena page, plus the total kept page count.
+    kept_bits: Vec<u64>,
+    kept: u32,
+    reclaim_word: usize,
+}
+
+// JamesCicada's #1675: leave more room for streaming on smaller hosts.
+fn keep_mb(explicit: Option<u64>, total: Option<u64>) -> u64 {
+    explicit.unwrap_or(if total.is_some_and(|n| n <= 16 << 30) { 64 } else { 256 })
+}
+
+fn physical_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: the length describes the writable structure.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys)
+}
+
+/// Up to this many arena pages given back stay committed instead of being
+/// decommitted (`VirtualFree`) and re-committed on the next allocation.
+/// Set `LARP_ARENA_KEEP=0` to disable. Pressure can lower this ceiling.
+fn keep_pages() -> u32 {
+    static PAGES: OnceLock<u32> = OnceLock::new();
+    *PAGES.get_or_init(|| {
+        let explicit = std::env::var("LARP_ARENA_KEEP").ok().and_then(|v| v.trim().parse().ok());
+        let mb = keep_mb(explicit, physical_bytes());
+        let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
+        if pages > 0 {
+            tracing::info!(
+                mb,
+                "streamed memory: up to {mb} MB of returned arena pages stay committed (set LARP_ARENA_KEEP=0 to disable)"
+            );
+        }
+        pages as u32
+    })
+=======
     arena_gen: u64,
     warm: WarmPool,
     /// Sampled outside both locks at the start of each map operation.
@@ -810,6 +848,7 @@ enum TakeError {
     Budget,
     NoRoom,
     ReclaimAndRetry,
+>>>>>>> upstream/main
 }
 
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
@@ -836,6 +875,14 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+<<<<<<< HEAD
+/// Called by the host memory sweep. Never wait behind a streaming hand-out.
+pub(crate) fn reclaim_kept() {
+    if let Ok(mut guard) = STATE.try_lock()
+        && let Some(st) = guard.as_mut()
+    {
+        st.reclaim_kept();
+=======
 /// Skip a busy pager on the host's low-RAM sweep and stage at most 16 calls.
 pub(crate) fn reclaim_kept() {
     let pending = {
@@ -871,6 +918,7 @@ impl Drop for State {
                 retire_pages(self.base, item.page, item.committed);
             }
         }
+>>>>>>> upstream/main
     }
 }
 
@@ -896,6 +944,68 @@ impl State {
             resting: Vec::new(),
             inherited,
             counted: 0,
+<<<<<<< HEAD
+            kept_bits: vec![0; (pages as usize).div_ceil(64)],
+            kept: 0,
+            reclaim_word: 0,
+        }
+    }
+
+    fn let_go_at(
+        base: usize,
+        kept_bits: &mut [u64],
+        kept: &mut u32,
+        page: u32,
+        pages: u32,
+    ) {
+        let limit = if crate::heaps::low_ram() { 0 } else { keep_pages() };
+        if limit > 0 && *kept + pages <= limit {
+            for p in page..page + pages {
+                let (w, b) = ((p / 64) as usize, p % 64);
+                if let Some(word) = kept_bits.get_mut(w)
+                    && *word & (1 << b) == 0
+                {
+                    *word |= 1 << b;
+                    *kept += 1;
+                }
+            }
+            return;
+        }
+        Self::decommit_at(base, page, pages);
+    }
+
+    // A word spans 4 MiB. Bound both the scan and the system calls
+    // per tick, even for a huge arena or a fragmented retained set.
+    // Only returned pages have bits. Allocation clears them under STATE.
+    fn reclaim_kept(&mut self) {
+        let mut calls = 16;
+        for _ in 0..self.kept_bits.len().min(256) {
+            if self.kept == 0 {
+                break;
+            }
+            let i = self.reclaim_word;
+            let mut bits = self.kept_bits[i];
+            while bits != 0 {
+                let start = bits.trailing_zeros();
+                let pages = (bits >> start).trailing_ones();
+                let page = i as u32 * 64 + start;
+                if Self::decommit_at(self.base, page, pages) {
+                    self.unkeep(page, pages);
+                }
+                bits &= !(u64::MAX >> (64 - pages) << start);
+                calls -= 1;
+                if calls == 0 {
+                    return;
+                }
+            }
+            self.reclaim_word = (i + 1) % self.kept_bits.len();
+        }
+    }
+
+    fn all_kept(&self, page: u32, pages: u32) -> bool {
+        if self.kept < pages {
+            return false;
+=======
             arena_gen: ARENA_GEN.fetch_add(1, Ordering::AcqRel),
             warm: WarmPool::default(),
             warm_cap: WARM_CAP_NORMAL,
@@ -911,6 +1021,7 @@ impl State {
     fn take_pending_up_to(&mut self, limit: usize) -> Option<PendingBatch> {
         if self.pending_decommits.is_empty() {
             return None;
+>>>>>>> upstream/main
         }
         let items = if self.pending_decommits.len() <= limit {
             std::mem::take(&mut self.pending_decommits)
@@ -1110,7 +1221,11 @@ impl State {
 
     /// The buddy reserves a power of two, but only whole pages covering
     /// the chunk are committed and charged.
+<<<<<<< HEAD
+    fn block(&mut self, bytes: u64, kind: Kind) -> Option<usize> {
+=======
     fn block(&mut self, bytes: u64, kind: Kind, attempt: &mut Attempt) -> Result<usize, TakeError> {
+>>>>>>> upstream/main
         let order = order_for(bytes);
         if order > MAX_ORDER {
             return Err(TakeError::NoRoom);
@@ -2122,6 +2237,31 @@ mod tests {
     }
 
     #[test]
+<<<<<<< HEAD
+    fn reclaim_is_bounded_and_only_decommits_returned_pages() {
+        with_map_pool(0, 128, |_, st| {
+            // Explicit bitmap independent of the process's LARP_ARENA_KEEP.
+            assert!(st.commit(0, 128));
+            st.kept_bits[0] = 0x5555_5555_5555_5555;
+            st.kept_bits[1] = u64::MAX;
+            st.kept = 96;
+            let before = COMMITTED.load(Relaxed);
+            st.reclaim_kept();
+            assert_eq!(st.kept, 80);
+            st.reclaim_kept();
+            st.reclaim_kept();
+            assert_eq!(st.kept_bits, [0, 0]);
+            assert_eq!(st.kept, 0);
+            assert_eq!(COMMITTED.load(Relaxed), before - 96 * PAGE as u64);
+            for page in (1..64).step_by(2) {
+                // SAFETY: these pages were committed and never returned.
+                unsafe { (st.address(page) as *mut u8).write_volatile(1) };
+                assert!(State::decommit_at(st.base, page, 1));
+            }
+            assert!(st.commit(64, 64));
+            assert!(State::decommit_at(st.base, 64, 64));
+            assert_eq!(COMMITTED.load(Relaxed), before - 128 * PAGE as u64);
+=======
     fn elastic_shrink_rechecks_allocations_under_the_title_lock() {
         let base = ELASTIC_STEP;
         let raised = base * 2;
@@ -2136,10 +2276,24 @@ mod tests {
             t.set_used(0);
             assert_eq!(apply_elastic_step(t, step), Some(base));
             assert_eq!(t.budget(), base);
+>>>>>>> upstream/main
         });
     }
 
     #[test]
+<<<<<<< HEAD
+    fn kept_page_limit_honours_explicit_budgets_and_small_hosts() {
+        assert_eq!(keep_mb(None, Some(16 << 30)), 64);
+        assert_eq!(keep_mb(None, Some((16 << 30) + 1)), 256);
+        assert_eq!(keep_mb(None, None), 256);
+        for mb in [0, 32, 512] {
+            assert_eq!(keep_mb(Some(mb), Some(8 << 30)), mb);
+        }
+    }
+
+    #[test]
+=======
+>>>>>>> upstream/main
     fn the_elastic_budget_rises_for_a_scene_while_the_card_has_room_and_never_drops_under_the_use() {
         // (LarpCity PR #5691: the elastic budget.)
         const MB: u64 = 1 << 20;

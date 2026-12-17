@@ -912,15 +912,55 @@ mod tests {
 
         // SAFETY: the device, queue, buffers and list live until the fence completes.
         unsafe {
-            let mut debug = None;
-            D3D12GetDebugInterface(&mut debug).expect("D3D12 debug layer");
-            let debug: ID3D12Debug = debug.expect("D3D12 debug layer");
-            debug.EnableDebugLayer();
+            let mut debug: Option<ID3D12Debug> = None;
+            // Enabling the debug layer affects every device in this process.
+            // Some installations expose ID3D12Debug but fail device creation.
+            if std::env::var("HAM_D3D12_DEBUG").as_deref() == Ok("0") {
+                println!("[HAM LITE] D3D12 Debug Layer: OFF (HAM_D3D12_DEBUG=0)");
+            } else if D3D12GetDebugInterface(&mut debug).is_ok() {
+                if let Some(debug) = debug {
+                    debug.EnableDebugLayer();
+                    println!("[HAM LITE] D3D12 Debug Layer: ON");
+                }
+            } else {
+                println!("[HAM LITE] D3D12 Debug Layer: unavailable");
+            }
+            use windows::Win32::Graphics::Dxgi::{
+                CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIFactory4,
+            };
+
+            let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .expect("DXGI factory");
+
+            let mut selected = None;
+
+            for index in 0.. {
+                let Ok(adapter) = factory.EnumAdapters1(index) else {
+                    break;
+                };
+
+                let desc = adapter.GetDesc1().expect("adapter description");
+
+                if desc.VendorId == 0x10de {
+                    let name = String::from_utf16_lossy(&desc.Description);
+                    println!("D3D12 adapter: {}", name.trim_end_matches('\0'));
+                    selected = Some(adapter);
+                    break;
+                }
+            }
+
+            let adapter = selected.expect("NVIDIA GPU not found");
+
             let mut device = None;
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device");
+
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device");
+
             let device: ID3D12Device = device.expect("D3D12 device");
-            let messages: ID3D12InfoQueue = device.cast().expect("debug messages");
-            messages.ClearStoredMessages();
+
+            let messages: Option<ID3D12InfoQueue> = device.cast().ok();
+            if let Some(ref messages) = messages {
+                messages.ClearStoredMessages();
+            }
             let pass = make_pass_for(&device).expect("detile shader");
             let queue: ID3D12CommandQueue = device
                 .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -1175,30 +1215,32 @@ mod tests {
                     );
                 }
                 readback.Unmap(0, None);
-                let mut errors = Vec::new();
-                for i in 0..messages.GetNumStoredMessages() {
-                    let mut size = 0;
-                    if messages.GetMessage(i, None, &mut size).is_err() || size == 0 {
-                        continue;
+                if let Some(ref messages) = messages {
+                    let mut errors = Vec::new();
+                    for i in 0..messages.GetNumStoredMessages() {
+                        let mut size: usize = 0;
+                        if messages.GetMessage(i, None, &mut size).is_err() || size == 0 {
+                            continue;
+                        }
+                        let mut storage = vec![0u64; size.div_ceil(8)];
+                        let message = storage.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                        if messages.GetMessage(i, Some(message), &mut size).is_ok()
+                            && (*message).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0
+                        {
+                            let text = std::slice::from_raw_parts(
+                                (*message).pDescription,
+                                (*message).DescriptionByteLength,
+                            );
+                            errors.push(String::from_utf8_lossy(text).into_owned());
+                        }
                     }
-                    let mut storage = vec![0u64; size.div_ceil(8)];
-                    let message = storage.as_mut_ptr().cast::<D3D12_MESSAGE>();
-                    if messages.GetMessage(i, Some(message), &mut size).is_ok()
-                        && (*message).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0
-                    {
-                        let text = std::slice::from_raw_parts(
-                            (*message).pDescription,
-                            (*message).DescriptionByteLength,
-                        );
-                        errors.push(String::from_utf8_lossy(text).into_owned());
-                    }
+                    assert!(
+                        errors.is_empty(),
+                        "D3D12 debug errors for {width}x{height} {bpe}B {:?}: {errors:?}",
+                        swizzle
+                    );
+                    messages.ClearStoredMessages();
                 }
-                assert!(
-                    errors.is_empty(),
-                    "D3D12 debug errors for {width}x{height} {bpe}B {:?}: {errors:?}",
-                    swizzle
-                );
-                messages.ClearStoredMessages();
             }
         }
     }

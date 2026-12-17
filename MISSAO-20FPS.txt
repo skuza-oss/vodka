@@ -1,0 +1,406 @@
+# ORDEM PRIORITÁRIA — CONTINUIDADE AUTOMÁTICA
+
+Horário de início: 04:40.
+Horário limite: 06:30.
+
+Você terá aproximadamente 1 hora e 50 minutos de desenvolvimento.
+
+Antes de implementar qualquer alteração:
+
+- Analise todo o código existente em C:\Projetos\HAM-VODKA-Lite.
+- Leia integralmente o AGENTS.md.
+- Analise as alterações locais, os backups, os logs e os testes anteriores.
+- Identifique exatamente onde o desenvolvimento foi interrompido pelo limite de créditos.
+- Aproveite todas as implementações anteriores que demonstraram resultados positivos.
+- Continue a partir da v1.6 experimental, verificando primeiro o perfil 16.
+- Não reinicie o projeto do zero.
+- Não repita experimentos que já falharam sem uma nova hipótese técnica.
+
+Você tem autonomia para pesquisar novas técnicas de otimização compatíveis com a GTX 1650, implementar melhorias, compilar e executar testes seguros.
+
+Priorize estabilidade, gerenciamento de RAM e VRAM, desempenho e qualidade gráfica.
+
+Utilize somente aplicações de teste verificadas e autorizadas.
+
+A meta é alcançar 20 FPS sustentados com gráficos agradáveis, sem crashes e sem travamentos excessivos.
+
+Salve o progresso incrementalmente.
+
+Às 06:20, comece a finalizar as alterações, validar a compilação e preparar o relatório.
+
+Até as 06:30, entregue a melhor versão funcional que conseguiu desenvolver, mesmo que a meta de 20 FPS ainda não tenha sido atingida.
+
+Não fique aguardando minha resposta para decisões técnicas reversíveis e seguras.
+
+Preserve todas as versões anteriores e não publique alterações.
+
+Comece imediatamente assim que o limite de utilização for renovado.
+
+# MISSÃO — HAM-VODKA-Lite: Operação 20 FPS
+
+Você será o desenvolvedor responsável pela próxima evolução do HAM-VODKA-Lite. Trabalhe com autonomia enquanto estou trabalhando.
+
+## 1. Ambiente de desenvolvimento
+
+- Diretório: `C:\Projetos\HAM-VODKA-Lite`
+- Processador: Intel Core i5 de 10ª geração, 12 threads.
+- GPU: NVIDIA GTX 1650 4 GB.
+- Memória: 16 GB DDR4.
+- Sistema: Windows 11.
+- Linguagens: Rust, HLSL, Python e C++.
+- Repositório original: https://github.com/skuza-oss/vodka
+- Fork: https://github.com/JefterAA/HAM-VODKA-Lite
+- Versão experimental atual: HAM-VODKA-Lite v1.6.
+
+## 2. Objetivo principal
+
+Desenvolver a melhor versão possível para esse hardware, buscando 20 FPS sustentados durante a gameplay, com gráficos agradáveis, boa visibilidade, estabilidade e redução dos travamentos.
+
+Não considere FPS de menus ou carregamentos como resultado de gameplay.
+
+Não alcance a meta simplesmente destruindo a qualidade gráfica.
+
+## 3. Autorização de pesquisa
+
+Você tem autorização para pesquisar profundamente:
+
+- Arquitetura NVIDIA Turing e limitações da GTX 1650.
+- Documentação oficial da NVIDIA, Microsoft DirectX 12 e AMD FidelityFX.
+- Técnicas de renderização para GPUs com 4 GB.
+- Projetos de código aberto relacionados a renderização e camadas de compatibilidade.
+- Gerenciamento eficiente de RAM e VRAM.
+- Otimizações de shaders.
+- Alternativas de iluminação sem DXR.
+- Técnicas de reconstrução temporal de imagem.
+- Otimizações de CPU, GPU e transferência de recursos.
+- Atualizações e correções do upstream.
+
+Avalie a viabilidade de cada técnica antes de implementá-la. Respeite as licenças dos projetos consultados.
+
+## 4. Auditoria obrigatória
+
+Antes de desenvolver:
+
+1. Leia integralmente o AGENTS.md.
+2. Analise o estado atual do Git.
+3. Identifique todas as alterações locais.
+4. Analise os logs das versões anteriores.
+5. Confira os perfis do iniciador.
+6. Examine os arquivos de teste, shaders, scripts e código-fonte.
+7. Identifique os ajustes efetivamente ativos durante cada sessão.
+8. Compare o código atual com o upstream.
+9. Analise o perfil 16, cujo teste ficou incompleto.
+10. Crie e verifique um backup das alterações existentes.
+
+Inspecione somente arquivos de jogos e aplicações cuja origem, integridade e autorização de uso estejam verificadas. Utilize aplicações de teste autorizadas ou sintéticas quando necessário.
+
+Não execute arquivos de origem desconhecida, não contorne proteções e não altere os arquivos originais do jogo.
+
+## 5. Contexto dos problemas conhecidos
+
+Resultados históricos:
+
+- FPS médio recente: 13,29.
+- FPS mediano em sessão curta da v1.5: 18,2.
+- VRAM registrada: 4.323 MiB.
+- RAM disponível mínima: 8 MiB.
+- Maior travamento: 3,19 segundos.
+- Erro recorrente: DXGI_ERROR_DEVICE_HUNG, 0x887A0006.
+- GPU frequentemente em 100%.
+- CPU total chegou a aproximadamente 96%.
+- Piso azulado e granulado.
+- Ambientes internos muito escuros.
+- Janelas excessivamente iluminadas.
+- Serrilhado e pixelização.
+- Reflexos incorretos.
+- GTX 1650 sem suporte DXR exigido pelo caminho original.
+
+Confirme esses dados nos logs locais. Não trate correlação como causa comprovada.
+
+## 6. Prioridade máxima: estabilidade
+
+Investigue profundamente o erro 0x887A0006.
+
+Analise:
+
+- DRED e breadcrumbs.
+- Eventos do driver NVIDIA.
+- Page faults da GPU.
+- Validade dos descritores.
+- Tempo de vida dos recursos.
+- Resource barriers.
+- Sincronização entre filas.
+- Reutilização de command allocators.
+- Fences.
+- Acessos a recursos liberados.
+- Pressão de memória.
+- Listas de comandos excessivamente demoradas.
+
+Verifique as correções de estados e barreiras já incorporadas da v0.7.3.
+
+Não aumente o TDR para esconder falhas. Não desative mecanismos de segurança. Não altere o overclock ou configurações globais do Windows sem autorização.
+
+## 7. Gerenciamento de memória RAM
+
+A RAM disponível chegou a apenas 8 MiB. Isso precisa ser tratado como prioridade crítica.
+
+Investigue:
+
+- Recursos duplicados.
+- Buffers temporários.
+- Retenção de dados de shaders.
+- Caches em memória.
+- Reservas de arenas.
+- Listas de comandos armazenadas.
+- Filas de trabalho excessivamente grandes.
+- Cópias de recursos entre CPU e GPU.
+- Liberação de recursos após conclusão das fences.
+- Possíveis vazamentos de memória.
+- Pressão de commit e paginação.
+
+Implemente limites adaptativos quando tecnicamente seguros.
+
+Meta experimental: preservar pelo menos 1 GB de RAM disponível durante a execução, sem transferir indiscriminadamente o problema para a VRAM.
+
+## 8. Otimização da VRAM
+
+Estude especialmente:
+
+- `cardmem.rs`
+- Gerenciamento de heaps.
+- Placement.
+- Streaming.
+- Texture compaction.
+- Kept mips.
+- Aliasing.
+- Residency.
+- Reservas de memória.
+- Recursos espelhados.
+- Buffers intermediários.
+
+Diferencie memória dedicada, compartilhada, comprometida, residente e orçamento informado pelo DXGI.
+
+Evite reduzir o orçamento artificialmente sem verificar as consequências.
+
+Implemente mecanismos adaptativos que considerem simultaneamente RAM e VRAM, evitando ciclos constantes de expulsão e recarregamento de recursos.
+
+Meta experimental: manter o consumo dentro do orçamento sustentável da GTX 1650.
+
+## 9. Otimização do processador
+
+O i5 já apresentou utilização elevada.
+
+O teste anterior de transferência do processamento de texturas para a CPU não demonstrou vantagem.
+
+Portanto:
+
+- Não force 100% de utilização da CPU.
+- Compare diferentes quantidades de threads somente dentro dos limites suportados.
+- Investigue contenção de locks.
+- Reduza esperas desnecessárias.
+- Otimize preparação e gravação de comandos.
+- Analise tarefas duplicadas.
+- Investigue escalonamento e distribuição de trabalho.
+- Reduza compilação de shaders durante a gameplay.
+- Aproveite o paralelismo quando houver ganho mensurável.
+
+Estude `subrender.rs`, `list/thin.rs`, `host.rs` e `host/sendprep.rs`.
+
+## 10. Otimização da GPU
+
+Identifique os passes mais caros utilizando medições reais.
+
+Priorize:
+
+- Vegetação.
+- Geometria.
+- Overdraw.
+- Sombras.
+- Iluminação indireta.
+- Reflexos.
+- Transferências de recursos.
+- Barreiras.
+- Despachos de computação.
+- Esperas entre listas de comandos.
+
+Investigue os shaders historicamente identificados:
+
+- `64ea0f3428db6a24`
+- `6539386abadf88c7`
+- `d9fcb8a4425fc59b`
+- `59b1ba494f18c894`
+- `3084ebdc38f9b9ec`
+- `2dc364df5d3278b8`
+- `940c2635dc1312f4`
+
+Confirme suas funções e custos antes de alterá-los.
+
+Não reative substituições de shaders anteriormente retiradas por regressões gráficas sem corrigir e testar a causa original.
+
+## 11. Qualidade gráfica
+
+Não quero uma imagem excessivamente pixelizada.
+
+Investigue:
+
+- FSR e reconstrução temporal.
+- Vetores de movimento.
+- Jitter.
+- Profundidade.
+- Máscaras reativas.
+- Exposição.
+- Nitidez adaptativa.
+- Histórico temporal.
+- Ghosting.
+- Estabilidade de detalhes finos.
+- Resolução dinâmica com histerese.
+
+Compare escalas internas de 50%, 58% e 67% quando viáveis.
+
+Preserve a saída em 1280 × 720 como referência.
+
+Não aumente indiscriminadamente a nitidez, pois isso pode agravar a granulação.
+
+## 12. Iluminação sem DXR
+
+A v0.6 NoDXR melhorou significativamente os defeitos magenta e as telas brancas, mas não resolveu toda a iluminação.
+
+Os testes posteriores que removeram reflexos das sondas e contribuições do céu em determinados passes não eliminaram o piso azulado.
+
+Não repita esses experimentos sem uma nova hipótese.
+
+Investigue:
+
+- Iluminação indireta difusa.
+- Oclusão ambiente.
+- Reflexos em espaço de tela.
+- Histórico temporal da iluminação.
+- Máscaras de sombras.
+- Exposição automática.
+- Valores inválidos e NaN.
+- Espaços de cor.
+- Iluminação ambiente em áreas sem luz direta.
+
+Pesquise alternativas rasterizadas de baixo custo que possam funcionar sem DXR.
+
+Não apresente um filtro de cor como correção física da iluminação.
+
+## 13. Estratégia experimental
+
+Não altere dezenas de parâmetros simultaneamente.
+
+Crie uma referência estável e compare mudanças isoladas.
+
+Para cada alteração, registre:
+
+- Hipótese.
+- Arquivos modificados.
+- Resultado esperado.
+- Testes realizados.
+- Resultado observado.
+- Possíveis regressões.
+- Forma de reverter.
+
+Se uma estratégia falhar, registre o motivo e prossiga para a próxima hipótese.
+
+## 14. Testes obrigatórios
+
+Execute, conforme aplicável:
+
+- Cargo check.
+- Testes Rust.
+- Testes Python.
+- Compilação otimizada.
+- Compilação de shaders.
+- Testes de criação de pipelines.
+- Testes de hardware na GTX 1650.
+- Comparações CPU versus GPU.
+- Testes de gerenciamento de memória.
+- Testes de sincronização.
+- Benchmark sintético.
+- Verificação do iniciador.
+
+Diferencie criação de pipeline de execução correta do shader.
+
+Não utilize benchmark sintético como comprovação de FPS em gameplay.
+
+Não abra aplicações ou jogos não verificados. Prepare os testes de gameplay autorizados para minha intervenção quando eu retornar.
+
+## 15. Novos perfis no iniciador
+
+Preserve os perfis existentes.
+
+Crie novos perfis, utilizando numeração disponível:
+
+**Equilibrado 20 FPS:** principal candidato, priorizando estabilidade e qualidade.
+
+**Desempenho:** redução seletiva dos efeitos mais caros.
+
+**Qualidade:** melhor definição possível sem comprometer excessivamente a fluidez.
+
+**Memória adaptativa:** gerenciamento conjunto de RAM e VRAM.
+
+**Diagnóstico:** telemetria detalhada e investigação de falhas da GPU.
+
+O botão Atualizar deve reconhecer as mudanças locais sem exigir o fechamento do iniciador.
+
+Não substitua arquivos em uso por uma sessão ativa.
+
+## 16. Critérios de sucesso
+
+Metas experimentais:
+
+- 20 FPS sustentados.
+- Tempo médio por quadro de até 50 ms.
+- Redução significativa do P95 e P99 de frametime.
+- Redução de travamentos acima de 200 ms.
+- Nenhum travamento acima de 500 ms como objetivo.
+- Nenhuma falha da GPU durante a validação.
+- RAM disponível acima de 1 GB quando possível.
+- VRAM dentro do orçamento sustentável.
+- Imagem agradável e com boa visibilidade.
+- Iluminação mais equilibrada.
+- Preservação dos detalhes importantes.
+
+Compare resultados em cenas equivalentes, com resolução, horário, percurso e configurações registrados.
+
+Não declare que atingiu uma meta sem evidências.
+
+## 17. Autonomia e segurança
+
+Trabalhe continuamente enquanto houver tempo e recursos disponíveis.
+
+Não pare apenas para apresentar um plano. Execute as alterações viáveis, compile, teste e documente.
+
+Solicite minha intervenção somente quando for indispensável.
+
+Não publique arquivos no GitHub.
+Não sobrescreva a main.
+Não apague saves, caches ou backups.
+Não envie arquivos proprietários para serviços externos.
+Não execute código desconhecido.
+Não desative proteções do sistema.
+Não realize compras nem consuma créditos adicionais sem autorização.
+
+Utilize uma branch experimental e preserve os executáveis anteriores.
+
+## 18. Entrega final
+
+Quando concluir ou atingir o limite de execução, entregue:
+
+- Nova versão experimental compilada.
+- Perfis atualizados no HAM-VODKA-Lite.exe.
+- AGENTS.md atualizado.
+- RELATORIO-OTIMIZACAO.md.
+- Resultados dos testes.
+- Comparação com as versões anteriores.
+- Problemas corrigidos e problemas restantes.
+- Alterações que falharam.
+- Instruções de reversão.
+- Próximo teste que devo realizar.
+
+Mantenha um relatório incremental atualizado durante todo o trabalho para evitar perda de contexto caso os créditos acabem.
+
+Quero encontrar uma versão pronta para testar quando voltar do trabalho, e não somente sugestões de alterações.
+
+Comece agora pela auditoria e pela investigação de estabilidade e memória. Depois avance para desempenho e qualidade gráfica.

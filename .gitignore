@@ -33,9 +33,14 @@ node_modules/
 /logs/
 /saves/
 /storage/
+<<<<<<< HEAD
+/.ham-game.local.txt
+/host.rs.backup
+=======
 
 # Private developer captures include game-derived data.
 *.vkr
 *.vkt
 *.vkt.*.partial
 /replay-output/
+>>>>>>> upstream/main
