@@ -846,7 +846,7 @@ fn control_row_view(s: &State, r: ControlRow) -> (&'static str, String, &'static
             "Mouse stick sensitivity",
             format!("{:.3}", mnk::stick_sensitivity()),
             "now",
-            "Mouse-to-right-stick speed (used on weapon wheel and Alt RightStickMouse).",
+            "Mouse speed on the weapon wheel and while holding Mouse -> Right Stick.",
         ),
         ControlRow::InvertY => (
             "Invert Y",
@@ -1921,6 +1921,26 @@ mod tests {
         assert!(!nr::asked());
         assert_eq!(nr::scale(), 1.0);
         std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
+    fn stick_help_names_the_binding_instead_of_its_default_key() {
+        let binding = mnk::CONTROLS.iter().find(|c| c.key == "RightStickMouse").unwrap();
+        let hint = control_row_view(ControlRow::StickSensitivity).3;
+        assert!(hint.contains(binding.label));
+        for text in [hint, binding.about] {
+            assert!(!text.split(|c: char| !c.is_alphanumeric()).any(|word| word == binding.default_text));
+        }
+    }
+
+    #[test]
+    fn rebindable_control_help_fits_the_visible_rows() {
+        let width = usize::from(COLUMNS - 2);
+        for control in mnk::CONTROLS {
+            let lines = wrap(control.about, width);
+            assert!(lines.len() <= ABOUT_ROWS, "{}: {lines:?}", control.key);
+            assert!(lines.iter().all(|line| line.len() <= width), "{}", control.key);
+        }
     }
 
     /// The screen effects' help texts carry their warnings: each is shown whole in the
