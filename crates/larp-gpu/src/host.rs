@@ -7346,6 +7346,8 @@ fn line() -> std::sync::MutexGuard<'static, Line> {
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
 const WHY_SYNC: usize = 2;
+/// A present held for the pre-rendered frames limit (`crate::present_queue`).
+const WHY_PRERENDER: usize = 3;
 const WHY_VALUE: usize = 4;
 const WHY_STALE: usize = 5;
 const WHY_READ: usize = 6;
@@ -17942,9 +17944,30 @@ impl Host {
             // read back at once (a saved or listed frame): then a list of
             // its own, one whose last flight has finished or a new one.
             let mut air = 0;
+            let limit = crate::present_queue::prerender();
+            let drop_extra = crate::present_queue::drop_extra();
             let slot = if late() && !read_now {
-                let finished = FINISHED.load(Ordering::Acquire);
-                air = p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
+                let mut finished = FINISHED.load(Ordering::Acquire);
+                let in_air = |finished: u64| p.ahead.iter().filter(|(_, flown)| *flown > finished).count() as u64;
+                air = in_air(finished);
+                if limit != 0 && air >= u64::from(limit) {
+                    if drop_extra {
+                        // Over the limit: this frame is not shown at all.
+                        p.meter.frame(p.hwnd);
+                        return Some(false);
+                    }
+                    // Hold the present until one of those in the air lands.
+                    let oldest = p
+                        .ahead
+                        .iter()
+                        .map(|(_, flown)| *flown)
+                        .filter(|flown| *flown > finished)
+                        .min()
+                        .unwrap_or(finished);
+                    relay_wait(WHY_PRERENDER, |_| FINISHED.load(Ordering::Acquire) >= oldest);
+                    finished = FINISHED.load(Ordering::Acquire);
+                    air = in_air(finished);
+                }
                 p.ahead.iter().position(|(_, flown)| *flown <= finished).or_else(|| {
                     let list = self.new_list().ok()?;
                     list.close();
