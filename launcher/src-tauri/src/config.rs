@@ -507,6 +507,7 @@ pub fn validate_runner_target(path: &Path) -> Result<()> {
 fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
     const LAUNCHER: &str =
         "That is the launcher itself. Check the VODKA core in Settings → Folders.";
+    let launcher = crate::updater::launcher_name();
     for candidate in std::iter::once(path).chain(resolved) {
         if let Some(name) = candidate.file_name() {
             ensure!(
@@ -515,7 +516,8 @@ fn check_runner_names(path: &Path, resolved: Option<&Path>) -> Result<()> {
             );
             ensure!(
                 !name.eq_ignore_ascii_case("vodka-launcher.exe")
-                    && !name.eq_ignore_ascii_case("larp-launcher.exe"),
+                    && !name.eq_ignore_ascii_case("larp-launcher.exe")
+                    && !name.eq_ignore_ascii_case(launcher),
                 LAUNCHER
             );
         }
