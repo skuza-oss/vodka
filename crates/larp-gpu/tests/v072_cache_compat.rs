@@ -95,11 +95,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn translation_inputs() {
-    // build() hashes both the translator and shader_cache.rs itself.
+    // build() hashes both the translator and shader_cache.rs itself. Moved
+    // with the RDNA2 fast-math list (one cache rebuild).
     pin(
         "translator",
         larp_shader::sources().iter().copied().chain([SHADER]),
-        "84489667448adc8f620585c604c8ce3a124e623e561048bea47cee5e75f8ed4b",
+        "52a53f95a20c016e87113cb7b495ad8ea5b0a3d3f08e82f3d85153f0bde325ad",
     );
     // Per-program rules are deliberately excluded from sources().
     let src = repo().join("crates/larp-shader/src/emit");

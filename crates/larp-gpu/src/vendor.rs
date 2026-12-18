@@ -327,7 +327,7 @@ impl HostPolicy {
             driver = driver.as_deref(), quirks = %active.join(","),
             worker_cap = self.pipeline_worker_cap, LARP_AMD_GLASS_PREPASS = self.glass_setting,
             kills_go_on = emit::kills_go_on_key().as_deref().unwrap_or("off"),
-            shader_opt = emit::shader_opt(), float_bits = emit::host_float_bits(),
+            shader_opt = emit::shader_opt_base(), float_bits = emit::host_float_bits(),
             "host device: vendor policy"
         );
     }
@@ -1283,6 +1283,10 @@ mod tests {
                 "pub use lower::{bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_is_amd, set_host_amd};",
             ),
             ("shader/emit/mod.rs", "pub use lower::{host_is_rdna2, set_host_rdna2};"),
+            (
+                "shader/emit/mod.rs",
+                "if takes_fast_fp_list(passes.list_allowed, host_is_rdna2(), fast_fp_listed(hash)) {",
+            ),
             (
                 "shader/emit/mod.rs",
                 "VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit,",
