@@ -176,6 +176,14 @@ pub(crate) fn before_update(base: &Path, version: &str) -> Result<()> {
         crate::config::data_dir(&dir)?;
         snapshot(&title, Reason::Update(version.into()))?;
     }
+    // Every named save profile keeps its own backup beside its saves.
+    let data = crate::config::absolute(&dir)?;
+    for profile in crate::profiles::list(&data) {
+        let root = crate::profiles::root_dir(&data, &profile.name);
+        if !profile.name.is_empty() && regular_directory(&root.join("saves"))? {
+            snapshot(&root, Reason::Update(version.into()))?;
+        }
+    }
     Ok(())
 }
 

@@ -42,6 +42,8 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     'disableNativeMods',
     'autoMinimize',
     'gpuCrashDiagnostics',
+    // Which save profile plays is never part of a settings profile.
+    'saveProfile',
   ])
   if (state.config.activeProfile === 'Default' && Object.keys(state.boot.defaultLaunch)
     .some(key => !localLaunchKeys.has(key) && isLaunchModified(key as keyof LaunchOptions))) forkDefaultProfile()

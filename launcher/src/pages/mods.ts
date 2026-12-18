@@ -15,9 +15,13 @@ async function refreshMods(): Promise<void> {
   const id = ++state.modsRequest
   const root = state.config.paths.larpExe
   const extra = state.config.paths.modsDir
+  // The save profile's own mods folder is listed first.
+  const data = state.config.paths.dataDir
+  const profile = state.config.launch?.saveProfile ?? ''
   try {
     const next = await invoke<ModList>('list_mods', { config: state.config })
-    if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
+    if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir ||
+      data !== state.config.paths.dataDir || profile !== (state.config.launch?.saveProfile ?? '')) return
     state.mods = next
     if (state.tab === 'Mods') views.renderPane()
   } catch (error) {

@@ -798,3 +798,73 @@ fn powershell_quoting_doubles_every_quote_powershell_reads_as_one() {
         "'\u{2018}\u{2018}a\u{201A}\u{201A}b\u{201B}\u{201B}'"
     );
 }
+
+#[test]
+fn play_passes_the_save_profile() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("launcher");
+    let game = temp.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join(GAME_EXE), b"exe").unwrap();
+    let data = temp.path().join("data");
+    let mut config = Config {
+        paths: config::Paths {
+            game_dir: game,
+            larp_exe: root.join("vodka.exe"),
+            data_dir: data.clone(),
+            cache_dir: temp.path().join("cache"),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let env = |child: &Command| {
+        child
+            .get_envs()
+            .find(|(key, _)| *key == "LARP_SAVE_PROFILE")
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    };
+
+    let child = prepare_command(&config, &root, Kind::Play).unwrap();
+    assert_eq!(env(&child).as_deref(), Some(""), "the default profile clears any inherited one");
+
+    config.launch.save_profile = "Modded".into();
+    let error = prepare_command(&config, &root, Kind::Play).unwrap_err();
+    assert!(error.to_string().contains("no longer exists"), "{error}");
+
+    crate::profiles::create(&data, "Modded", None).unwrap();
+    let child = prepare_command(&config, &root, Kind::Play).unwrap();
+    assert_eq!(env(&child).as_deref(), Some("Modded"));
+
+    let var = |child: &Command, name: &str| {
+        child
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    };
+    // An empty mods folder is not passed, so the shader cache's warm
+    // manifest stays the one every profile without mods shares.
+    assert_eq!(var(&child, "LARP_PROFILE_MODS_DIR").as_deref(), Some(""));
+    let mods = crate::profiles::mods_dir(&data, "Modded");
+    fs::create_dir_all(&mods).unwrap();
+    let child = prepare_command(&config, &root, Kind::Play).unwrap();
+    assert_eq!(var(&child, "LARP_PROFILE_MODS_DIR").as_deref(), Some(""));
+    fs::write(mods.join("x.asi"), b"mod").unwrap();
+    let child = prepare_command(&config, &root, Kind::Play).unwrap();
+    assert_eq!(var(&child, "LARP_PROFILE_MODS_DIR"), Some(mods.to_string_lossy().into_owned()));
+    assert_eq!(var(&child, "LARP_SHARED_MODS").as_deref(), Some("1"));
+    crate::profiles::set_shared_mods(&data, "Modded", false).unwrap();
+    let child = prepare_command(&config, &root, Kind::Play).unwrap();
+    assert_eq!(var(&child, "LARP_SHARED_MODS").as_deref(), Some("0"));
+
+    // Balanced preparation hashes these into Play's warm manifest and reads
+    // the profile's screen effects: it must pass exactly what Play does.
+    config.launch.prepare_mode = "balanced".into();
+    let prep = prepare_command_for_adapter(&config, &root, Kind::Shaders, None).unwrap();
+    for name in ["LARP_SAVE_PROFILE", "LARP_PROFILE_MODS_DIR", "LARP_SHARED_MODS"] {
+        assert_eq!(var(&prep, name), var(&child, name), "{name}");
+    }
+    // A profile that is gone only fails Play; preparation uses the default.
+    config.launch.save_profile = "Gone".into();
+    let prep = prepare_command_for_adapter(&config, &root, Kind::Shaders, None).unwrap();
+    assert_eq!(var(&prep, "LARP_SAVE_PROFILE").as_deref(), Some(""));
+}

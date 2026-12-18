@@ -30,6 +30,7 @@ import { esc } from '../ui'
 import { type Page, views } from '../views'
 import { renderFitHint } from '../vram-fit'
 import { firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
+import { renderSaveProfilesCard } from './save-profiles'
 
 function resetLiveMetrics(kind: ProcessKind): void {
   state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
@@ -290,6 +291,8 @@ function renderPlay(): string {
           <div class="quick-pair">${renderProfileSelect('play-profile')}</div>
         </div>
       </section>
+
+      ${!setup ? renderSaveProfilesCard() : ''}
 
       ${!setup ? `<section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">

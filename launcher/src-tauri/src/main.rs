@@ -8,6 +8,7 @@ mod diagnostics;
 mod first_run;
 mod hardware;
 mod instance;
+mod job;
 mod mods;
 mod pcsetup;
 mod platform;
@@ -17,7 +18,9 @@ mod quick_play;
 mod runtimes;
 mod save_import;
 mod settings;
+mod settings_profiles;
 mod shortcut;
+mod transfer;
 mod updater;
 mod window_state;
 
@@ -298,20 +301,20 @@ fn save_config(
 fn edit_profile(
     state: State<'_, Launcher>,
     config: Config,
-    action: profiles::Action,
+    action: settings_profiles::Action,
 ) -> Reply<(Config, Values)> {
     let (_operation, _settings) = begin_operation(&state, "profile-busy")?;
     if state.runner.busy() {
         return Err("profile-busy".into());
     }
     reply(platform::ready(&state.base))?;
-    profiles::edit(&state.base, config, action).map_err(|error| error.to_string())
+    settings_profiles::edit(&state.base, config, action).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn export_profile(state: State<'_, Launcher>, config: Config, path: PathBuf) -> Reply<()> {
     let _settings = settings_write(&state.settings_io)?;
-    reply(profiles::export(config, &path))
+    reply(settings_profiles::export(config, &path))
 }
 
 #[tauri::command]
@@ -574,6 +577,184 @@ fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSou
     pcsetup::find_saves(&data_dir, extra.as_deref())
 }
 
+/// Shown when a save profile change is asked for while the game runs.
+const PROFILE_BUSY: &str = "Stop the game before changing save profiles";
+
+/// Runs `change` with the game stopped. Saves must not move under a running
+/// game: like start_process, hold the operation lock (then the settings lock)
+/// so the game cannot start before the change is done.
+fn with_saves_idle<T>(state: &Launcher, busy: &str, change: impl FnOnce() -> Result<T>) -> Reply<T> {
+    let (_operation, _settings) =
+        begin_operation(state, "Another launcher operation is in progress")?;
+    if state.runner.busy() {
+        return Err(busy.into());
+    }
+    reply(change())
+}
+
+#[tauri::command]
+fn list_save_profiles(data_dir: PathBuf) -> Reply<Vec<profiles::Profile>> {
+    reply(config::data_dir(&data_dir).map(|dir| profiles::list(&dir)))
+}
+
+#[tauri::command]
+fn create_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    copy_from: Option<String>,
+    options_from: Option<String>,
+) -> Reply<String> {
+    let _settings = settings_write(&state.settings_io)?;
+    reply(config::data_dir(&data_dir).and_then(|dir| {
+        let name = profiles::create(&dir, &name, copy_from.as_deref())?;
+        // A new profile starts with the in-game options of the one it was
+        // made from (a copy's source, else the active one). A copy also
+        // keeps its source's settings profile link (`profile.json`).
+        if let Some(from) = copy_from.as_deref().or(options_from.as_deref()) {
+            profiles::copy_storage(&dir, from, &name)?;
+        }
+        Ok(name)
+    }))
+}
+
+#[tauri::command]
+async fn export_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    kind: transfer::Kind,
+    with_mods: bool,
+    path: PathBuf,
+    config: Config,
+) -> Reply<String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        // A full export carries the profile's linked settings profile.
+        let settings_profile = match kind {
+            transfer::Kind::Full => {
+                let _settings = settings_write(&state.settings_io)?;
+                let dir = reply(config::data_dir(&data_dir))?;
+                let link = profiles::read_meta(&dir, &name).settings_profile;
+                if link.is_empty() {
+                    None
+                } else {
+                    reply(settings_profiles::profile_json(&config, &link))?
+                }
+            }
+            transfer::Kind::Saves => None,
+        };
+        // Saves must not be read half written.
+        with_saves_idle(&state, PROFILE_BUSY, || {
+            let dir = config::data_dir(&data_dir)?;
+            transfer::export(&dir, &name, kind, with_mods, settings_profile.as_deref(), &path)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn import_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    path: PathBuf,
+    launch: config::LaunchOptions,
+) -> Reply<transfer::Imported> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let _settings = settings_write(&state.settings_io)?;
+        reply(config::data_dir(&data_dir).and_then(|dir| transfer::import(&dir, &path, &launch)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn rename_save_profile(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    from: String,
+    to: String,
+) -> Reply<String> {
+    with_saves_idle(&state, PROFILE_BUSY, || config::data_dir(&data_dir).and_then(|dir| profiles::rename(&dir, &from, &to)))
+}
+
+#[tauri::command]
+fn delete_save_profile(state: State<'_, Launcher>, data_dir: PathBuf, name: String) -> Reply<String> {
+    with_saves_idle(&state, PROFILE_BUSY, || {
+        let dir = config::data_dir(&data_dir)?;
+        let moved = profiles::delete(&dir, &name)?;
+        Ok(format!("Profile {name} was moved to {}", moved.display()))
+    })
+}
+
+#[tauri::command]
+fn set_save_profile_look(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    icon: String,
+    color: String,
+) -> Reply<()> {
+    let _settings = settings_write(&state.settings_io)?;
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::set_look(&dir, &name, &icon, &color)))
+}
+
+#[tauri::command]
+fn set_save_profile_picture(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    path: Option<PathBuf>,
+) -> Reply<()> {
+    let _settings = settings_write(&state.settings_io)?;
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::set_picture(&dir, &name, path.as_deref())))
+}
+
+#[tauri::command]
+fn set_save_profile_shared_mods(
+    state: State<'_, Launcher>,
+    data_dir: PathBuf,
+    name: String,
+    shared: bool,
+) -> Reply<()> {
+    with_saves_idle(&state, PROFILE_BUSY, || {
+        config::data_dir(&data_dir).and_then(|dir| profiles::set_shared_mods(&dir, &name, shared))
+    })
+}
+
+/// Links profile `name` to settings profile `link` (empty: no link).
+#[tauri::command]
+fn set_save_profile_settings(data_dir: PathBuf, name: String, link: String) -> Reply<()> {
+    reply(config::data_dir(&data_dir).and_then(|dir| profiles::set_settings_profile(&dir, &name, &link)))
+}
+
+/// Opens profile `name`'s own mods folder in Explorer, making it first.
+#[tauri::command]
+fn open_save_profile_mods(data_dir: PathBuf, name: String) -> Reply<()> {
+    reply((|| {
+        let dir = config::data_dir(&data_dir)?;
+        ensure!(profiles::exists(&dir, &name), "That profile no longer exists");
+        let mods = profiles::mods_dir(&dir, &name);
+        fs::create_dir_all(&mods).context("Creating the mods folder")?;
+        let explorer = std::env::var_os("WINDIR")
+            .map(PathBuf::from)
+            .context("The Windows folder could not be located")?
+            .join("explorer.exe");
+        process::command(explorer)
+            .arg(mods)
+            .spawn()
+            .context("Opening the mods folder")?;
+        Ok(())
+    })())
+}
+
+#[tauri::command]
+fn free_save_profile_name(data_dir: PathBuf, base: String) -> Reply<String> {
+    reply(config::data_dir(&data_dir).map(|dir| profiles::free_name(&dir, &base)))
+}
+
 #[tauri::command]
 fn open_link(name: String) -> Reply<()> {
     reply((|| {
@@ -764,6 +945,18 @@ fn main() {
             pc_checks,
             pc_fix,
             find_saves,
+            list_save_profiles,
+            create_save_profile,
+            rename_save_profile,
+            delete_save_profile,
+            free_save_profile_name,
+            set_save_profile_look,
+            set_save_profile_picture,
+            set_save_profile_shared_mods,
+            set_save_profile_settings,
+            open_save_profile_mods,
+            export_save_profile,
+            import_save_profile,
             save_import::commands::import_saves,
             save_import::commands::current_saves,
             save_import::commands::list_save_backups,

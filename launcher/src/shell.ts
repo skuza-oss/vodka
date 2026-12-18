@@ -10,6 +10,7 @@ import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
+import { activeSaveProfile, saveProfileLabel, refreshSaveProfiles, runSaveProfileAction } from './pages/save-profiles'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
@@ -92,7 +93,8 @@ function getTopbarSubtitle(): string {
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      // The Saves page works on the save profile that plays.
+      return `${t('VODKA backs up your saves before every import or update.')} · ${t('Saves profile')}: ${saveProfileLabel(activeSaveProfile())}`
     case 'Logs':
       return ''
   }
@@ -430,6 +432,7 @@ function selectTab(destination: string, focus = false): void {
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
     if (state.tab === 'Settings' || state.tab === 'Play') void refreshSettings()
+    if (state.tab === 'Play') void refreshSaveProfiles()
     if (state.tab === 'System') {
       void refreshPcChecks().then(updateSystemBadge)
       if (!state.runtimeBusy) void refreshRuntimes()
@@ -451,6 +454,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     el('settings-profile')?.focus()
     return
   }
+  if (name.startsWith('save-profile-')) return runSaveProfileAction(name)
   if (name.startsWith('profile-')) return runProfileAction(name)
   switch (name) {
     case 'mods-refresh':

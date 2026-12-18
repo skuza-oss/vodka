@@ -2006,6 +2006,8 @@ name = "larp-launcher"
 version = "0.7.7"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
+ "larp-profile",
  "quick-xml",
  "regex",
  "reqwest 0.12.28",
@@ -2022,6 +2024,10 @@ dependencies = [
  "windows 0.61.3",
  "zip",
 ]
+
+[[package]]
+name = "larp-profile"
+version = "0.1.0"
 
 [[package]]
 name = "libappindicator"

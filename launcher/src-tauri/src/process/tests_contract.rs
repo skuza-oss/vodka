@@ -43,6 +43,10 @@ fn basic() -> Env {
         ("LARP_CACHE_DIR", "@/warm cache"),
         ("LARP_DATA_DIR", "@/profile"),
         ("LARP_GAME_DIR", "@/game $ 雪"),
+        // The default save profile, without mods of its own.
+        ("LARP_SAVE_PROFILE", ""),
+        ("LARP_PROFILE_MODS_DIR", ""),
+        ("LARP_SHARED_MODS", "1"),
         ("LARP_SHADER_REPLACE", "@/shader-replace"),
     ])
 }
@@ -457,7 +461,7 @@ fn explicit_profile_and_play_probe_have_different_guards_and_environments() {
 
 // Independent snapshot, including launch settings supplied by the shared title schema.
 const MANAGED: &str = "
-    LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR DLSS_PATH FSR_PATH XESS_PATH
+    LOG GAME_DIR CACHE_DIR SHADER_REPLACE DATA_DIR SAVE_PROFILE PROFILE_MODS_DIR SHARED_MODS DLSS_PATH FSR_PATH XESS_PATH
     STREAMLINE_DIR MNK_BINDINGS OVERLAY_THEME XESS_FG MFG_UNLOCKER DLSS_PRESET
     DLSS_INT8 DLSS_INT8_DIR OWNED RT SUBRENDER_WORKERS LAZY_PIPELINES PERF_OVERLAY
     HIDE_PIPELINE_BANNER GAME_LANGUAGE ULTRAWIDE MODS_DIR NO_TEARING VSYNC ASYNC_COMPUTE

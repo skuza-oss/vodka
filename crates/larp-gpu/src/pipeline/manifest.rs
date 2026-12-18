@@ -63,6 +63,11 @@ const RUNTIME_ONLY: &[&str] = &[
     // Profile storage is independent of pipeline descriptions. The actual
     // post-processing settings are hashed separately in identity_now.
     "LARP_DATA_DIR",
+    // Which save profile runs changes saves and settings, never a pipeline:
+    // its settings are hashed with the rest, and its own mods by
+    // LARP_PROFILE_MODS_DIR, so profiles without mods of their own share
+    // entries.
+    "LARP_SAVE_PROFILE",
     "LARP_LOADED_DETILE",
     "LARP_SDL",
     "LARP_UPLOAD_ARENA_SHARED",
@@ -1005,7 +1010,7 @@ mod tests {
             "LARP_PIPELINE_WORKERS", "LARP_IN_WORLD_PIPELINE_WORKERS", "LARP_PRELOAD_THREADS", "LARP_PRELOAD_CPU",
             "LARP_CONTROLS", "LARP_NV_COMPILER_PRIO", "LARP_LAZY_PIPELINES", "LARP_LAZY_DRAWN_REPLAY",
             "LARP_CUT_PSO_PRELOAD", "LARP_WARM_SIBLINGS",
-            "LARP_DATA_DIR", "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD", "LARP_AMD_FAST_FP",
+            "LARP_DATA_DIR", "LARP_SAVE_PROFILE", "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD", "LARP_AMD_FAST_FP",
             "LARP_SHADOW_SLABS", "LARP_COPY_SLAB", "LARP_DEFER_LISTS", "LARP_ALLOCATOR_RESETS",
             "LARP_DLSS_BIAS_MASK", "LARP_ALIAS_SHARE", "LARP_ALIAS_OWN", "LARP_ALIAS_WHOLE", "LARP_ALIAS_SHARE_MIN",
             "LARP_THIN_STREAM_YIELD", "LARP_THIN_THREADS", "LARP_THIN_EARLY_PRIORITY", "LARP_THIN_LARGEST_FIRST", "LARP_THIN_TRACE_MS",
@@ -1039,7 +1044,7 @@ mod tests {
         }
         for key in [
             "LARP_INPUT_SCRIPT_2", "LARP_DS_UNKNOWN", "LARP_MIP_BIAS", "LARP_SHADER_REPLACE", "LARP_DLSS_INT8",
-            "LARP_MODS_DIR", "LARP_NO_MODS", "LARP_MNK",
+            "LARP_MODS_DIR", "LARP_NO_MODS", "LARP_MNK", "LARP_PROFILE_MODS_DIR", "LARP_SHARED_MODS",
             "LARP_CAPTURE_UNKNOWN", "LARP_CAPTURE_WORLD_UNKNOWN", "LARP_CAPTUREX",
             "LARP_REPLAY_UNKNOWN", "LARP_TABLE_REPLAY_UNKNOWN",
             "LARP_FSR_PATH_EXTRA",

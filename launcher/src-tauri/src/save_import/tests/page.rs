@@ -15,7 +15,7 @@ fn overview_and_preview_are_read_only_and_use_real_display_names() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let title = data.join(TITLE);
-    let empty = current_saves(&data).unwrap();
+    let empty = current_saves(&data, "").unwrap();
     assert_eq!((empty.slots, empty.newest, empty.label), (0, None, None));
     assert!(backup::list(&title).unwrap().is_empty());
     assert!(backup::snapshot(&title, Reason::Manual).is_err());
@@ -28,7 +28,7 @@ fn overview_and_preview_are_read_only_and_use_real_display_names() {
     );
     set_date(&title.join(LEGACY), 100);
     assert_eq!(
-        current_saves(&data).unwrap().label.as_deref(),
+        current_saves(&data, "").unwrap().label.as_deref(),
         Some("First")
     );
     let dir = write_version(
@@ -43,16 +43,16 @@ fn overview_and_preview_are_read_only_and_use_real_display_names() {
         &save_layout::manifest("SARC0002", "Latest", &["save"]),
     );
     set_date(&manifest, 200);
-    let current = current_saves(&data).unwrap();
+    let current = current_saves(&data, "").unwrap();
     assert_eq!(current.path, title.join("saves"));
     assert_eq!((current.slots, current.newest), (2, Some(200)));
     assert_eq!(current.label.as_deref(), Some("Latest"));
     set_date(&manifest, 100);
-    assert_eq!(current_saves(&data).unwrap().label, None);
+    assert_eq!(current_saves(&data, "").unwrap().label, None);
 
     let before = snapshot(temp.path());
-    assert!(preview(&data, &data).is_err());
-    assert!(preview(&data, &temp.path().join("new")).is_ok());
+    assert!(preview(&data, &data, "").is_err());
+    assert!(preview(&data, &temp.path().join("new"), "").is_ok());
     assert_eq!(snapshot(temp.path()), before);
 }
 
@@ -76,7 +76,7 @@ fn confirmed_import_replaces_matching_slots_and_restore_can_be_undone() {
     write(&incoming.join("profile/game/SARC0003/save"), b"another");
     set_date(&incoming.join("profile/game/SARC0003/save"), 200);
     let before = snapshot(temp.path());
-    let plan = preview(&source, &data).unwrap();
+    let plan = preview(&source, &data, "").unwrap();
     assert_eq!(snapshot(temp.path()), before);
     assert_eq!((plan.slots, plan.newest, plan.older), (2, Some(200), true));
     assert_eq!(
@@ -89,14 +89,14 @@ fn confirmed_import_replaces_matching_slots_and_restore_can_be_undone() {
     );
     let confirmed: ImportPreview =
         serde_json::from_value(serde_json::to_value(plan).unwrap()).unwrap();
-    let imported = import(&source, &data, Some(&confirmed), Some("LarpCity")).unwrap();
+    let imported = import(&source, &data, "", Some(&confirmed), Some("LarpCity")).unwrap();
     assert_eq!(imported.slots, 2);
     let id = imported.backup_id.unwrap();
     let previous = backup::lookup(&title, &id).unwrap();
     assert_eq!(previous.reason, "Before import from LarpCity");
     assert_eq!(previous.slots, 3);
     assert_eq!(snapshot(&previous.path), original);
-    assert_eq!(current_saves(&data).unwrap().slots, 4);
+    assert_eq!(current_saves(&data, "").unwrap().slots, 4);
     assert_eq!(
         fs::read(active.join("profile/game/SARC0002/save")).unwrap(),
         b"keep"
@@ -132,12 +132,12 @@ fn stale_confirmation_rejects_new_collisions_before_installing() {
     let source = temp.path().join("source");
     let data = temp.path().join("dest");
     write(&source.join(TITLE).join(LEGACY), b"import");
-    let plan = preview(&source, &data).unwrap();
+    let plan = preview(&source, &data, "").unwrap();
     assert!(!plan.older);
     assert!(plan.replaced_slots.is_empty());
     write(&data.join(TITLE).join(LEGACY), b"new");
     let before = snapshot(temp.path());
-    let error = import(&source, &data, Some(&plan), None).unwrap_err();
+    let error = import(&source, &data, "", Some(&plan), None).unwrap_err();
     assert!(error.to_string().contains("Review the import"));
     assert_eq!(snapshot(temp.path()), before);
 }
@@ -149,9 +149,9 @@ fn first_import_and_legacy_restore_without_active_tree_return_no_undo_id() {
     let data = temp.path().join("dest");
     let title = data.join(TITLE);
     write(&source.join(TITLE).join(LEGACY), b"import");
-    let plan = preview(&source, &data).unwrap();
+    let plan = preview(&source, &data, "").unwrap();
     assert!(
-        import(&source, &data, Some(&plan), None)
+        import(&source, &data, "", Some(&plan), None)
             .unwrap()
             .backup_id
             .is_none()
@@ -191,7 +191,7 @@ fn manual_and_update_backups_preserve_dates_and_do_not_migrate_config() {
     assert_eq!(list[1].id, manual.id);
     backup::restore(&title, &manual.id).unwrap();
     assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"before");
-    assert_eq!(current_saves(&data).unwrap().newest, Some(100));
+    assert_eq!(current_saves(&data, "").unwrap().newest, Some(100));
     write(&config, b"invalid");
     assert!(before_update(base, "2.0").is_err());
     assert_eq!(backup::list(&title).unwrap().len(), 3);

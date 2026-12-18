@@ -418,7 +418,8 @@ fn settings_path(cfg: &larp_core::Config, paths: &[PathBuf]) -> PathBuf {
         .and_then(|dir| std::fs::read_to_string(dir.join("MicrosoftGame.config")).ok())
         .unwrap_or_default();
     let mut title = larp_hle::runtime::Title::from_manifest(&manifest);
-    title.storage = cfg.data_dir.join(format!("{:08X}/storage", title.id));
+    // Every save profile shares the title's settings file.
+    title.data = cfg.data_dir.join(format!("{:08X}", title.id));
     title.settings_file()
 }
 

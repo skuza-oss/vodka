@@ -31,15 +31,16 @@ async function refreshSaveSources(): Promise<void> {
   const request = ++state.saveSourcesRequest
   const dataDir = state.config.paths.dataDir
   if (!dataDir) return
-  const active = () => request === state.saveSourcesRequest && dataDir === state.config.paths.dataDir
+  const profile = (state.config.launch?.saveProfile ?? '')
+  const active = () => request === state.saveSourcesRequest && dataDir === state.config.paths.dataDir && profile === (state.config.launch?.saveProfile ?? '')
   const extra = state.savesExtra
   const overview: NonNullable<typeof state.saveOverview> = { dataDir }
   const reads: Promise<void>[] = []
   if (state.tab === 'Saves') {
     state.saveOverview = overview
     reads.push(
-      currentSaves(dataDir).then(value => { overview.current = value }, error => { overview.currentError = String(error) }),
-      listSaveBackups(dataDir).then(value => { overview.backups = value }, error => { overview.backupsError = String(error) }),
+      currentSaves(dataDir, profile).then(value => { overview.current = value }, error => { overview.currentError = String(error) }),
+      listSaveBackups(dataDir, profile).then(value => { overview.backups = value }, error => { overview.backupsError = String(error) }),
     )
     for (const read of reads) void read.then(() => { if (active()) redrawSaves() })
   }
@@ -123,6 +124,8 @@ function renderSaves(): string {
   const disabled = saveChangesBlocked() ? ' disabled' : ''
   const destination = `data-destination="${esc(dataDir)}"`
   const sources = (state.saveSources ?? []).filter(src => src.dataDir !== dataDir)
+  // Imports go into the save profile picked on the Play screen.
+  const into = state.config.launch?.saveProfile || t('Default')
   const rows = sources.map((src, index) => {
     const older = !!(current?.newest && src.newest && src.newest < current.newest)
     const result = state.setupResults['saves:' + JSON.stringify([dataDir, src.dataDir])]
@@ -138,8 +141,9 @@ function renderSaves(): string {
         ${result ? `<p class="runtime-files-note">${esc(backendText(result))}</p>` : ''}
       </div>
       <div class="runtime-actions" role="group" aria-label="${esc(src.dataDir)}">
-        <button type="button" class="btn sm primary" id="save-source-${index}" data-action="saves-import" data-source="${esc(src.dataDir)}" ${destination}${disabled}>
-          ${icons.download}<span>${tx('Import…')}</span>
+        <button type="button" class="btn sm primary" id="save-source-${index}" data-action="saves-import" data-source="${esc(src.dataDir)}" ${destination}${disabled}
+          title="${tx('Into the save profile picked on the Play screen ({0})', into)}">
+          ${icons.download}<span>${tx('Import into {0}', into)}</span>
         </button>
       </div>
     </article>`
@@ -228,11 +232,12 @@ async function importSaveSource(src: SaveSource): Promise<ImportResult | null> {
   const dataDir = state.config.paths.dataDir
   const tab = state.tab
   if (!dataDir || src.dataDir === dataDir || saveChangesBlocked()) return null
+  const profile = (state.config.launch?.saveProfile ?? '')
   const key = 'saves:' + JSON.stringify([dataDir, src.dataDir])
-  const active = () => state.config.paths.dataDir === dataDir && state.tab === tab
+  const active = () => state.config.paths.dataDir === dataDir && state.tab === tab && profile === (state.config.launch?.saveProfile ?? '')
   try {
     return await changeSaves('saves-preview', async () => {
-      const preview = await previewSaveImport(dataDir, src.dataDir)
+      const preview = await previewSaveImport(dataDir, profile, src.dataDir)
       if (!active() || !await confirmSaveImport(preview)) return null
       if (!active() || isBusyProcess() || state.updateInstalling || state.runtimeBusy) return null
       state.setupBusy = 'saves-import'
@@ -257,6 +262,7 @@ async function importSaveSource(src: SaveSource): Promise<ImportResult | null> {
 
 async function runSaveAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   const dataDir = state.config.paths.dataDir
+  const profile = (state.config.launch?.saveProfile ?? '')
   if (!dataDir || state.updateInstalling) return
   const { destination, source, backup } = triggerBtn?.dataset ?? {}
   if (state.setupBusy && name !== 'saves-open') return
@@ -274,14 +280,14 @@ async function runSaveAction(name: string, triggerBtn?: HTMLButtonElement): Prom
     const snapshot = state.saveOverview
     const entry = snapshot?.dataDir === dataDir ? snapshot.backups?.find(b => b.id === backup) : undefined
     if (backup && !entry) return
-    if (name === 'saves-open') return await openSavesFolder(dataDir, backup ?? null)
+    if (name === 'saves-open') return await openSavesFolder(dataDir, profile, backup ?? null)
     if (saveChangesBlocked()) return
     if (name === 'saves-import') {
       const src = state.saveSources?.find(s => s.dataDir === source)
       if (src) await importSaveSource(src)
     } else if (name === 'saves-backup') {
       await changeSaves(name, async () => {
-        await backupSaves(dataDir)
+        await backupSaves(dataDir, profile)
         if (dataDir !== state.config.paths.dataDir) return
         setNotice(t('Saves backed up.'))
         void refreshSaveSources()
@@ -289,7 +295,7 @@ async function runSaveAction(name: string, triggerBtn?: HTMLButtonElement): Prom
     } else if (name === 'saves-restore' && entry) {
       if (!await confirmSaveRestore(entry) || saveChangesBlocked() || dataDir !== state.config.paths.dataDir) return
       await changeSaves(name, async () => {
-        const undo = await restoreSaves(dataDir, entry.id)
+        const undo = await restoreSaves(dataDir, profile, entry.id)
         if (dataDir !== state.config.paths.dataDir) return
         for (const src of state.saveSources ?? []) delete state.setupResults['saves:' + JSON.stringify([dataDir, src.dataDir])]
         setNotice(t('Saves restored.'))

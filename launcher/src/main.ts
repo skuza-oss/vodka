@@ -27,6 +27,13 @@ import {
 } from './pages/play'
 import { refreshSaveSources } from './pages/saves'
 import {
+  drawSaveProfiles,
+  handleSaveProfileChange,
+  handleSaveProfileClick,
+  handleSaveProfileKey,
+  refreshSaveProfiles,
+} from './pages/save-profiles'
+import {
   selectSettingsSection,
   drawSettingsTabContent,
   flushPendingWrites,
@@ -114,7 +121,9 @@ function wireEvents(): void {
     if (!button || (state.updateInstalling && !button.closest('.win-controls'))) return
 
     try {
-      if (button.dataset.runnerAction) {
+      if (handleSaveProfileClick(button)) {
+        return
+      } else if (button.dataset.runnerAction) {
         await runRunnerAction(button.dataset.runnerAction)
       } else if (button.dataset.uiScale) {
         writeUiScale(button.dataset.uiScale)
@@ -221,6 +230,7 @@ function wireEvents(): void {
   app.addEventListener('change', event => {
     if (state.updateInstalling) return
     const target = event.target as HTMLInputElement | HTMLSelectElement
+    if (handleSaveProfileChange(target)) return
     if (target.dataset.profileSelect !== undefined) {
       const form = el('new-profile')
       if (target.value) {
@@ -357,6 +367,7 @@ function wireEvents(): void {
         if (token) commitCapturedKey(token)
         return
       }
+      if (handleSaveProfileKey(event)) return
       if (state.paletteOpen) {
         if (event.key === 'Escape') {
           event.preventDefault()
@@ -496,9 +507,12 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
     if (state.process.kind === 'play') {
       if (state.tab === 'Saves') void refreshSaveSources()
       void refreshSettings()
+      void refreshSaveProfiles()
       void refreshBindings()
     }
   }
+  // Switching and changing save profiles is locked while the game runs.
+  if (wasActive !== state.process.active) drawSaveProfiles()
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
   updateChrome()
   if (autoPlay) void launchProcess('play')
@@ -554,6 +568,7 @@ async function main(): Promise<void> {
 
   void refreshReady()
   void refreshSettings()
+  void refreshSaveProfiles()
   void refreshBindings()
   if (state.config.paths.larpExe) {
     void refreshRuntimes(false)

@@ -117,6 +117,9 @@ pub struct LaunchOptions {
     pub dstorage_cache_gb: Option<u64>,
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
+    /// The save profile the game uses (`crate::profiles`); empty for the
+    /// default one.
+    pub save_profile: String,
 }
 
 impl LaunchOptions {
@@ -133,6 +136,8 @@ impl LaunchOptions {
             disable_native_mods: defaults.disable_native_mods,
             auto_minimize: defaults.auto_minimize,
             gpu_crash_diagnostics: defaults.gpu_crash_diagnostics,
+            // Which save profile plays is never part of a settings profile.
+            save_profile: defaults.save_profile,
             ..self.clone()
         }
     }
@@ -149,6 +154,7 @@ impl LaunchOptions {
             disable_native_mods: local.disable_native_mods,
             auto_minimize: local.auto_minimize,
             gpu_crash_diagnostics: local.gpu_crash_diagnostics,
+            save_profile: local.save_profile.clone(),
             ..self.clone()
         }
     }
@@ -192,6 +198,7 @@ impl Default for LaunchOptions {
             dstorage_cache_gb: None,
             use_mfg_unlocker: true,
             mfg_unlocker: PathBuf::new(),
+            save_profile: String::new(),
         }
     }
 }
@@ -334,7 +341,11 @@ impl Config {
                     config.launch.game_language = "auto".into();
                     dirty = true;
                 }
-                if config.migrate_profiles() || dirty {
+                let migrated = config.migrate_profiles();
+                // Settings kept by save profiles before they shared one file.
+                let (config, adopted) =
+                    crate::settings_profiles::adopt_save_profile_settings(base, config);
+                if migrated || adopted || dirty {
                     let _ = config.save(base);
                 }
                 Ok(config)

@@ -11,6 +11,7 @@ import { el, pathIndicator } from './render'
 import { state, type CacheEdit } from './state'
 import { type Paths } from './types'
 import { views } from './views'
+import { refreshSaveProfiles, resetSaveProfiles } from './pages/save-profiles'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
@@ -184,6 +185,8 @@ async function savePath(key: keyof Paths | 'mfgUnlocker', value: string, edit?: 
       state.settingsLoaded = false
       state.values = {}
       await refreshSettings()
+      resetSaveProfiles()
+      void refreshSaveProfiles()
       if (previous) {
         setNotice(t('Data folder changed. Your saves remain in "{0}". Open Saves to import them here.', previous))
       }

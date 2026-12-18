@@ -212,9 +212,24 @@ pub struct CurrentSaves {
     label: Option<String>,
 }
 
-fn current_saves(data_dir: &Path) -> Result<CurrentSaves> {
+/// The folder holding save profile `profile`'s `saves` and save backups
+/// ([`crate::profiles::root_dir`]), once the data folder and the profile are
+/// checked. The Saves page works on the active profile's.
+pub(crate) fn profile_root(data_dir: &Path, profile: &str) -> Result<PathBuf> {
     let data_dir = crate::config::data_dir(data_dir)?;
-    let path = data_dir.join(TITLE).join("saves");
+    ensure!(
+        crate::profiles::exists(&data_dir, profile),
+        "Save profile {profile} no longer exists. Pick another one on the Play screen."
+    );
+    let root = crate::profiles::root_dir(&data_dir, profile);
+    crate::profiles::ensure_unlinked(&data_dir, &root.join("saves"))?;
+    Ok(root)
+}
+
+fn current_saves(data_dir: &Path, profile: &str) -> Result<CurrentSaves> {
+    let root = profile_root(data_dir, profile)?;
+    let data_dir = crate::config::data_dir(data_dir)?;
+    let path = root.join("saves");
     if regular_directory(&path)? {
         fs::read_dir(&path).with_context(|| format!("Reading {}", path.display()))?;
     }
@@ -380,6 +395,11 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64> {
 /// Use filesystem identity for case aliases, symlinks, junctions and mapped
 /// drives. Check containment before creating even a staging directory.
 pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf> {
+    separate_from(source, &data_dir.join(TITLE).join("saves"))
+}
+
+/// [`separate_source`] for a save profile's own `saves` folder `to`.
+fn separate_from(source: &Path, to: &Path) -> Result<PathBuf> {
     let saves = source.join(TITLE).join("saves");
     ensure!(
         plain_dir(&saves),
@@ -387,7 +407,7 @@ pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf>
         source.display()
     );
     let from = fs::canonicalize(saves)?;
-    let to = data_dir.join(TITLE).join("saves");
+    let to = to.to_owned();
     let mut parent = to.as_path();
     while !parent.try_exists()? {
         parent = parent.parent().context("Missing destination drive")?;
@@ -407,6 +427,9 @@ pub(crate) fn separate_source(source: &Path, data_dir: &Path) -> Result<PathBuf>
 pub struct ImportPreview {
     source: PathBuf,
     data_dir: PathBuf,
+    /// The save profile the import goes into (empty: the default one).
+    #[serde(default)]
+    profile: String,
     slots: usize,
     newest: Option<u64>,
     current_newest: Option<u64>,
@@ -417,12 +440,14 @@ pub struct ImportPreview {
 fn comparison(
     source: &Path,
     data_dir: &Path,
+    profile: &str,
     incoming: &Inventory,
     current: &Inventory,
 ) -> ImportPreview {
     ImportPreview {
         source: source.to_owned(),
         data_dir: data_dir.to_owned(),
+        profile: profile.to_owned(),
         slots: incoming.slots.len(),
         newest: incoming.newest,
         current_newest: current.newest,
@@ -436,16 +461,16 @@ fn comparison(
     }
 }
 
-fn preview(source: &Path, data_dir: &Path) -> Result<ImportPreview> {
-    let active = crate::config::data_dir(data_dir)?.join(TITLE).join("saves");
+fn preview(source: &Path, data_dir: &Path, profile: &str) -> Result<ImportPreview> {
+    let active = profile_root(data_dir, profile)?.join("saves");
     regular_directory(&active)?;
-    let incoming = inventory(&separate_source(source, data_dir)?);
+    let incoming = inventory(&separate_from(source, &active)?);
     ensure!(
         !incoming.slots.is_empty(),
         "No story saves in {}",
         source.display()
     );
-    Ok(comparison(source, data_dir, &incoming, &inventory(&active)))
+    Ok(comparison(source, data_dir, profile, &incoming, &inventory(&active)))
 }
 
 #[derive(Debug, Serialize)]
@@ -489,13 +514,15 @@ fn keep_other_slots(
 fn import(
     source: &Path,
     data_dir: &Path,
+    profile: &str,
     confirmed: Option<&ImportPreview>,
     label: Option<&str>,
 ) -> Result<Imported> {
-    let title = crate::config::data_dir(data_dir)?.join(TITLE);
+    // The profile's folder: backups are made beside its saves.
+    let title = profile_root(data_dir, profile)?;
     let active = title.join("saves");
     regular_directory(&active)?;
-    let from = separate_source(source, data_dir)?;
+    let from = separate_from(source, &active)?;
     fs::create_dir_all(&title)?;
     let staging = tempfile::tempdir_in(&title)?;
     let staged = staging.path().join("saves");
@@ -510,7 +537,7 @@ fn import(
     if let Some(expected) = confirmed {
         let current = inventory(&active);
         ensure!(
-            *expected == comparison(source, data_dir, &incoming, &current),
+            *expected == comparison(source, data_dir, profile, &incoming, &current),
             "Saves changed. Review the import again."
         );
         keep_other_slots(&current, &active, &incoming, &staged)?;
@@ -521,6 +548,11 @@ fn import(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| source.display().to_string());
+    // A new profile's empty saves folder needs no backup. remove_dir only
+    // takes an empty directory, so saves are never lost here.
+    if plain_dir(&active) && fs::read_dir(&active)?.next().is_none() {
+        fs::remove_dir(&active)?;
+    }
     let backup = backup::install(&staged, &title, Reason::Import(name))?;
     let note = backup.as_ref().map_or_else(String::new, |b| {
         format!(
@@ -536,8 +568,10 @@ fn import(
     })
 }
 
-pub(crate) fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
-    Ok(import(source, data_dir, None, None)?.message)
+/// Replaces save profile `profile`'s saves (empty: the default profile's)
+/// with those of `source`, keeping the old ones as a backup.
+pub(crate) fn import_saves(source: &Path, data_dir: &Path, profile: &str) -> Result<String> {
+    Ok(import(source, data_dir, profile, None, None)?.message)
 }
 
 fn install_or_restore(staged: &Path, to: &Path, backup: Option<&Path>, action: &str) -> Result<()> {
@@ -622,7 +656,7 @@ mod tests {
         assert_eq!(story_slots(&saves).0, 1);
 
         let before = snapshot(temp.path());
-        let error = import_saves(&source, &current).unwrap_err();
+        let error = import_saves(&source, &current, "").unwrap_err();
         assert_eq!(
             error.to_string(),
             "Unusable save containers: Player, SARC0000. Choose another backup."
@@ -642,7 +676,7 @@ mod tests {
         write_version(&game, "Player", "v9", &["settings"]);
         let newer = save_layout::container_dir(&game, "Player").join("v10/manifest");
         fs::create_dir_all(&newer).unwrap();
-        let error = import_saves(&source, &current).unwrap_err();
+        let error = import_saves(&source, &current, "").unwrap_err();
         assert_eq!(
             error.to_string(),
             "Unusable save containers: Player. Choose another backup."
@@ -658,7 +692,7 @@ mod tests {
         fs::remove_file(partial.join("1")).unwrap();
         assert_eq!(story_slots(&saves).0, 1);
         let before = snapshot(&saves);
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(snapshot(&saves), before);
         assert_eq!(snapshot(&current.join(TITLE).join("saves")), before);
     }
@@ -680,7 +714,7 @@ mod tests {
         assert_eq!(story_slots(&saves).0, 1);
 
         let before = snapshot(temp.path());
-        let error = import_saves(&source, &current).unwrap_err();
+        let error = import_saves(&source, &current, "").unwrap_err();
         assert_eq!(
             error.to_string(),
             "Unusable save containers: Player, SARC0002. Choose another backup."
@@ -690,7 +724,7 @@ mod tests {
         write_version(&game, "Player", "v1", &["settings"]);
         write_version(&game, "SARC0002", "v2", &[]);
         let before = snapshot(&saves);
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(snapshot(&saves), before);
         assert_eq!(snapshot(&current.join(TITLE).join("saves")), before);
     }
@@ -709,7 +743,7 @@ mod tests {
         let reject = |expected: &str| {
             assert_eq!(story_slots(&saves).0, 1);
             let before = snapshot(temp.path());
-            let error = import_saves(&source, &current).unwrap_err();
+            let error = import_saves(&source, &current, "").unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("Unusable save containers: {expected}. Choose another backup.")
@@ -733,7 +767,7 @@ mod tests {
         write(&game.join("SARC0000.old"), b"backup");
         write(&game.join("Player~0123456789abcdef"), b"unrelated");
         let before = snapshot(&saves);
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(snapshot(&current.join(TITLE).join("saves")), before);
     }
 
@@ -756,7 +790,7 @@ mod tests {
         let nested = save_layout::container_dir(&game.join("archive"), "Player");
         write(&nested.join("v1/manifest"), b"unrelated");
         let before = snapshot(&saves);
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(snapshot(&current.join(TITLE).join("saves")), before);
     }
 
@@ -780,12 +814,12 @@ mod tests {
             write(&game.join(version).join("manifest"), b"unused");
         }
         assert_eq!(story_slots(&saves).0, 0);
-        assert!(import_saves(&source, &current).is_err());
+        assert!(import_saves(&source, &current, "").is_err());
         assert_unchanged(&title);
 
         write(&game.join("SARC0001/save"), b"legacy");
         assert_eq!(story_slots(&saves).0, 1);
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(fs::read(title.join(LEGACY)).unwrap(), b"legacy");
         assert_eq!(
             fs::read(source.join(TITLE).join(LEGACY)).unwrap(),
@@ -805,7 +839,7 @@ mod tests {
         write(&title.join(LEGACY), b"original");
         let reject = || {
             assert_eq!(story_slots(&saves).0, 0);
-            assert!(import_saves(&source, &current).is_err());
+            assert!(import_saves(&source, &current, "").is_err());
             assert_unchanged(&title);
         };
         write(&old.join("my notes"), b"personal notes");
@@ -844,7 +878,7 @@ mod tests {
         fs::create_dir_all(&bad).unwrap();
         assert!(save_layout::complete_manifest(&slot.join("v2")).is_err());
         assert_eq!(story_slots(&saves), (0, 0));
-        assert!(import_saves(&source, &current).is_err());
+        assert!(import_saves(&source, &current, "").is_err());
         assert_unchanged(&title);
 
         fs::remove_dir(&bad).unwrap();
@@ -903,7 +937,7 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(&original, permissions).unwrap();
 
-        import_saves(&source, &current).unwrap();
+        import_saves(&source, &current, "").unwrap();
         assert_eq!(fs::read(&installed).unwrap(), b"archive");
         assert!(!fs::metadata(&installed).unwrap().permissions().readonly());
         fs::write(&installed, b"progress").unwrap();
@@ -922,7 +956,7 @@ mod tests {
         let title = current.join(TITLE);
         for data in [b"first", b"other", b"final"] {
             write(&source.join(TITLE).join(LEGACY), data);
-            let message = import_saves(&source, &current).unwrap();
+            let message = import_saves(&source, &current, "").unwrap();
             assert_eq!(message.contains("saves-backup-"), data != b"first");
             assert_eq!(fs::read(title.join(LEGACY)).unwrap(), data);
         }
@@ -947,15 +981,15 @@ mod tests {
         let empty = temp.path().join("empty");
         fs::create_dir_all(empty.join(TITLE).join("saves")).unwrap();
         for source in [&empty, &current] {
-            assert!(import_saves(source, &current).is_err());
+            assert!(import_saves(source, &current, "").is_err());
             assert_unchanged(&title);
         }
 
         let nested = saves.join("nested");
-        assert!(import_saves(&current, &nested).is_err());
+        assert!(import_saves(&current, &nested, "").is_err());
         assert!(!nested.exists());
         write(&nested.join(TITLE).join(LEGACY), b"nested");
-        assert!(import_saves(&nested, &current).is_err());
+        assert!(import_saves(&nested, &current, "").is_err());
         assert_unchanged(&title);
     }
 
@@ -1001,7 +1035,7 @@ mod tests {
         let current = temp.path().join("current");
         let title = current.join(TITLE);
         write(&title.join(LEGACY), b"original");
-        let error = import_saves(&source, &current).unwrap_err();
+        let error = import_saves(&source, &current, "").unwrap_err();
         assert!(error.to_string().contains("Copying the saves"));
         assert_unchanged(&title);
     }
@@ -1016,7 +1050,7 @@ mod tests {
         write(&title.join(LEGACY), b"original");
         write(&source.join(TITLE).join(LEGACY), b"valid");
         std::os::unix::fs::symlink(&source, source.join(TITLE).join("saves/loop")).unwrap();
-        assert!(import_saves(&source, &current).is_err());
+        assert!(import_saves(&source, &current, "").is_err());
         assert_unchanged(&title);
     }
 }

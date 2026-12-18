@@ -67,6 +67,9 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_CACHE_DIR",
     "LARP_SHADER_REPLACE",
     "LARP_DATA_DIR",
+    "LARP_SAVE_PROFILE",
+    "LARP_PROFILE_MODS_DIR",
+    "LARP_SHARED_MODS",
     "LARP_DLSS_PATH",
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
@@ -100,6 +103,24 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
+
+/// Save profile `profile`'s variables. The profile's own mods load first; the
+/// shared ones (`mods` beside vodka.exe, `LARP_MODS_DIR`) only when the
+/// profile wants them. All are always set, so values inherited from the
+/// player's environment never pick another profile's saves or mods.
+///
+/// The mods folder is passed only when it holds something: the shader
+/// cache's warm manifest hashes it, and an empty one (every profile's, at
+/// first) would otherwise give each profile entries of its own.
+pub(super) fn save_profile_env(child: &mut Command, data: &Path, profile: &str) {
+    let shared_mods = crate::profiles::read_meta(data, profile).shared_mods;
+    let mods = crate::profiles::mods_dir(data, profile);
+    let has_mods = fs::read_dir(&mods).is_ok_and(|mut entries| entries.next().is_some());
+    child
+        .env("LARP_SAVE_PROFILE", profile)
+        .env("LARP_PROFILE_MODS_DIR", if has_mods { mods.into_os_string() } else { Default::default() })
+        .env("LARP_SHARED_MODS", if shared_mods { "1" } else { "0" });
+}
 
 /// A `LARP_*` variable (its name in upper case) the launcher owns: cleared before each launch
 /// so a value from an earlier run or the launcher's own environment cannot leak into this one.
@@ -203,6 +224,14 @@ pub(super) fn build(
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {
             child.env("LARP_DATA_DIR", &paths.data_dir);
+            // The active profile's own settings and mods, as Play passes them:
+            // Balanced hashes the mod folders into Play's warm manifest. A
+            // profile that is gone falls back to the default one here; Play
+            // reports it.
+            let data = config::data_dir(&paths.data_dir).unwrap_or_else(|_| paths.data_dir.clone());
+            let profile = launch.save_profile.trim();
+            let profile = if crate::profiles::exists(&data, profile) { profile } else { "" };
+            save_profile_env(&mut child, &data, profile);
         }
         // shader_cache::pipeline_host bypasses the offline hardware host for WARP.
         // Keep software validation independent of gameplay's plugin settings.
@@ -224,6 +253,12 @@ pub(super) fn build(
                 .context("Key bindings file (Settings -> Keybinds)")?;
         }
         let data = config::data_dir(&paths.data_dir)?;
+        let profile = launch.save_profile.trim();
+        ensure!(
+            crate::profiles::exists(&data, profile),
+            "Save profile {profile} no longer exists. Pick another one on the Play screen."
+        );
+        save_profile_env(&mut child, &data, profile);
         child.env("LARP_DATA_DIR", data);
         let bindings_file = if saved_bindings {
             Some(paths.bindings.clone())

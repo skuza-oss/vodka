@@ -366,9 +366,10 @@ test('Frame Warp and reach show localized requirements and preserve degree choic
 test('the Play page keeps preparation results and cancellation available while the data folder needs setup', () => {
   const render = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'renderPlay')
   const state = {
-    tx: esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
+    tx: esc, esc, icons: {}, renderFactsBarInner: () => '', renderFirstRunSetup: () => 'SETUP',
     showFirstRun: () => !state.ready || state.firstRunPending,
     renderQuickGraphicsInner: () => 'QUICK', renderProfileSelect: id => '<select id="' + id + '"></select>',
+    renderSaveProfilesCard: () => 'PROFILES', profileForLabel: () => '',
   }
   const bar = statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'actionbar')
   runInNewContext(launcherScript(render.getText() + '\n' + bar.getText()), state)
@@ -387,6 +388,8 @@ test('the Play page keeps preparation results and cancellation available while t
     for (const id of ['shader-progress', 'shader-pct', 'shader-track', 'shader-eta', 'play-after']) {
       assert.equal(footer.split(`id="${id}"`).length, 2, id)
     }
+    // Save profiles live in the data folder: no picker until it is set up.
+    assert.equal(html.includes('PROFILES'), html.includes('QUICK'))
     for (const id of ['shader-result', 'shader-drawer', 'shader-compile-limit']) {
       assert.equal(html.split(`id="${id}"`).length, 2, id)
     }
@@ -610,7 +613,8 @@ test('startup recovery renders localized notices and opens only the relevant des
     }
   }
   const state = {
-    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, updateSystemBadge() {},
+    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds",
+    handleSaveProfileClick: () => false, handleSaveProfileChange: () => false, handleSaveProfileKey: () => false, refreshSaveProfiles() {}, async refreshPcChecks() {}, updateSystemBadge() {},
     app: { addEventListener(type, handler) { handlers[type] = handler } },
     document: {
       addEventListener(type, handler) { capture[type] = handler },
@@ -838,6 +842,11 @@ test('save import results and option changes render localized, escaped labels', 
       setupResults['saves:' + JSON.stringify([config.paths.dataDir, path])] = raw
       assert.ok(renderSaves().includes('<p class="runtime-files-note">' + esc(expected) + '</p>'), code + ' ' + raw)
     }
+    // Imports go into the save profile picked on the Play screen.
+    assert.ok(renderSaves().includes(esc(t('Import into {0}', t('Default')))), code)
+    config.launch.saveProfile = 'Old & new'
+    assert.ok(renderSaves().includes(esc(t('Import into {0}', 'Old & new'))), code)
+    delete config.launch.saveProfile
   }
 })
 

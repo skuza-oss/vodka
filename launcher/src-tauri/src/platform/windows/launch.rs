@@ -56,6 +56,10 @@ pub(crate) fn validate_runtime(_: &Path) -> Result<()> {
 
 pub(crate) struct RunningChild {
     pub(crate) child: std::process::Child,
+    /// The job holding vodka.exe and anything it starts: a game that
+    /// relaunches itself is still running, so its save profile stays locked.
+    job: Option<crate::job::Job>,
+    exited: Option<std::process::ExitStatus>,
 }
 impl RunningChild {
     pub(crate) fn spawn(
@@ -63,15 +67,26 @@ impl RunningChild {
         installation: &mut crate::instance::Installation,
     ) -> Result<Self> {
         use anyhow::Context;
-        Ok(Self {
-            child: installation.spawn(cmd).context("Starting vodka.exe")?,
-        })
+        let child = installation.spawn(cmd).context("Starting vodka.exe")?;
+        let job = crate::job::Job::holding(&child);
+        Ok(Self { child, job, exited: None })
     }
+    /// vodka.exe's exit status, once it and everything it started have ended.
     pub(crate) fn poll(&mut self, cancel: bool) -> Result<Option<std::process::ExitStatus>> {
-        if cancel && self.child.try_wait()?.is_none() {
-            self.child.kill()?;
+        if cancel {
+            // Stop ends a relaunched game too.
+            if let Some(job) = &self.job {
+                job.terminate();
+            }
+            if self.child.try_wait()?.is_none() {
+                self.child.kill()?;
+            }
         }
-        Ok(self.child.try_wait()?)
+        if self.exited.is_none() {
+            self.exited = self.child.try_wait()?;
+        }
+        let rest_ended = self.job.as_ref().is_none_or(|job| job.running() == 0);
+        Ok(self.exited.filter(|_| rest_ended))
     }
 }
 

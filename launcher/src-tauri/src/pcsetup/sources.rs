@@ -157,10 +157,10 @@ mod tests {
         assert!(
             collect_sources(&data, vec![(case.clone(), "case".into())], Some(&case)).is_empty()
         );
-        assert!(crate::save_import::import_saves(&case, &data).is_err());
+        assert!(crate::save_import::import_saves(&case, &data, "").is_err());
         let canonical = data.canonicalize().unwrap();
         assert!(collect_sources(&data, vec![], Some(&canonical)).is_empty());
-        assert!(crate::save_import::import_saves(&canonical, &data).is_err());
+        assert!(crate::save_import::import_saves(&canonical, &data, "").is_err());
     }
 
     #[cfg(any(unix, windows))]
@@ -194,7 +194,7 @@ mod tests {
                 String::from_utf8_lossy(&result.stderr)
             );
         }
-        assert!(crate::save_import::import_saves(&alias, &data).is_err());
+        assert!(crate::save_import::import_saves(&alias, &data, "").is_err());
 
         assert!(collect_sources(&data, vec![], Some(&alias)).is_empty());
         let automatic = vec![(data, "automatic".into())];
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].slots, 1);
 
-        let message = crate::save_import::import_saves(&larp, &vodka).unwrap();
+        let message = crate::save_import::import_saves(&larp, &vodka, "").unwrap();
         assert!(message.contains("Imported 2"), "{message}");
         assert!(
             vodka
@@ -318,5 +318,16 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("saves-backup-"))
             .count();
         assert_eq!(backups, 1);
+
+        // Into a named profile: its own saves and backups, the default's left alone.
+        assert!(crate::save_import::import_saves(&larp, &vodka, "Imported").is_err(), "the profile must exist");
+        crate::profiles::create(&vodka, "Imported", None).unwrap();
+        let message = crate::save_import::import_saves(&larp, &vodka, "Imported").unwrap();
+        assert!(message.contains("Imported 2"), "{message}");
+        let profile = crate::profiles::saves_dir(&vodka, "Imported");
+        assert!(profile.join("0009000000000001").is_dir());
+        // A new profile's empty saves folder is replaced without a backup.
+        assert!(!profile.parent().unwrap().read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("saves-backup-")));
+        assert!(vodka.join(TITLE).join("saves").join("0009000000000001").is_dir());
     }
 }

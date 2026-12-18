@@ -997,6 +997,26 @@ mod tests {
     use super::*;
     use zip::write::SimpleFileOptions;
 
+    /// Save profiles keep saves, pictures and mods in the data folder and the
+    /// shared mods in `mods` beside vodka.exe: an update may write none of it.
+    #[test]
+    fn updates_never_write_mods_saves_or_profiles() {
+        for entry in [
+            "mods/ViceHook.dll",
+            "mods/sub/x.asi",
+            "7952987A/saves/user/container/SARC0",
+            "7952987A/profiles/Modded/profile.json",
+            "7952987A/default-profile/mods/x.dll",
+            "data/7952987A/saves/x",
+            "launcher-config.json",
+            "../saves/x",
+            "C:/Users/x/AppData/Local/larp/data/x",
+        ] {
+            assert_eq!(allowed_release_entry(entry), None, "{entry}");
+        }
+        assert!(allowed_release_entry("vodka.exe").is_some());
+    }
+
     fn update_package() -> install::Package {
         let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
         for name in ["vodka.exe", "vodka-launcher.exe"] {
