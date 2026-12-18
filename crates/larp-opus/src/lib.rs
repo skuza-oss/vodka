@@ -19,6 +19,16 @@ unsafe extern "C" {
     ) -> c_int;
     fn opus_decoder_ctl(st: *mut c_void, request: c_int, ...) -> c_int;
     fn opus_decoder_destroy(st: *mut c_void);
+    fn opus_encoder_create(fs: opus_int32, channels: c_int, application: c_int, error: *mut c_int) -> *mut c_void;
+    fn opus_encode_float(
+        st: *mut c_void,
+        pcm: *const f32,
+        frame_size: c_int,
+        data: *mut c_uchar,
+        max_data_bytes: opus_int32,
+    ) -> opus_int32;
+    fn opus_encoder_ctl(st: *mut c_void, request: c_int, ...) -> c_int;
+    fn opus_encoder_destroy(st: *mut c_void);
 }
 
 /// `OPUS_RESET_STATE`.
@@ -83,8 +93,82 @@ impl Drop for Decoder {
     }
 }
 
+/// `OPUS_APPLICATION_AUDIO`, `OPUS_SET_BITRATE`, `OPUS_SET_VBR`, `OPUS_SET_COMPLEXITY`.
+const APPLICATION_AUDIO: c_int = 2049;
+const SET_BITRATE: c_int = 4002;
+const SET_VBR: c_int = 4006;
+const SET_COMPLEXITY: c_int = 4010;
+
+/// One stream's encoder, constant bitrate (the DualSense's Bluetooth speaker takes fixed-size packets).
+pub struct Encoder {
+    st: *mut c_void,
+    channels: usize,
+}
+
+// SAFETY: a libopus encoder has no thread affinity; it is used by one thread at a time (`&mut self`).
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    /// A constant-bitrate encoder of `channels` (1 or 2) at `rate`, `bitrate` bits a second, `complexity` 0-10.
+    pub fn new_cbr(rate: u32, channels: usize, bitrate: i32, complexity: i32) -> Result<Encoder, Error> {
+        let mut error = 0;
+        // SAFETY: plain arguments and a place for the error.
+        let st = unsafe { opus_encoder_create(rate as opus_int32, channels as c_int, APPLICATION_AUDIO, &mut error) };
+        if st.is_null() || error != 0 {
+            if !st.is_null() {
+                // SAFETY: the encoder just made.
+                unsafe { opus_encoder_destroy(st) };
+            }
+            return Err(Error(error));
+        }
+        let enc = Encoder { st, channels };
+        for (request, value) in [(SET_BITRATE, bitrate), (SET_VBR, 0), (SET_COMPLEXITY, complexity)] {
+            // SAFETY: a live encoder and a request taking one opus_int32.
+            let r = unsafe { opus_encoder_ctl(enc.st, request, value as opus_int32) };
+            if r < 0 {
+                return Err(Error(r));
+            }
+        }
+        Ok(enc)
+    }
+
+    /// Encodes `frames` frames of interleaved `pcm` into `out`: the bytes written.
+    pub fn encode(&mut self, pcm: &[f32], frames: usize, out: &mut [u8]) -> Result<usize, Error> {
+        if pcm.len() < frames * self.channels {
+            return Err(Error(-1));
+        }
+        // SAFETY: a live encoder; the input holds `frames` frames and the output its length.
+        let n = unsafe {
+            opus_encode_float(self.st, pcm.as_ptr(), frames as c_int, out.as_mut_ptr(), out.len() as opus_int32)
+        };
+        if n < 0 { Err(Error(n)) } else { Ok(n as usize) }
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: the encoder this owns.
+        unsafe { opus_encoder_destroy(self.st) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cbr_packets_fill_their_size_and_decode() {
+        let mut e = Encoder::new_cbr(48_000, 2, 160_000, 5).unwrap();
+        let pcm: Vec<f32> = (0..960).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        let mut out = [0u8; 200];
+        let mut sizes = Vec::new();
+        for _ in 0..8 {
+            sizes.push(e.encode(&pcm, 480, &mut out).unwrap());
+        }
+        assert!(sizes.iter().all(|&n| n == 200), "{sizes:?}");
+        let mut d = Decoder::new(48_000, 2).unwrap();
+        let mut back = vec![0f32; 960];
+        assert_eq!(d.decode(&out, 480, &mut back), Ok(480));
+    }
+
     use super::*;
 
     /// `OPUS_BAD_ARG`, `OPUS_BUFFER_TOO_SMALL`, `OPUS_INVALID_PACKET`.

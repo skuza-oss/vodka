@@ -108,6 +108,29 @@ fn headphones_flag_for_form_factor(form_factor: Option<u32>, original_headphones
     }
 }
 
+/// VODKA: whether an endpoint's friendly name is a PlayStation pad's USB
+/// audio, as the haptics player matches it ("Speakers (DualSense Wireless
+/// Controller)").
+fn is_pad_endpoint(name: &str) -> bool {
+    name.contains("DualSense") || name.contains("Wireless Controller")
+}
+
+/// VODKA: the `headphones` argument for an output named `name`: set for a
+/// pad, else `headphones` as given. A DualSense's USB audio has four channels,
+/// front and back, and the back pair drives its haptic actuators. The title
+/// renders 7.1.4 for any channel count but 2 or 6 unless this flag is set
+/// (`0x141e7f791`: then anything under 7 channels stays stereo), and the
+/// title sets it only when some active output is a headset or headphones
+/// (`0x1443aebb3`), not for the one it plays on. Without it the title's
+/// surround plays on the actuators. Only the low byte is the flag.
+fn headphones_for_output(name: Option<&str>, headphones: u32) -> u32 {
+    if name.is_some_and(is_pad_endpoint) {
+        (headphones & !0xFF) | 1
+    } else {
+        headphones
+    }
+}
+
 /// Filters and orders active render endpoint candidates for spatial fallback.
 ///
 /// Skips:
@@ -294,6 +317,11 @@ unsafe fn endpoint_id(_device: *mut c_void) -> Option<String> {
     None
 }
 
+#[cfg(not(windows))]
+unsafe fn endpoint_name(_device: *mut c_void) -> Option<String> {
+    None
+}
+
 unsafe extern "system" fn hook_spatial_init(
     this: *mut c_void,
     device: *mut c_void,
@@ -320,8 +348,13 @@ unsafe extern "system" fn hook_spatial_init(
             "audio: the title is moving its spatial output to a changed playback device"
         );
     }
+    // SAFETY: the title's `IMMDevice*` (or null), live for this call.
+    let name = unsafe { endpoint_name(device) };
+    let pad = name.as_deref().is_some_and(is_pad_endpoint);
+    let headphones = headphones_for_output(name.as_deref(), headphones);
     let started = Instant::now();
-    // SAFETY: forwarding the title's exact arguments to the original function.
+    // SAFETY: forwarding the title's arguments to the original function,
+    // the headphones flag set for a pad's output.
     let ret = unsafe { orig(this, device, headphones, device_changed, config) };
     if ret & 0xFF != 0 {
         BACKOFF.lock().unwrap_or_else(PoisonError::into_inner).failed_at = None;
@@ -331,6 +364,7 @@ unsafe extern "system" fn hook_spatial_init(
         tracing::info!(
             headphones = logged_flag(headphones),
             device_changed = logged_flag(device_changed),
+            pad_kept_stereo = pad,
             init_us = started.elapsed().as_micros() as u64,
             "audio: the title set up its spatial output on the selected endpoint (no fallback)"
         );
@@ -417,8 +451,8 @@ mod win_probe {
 
     use super::{
         CandidateInfo, FORCE_STEREO_ADDR, SpatialInitFn, SpatialStep,
-        headphones_flag_for_form_factor, may_reenter, rank_fallback_candidates,
-        retry_with_force_stereo,
+        headphones_flag_for_form_factor, headphones_for_output, may_reenter,
+        rank_fallback_candidates, retry_with_force_stereo,
     };
 
     /// `PKEY_Device_FriendlyName`.
@@ -468,6 +502,36 @@ mod win_probe {
         let borrowed = unsafe { IMMDevice::from_raw_borrowed(&device) }?;
         // SAFETY: as above.
         unsafe { device_id(borrowed) }
+    }
+
+    /// The friendly name of the title's `IMMDevice*`, if it is not null and
+    /// says one.
+    ///
+    /// # Safety
+    /// `device` is null or a valid `IMMDevice` for the duration of the call.
+    pub(super) unsafe fn endpoint_name(device: *mut c_void) -> Option<String> {
+        // SAFETY: per the caller; borrowed, so no reference is released.
+        let borrowed = unsafe { IMMDevice::from_raw_borrowed(&device) }?;
+        // SAFETY: as above.
+        unsafe { friendly_name(borrowed) }
+    }
+
+    /// `PKEY_Device_FriendlyName` of an endpoint, if readable.
+    ///
+    /// # Safety
+    /// `device` must be a valid COM `IMMDevice` interface pointer.
+    unsafe fn friendly_name(device: &IMMDevice) -> Option<String> {
+        // SAFETY: read-only property store; the PROPVARIANT is cleared after reading.
+        unsafe {
+            let store = device.OpenPropertyStore(STGM_READ).ok()?;
+            let mut val = store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok()?;
+            let inner = &val.Anonymous.Anonymous;
+            let name = (inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null())
+                .then(|| inner.Anonymous.pwszVal.to_string().ok())
+                .flatten();
+            let _ = PropVariantClear(&mut val);
+            name
+        }
     }
 
     /// Probes an `IMMDevice` for diagnostics and spatial capability.
@@ -640,7 +704,10 @@ mod win_probe {
         for idx in order {
             let dev = &devices[idx];
             let info = &candidates[idx];
-            let fallback_headphones = headphones_flag_for_form_factor(info.form_factor, headphones);
+            let fallback_headphones = headphones_for_output(
+                info.friendly_name.as_deref(),
+                headphones_flag_for_form_factor(info.form_factor, headphones),
+            );
             let raw = dev.as_raw();
             if !unsafe { may_reenter(this) } {
                 return 0;
@@ -687,7 +754,7 @@ mod win_probe {
 }
 
 #[cfg(windows)]
-use win_probe::{endpoint_id, recover_spatial_init};
+use win_probe::{endpoint_id, endpoint_name, recover_spatial_init};
 
 #[cfg(test)]
 mod tests {
@@ -991,6 +1058,17 @@ mod tests {
         ];
         let order = rank_fallback_candidates(&candidates, None);
         assert_eq!(order, vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn a_pad_output_gets_the_headphones_flag_and_keeps_the_high_bytes() {
+        let pad = Some("Speakers (DualSense Wireless Controller)");
+        assert_eq!(headphones_for_output(pad, 0), 1);
+        assert_eq!(headphones_for_output(pad, 0x1234_5600), 0x1234_5601);
+        assert_eq!(headphones_for_output(Some("Speakers (Wireless Controller)"), 0), 1);
+        assert_eq!(headphones_for_output(Some("LG TV (NVIDIA High Definition Audio)"), 0), 0);
+        assert_eq!(headphones_for_output(Some("Headphones (Oculus Virtual Audio Device)"), 1), 1);
+        assert_eq!(headphones_for_output(None, 0x1234_5600), 0x1234_5600);
     }
 
     #[test]
