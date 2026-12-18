@@ -85,6 +85,8 @@ pub mod dxgi;
 pub mod fence;
 pub mod frame;
 pub mod hdr;
+pub mod hdrauto;
+pub mod tonemap;
 mod finals;
 pub mod cardzones;
 mod fillclose;
