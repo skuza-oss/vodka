@@ -114,7 +114,7 @@ test('percentage sliders round-trip all runtime choices, including irregular ste
   }
 })
 
-test('all 13 catalogs and English fallback cover the eight stick messages', async () => {
+test('all 14 catalogs and English fallback cover the eight stick messages', async () => {
   globalThis.document = { documentElement: {} }
   const messages = new Set(stickKeys.flatMap(key => [
     regular.find(m => m[1] === key)[0].match(/label: "([^"]+)"/)[1],
@@ -123,7 +123,7 @@ test('all 13 catalogs and English fallback cover the eight stick messages', asyn
   ]))
   assert.equal(messages.size, 8)
   const locales = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => code !== 'auto' && code !== 'en')
-  assert.equal(new Set(locales).size, 13)
+  assert.equal(new Set(locales).size, 14)
   try {
     for (const code of locales) {
       const catalog = (await import('../src/locales/' + code + '.ts')).default

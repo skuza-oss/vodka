@@ -255,10 +255,10 @@ test('minimum warning uses physical memory before rounding and only applies when
   assert.notEqual(tight.reasons[0].key, minimumVramAdvice)
 })
 
-test('VRAM labels and all structured reasons are translated across the 13 catalogs', async () => {
+test('VRAM labels and all structured reasons are translated across the 14 catalogs', async () => {
   const locales = new URL('../src/locales/', import.meta.url)
   const files = readdirSync(locales).filter(file => file.endsWith('.ts'))
-  assert.equal(files.length, 13)
+  assert.equal(files.length, 14)
   const keys = ['Approx. VRAM fit', '{0} / {1} GB usable', 'Heavy VRAM', 'Experimental', 'Trim to fit', 'Undo',
     'Graphics settings trimmed.', 'Dismiss', presetAdvice, minimumVramAdvice,
     'Estimated VRAM use meets or exceeds the usable budget of {0} GB.', 'At most {0} GB of VRAM headroom.',
