@@ -1,21 +1,22 @@
 use super::*;
 
-// Match the launcher's Chinese locale choice, including an explicit script.
+// Quick Play can run without the webview. Honor explicit scripts and
+// the usual Simplified Chinese system locales in that case.
 fn simplified_chinese(tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
     let mut parts = tag.split(['-', '_']);
     if parts.next() != Some("zh") {
         return false;
     }
-    !matches!(parts.next(), Some("hant" | "tw" | "hk" | "mo"))
+    matches!(parts.next(), None | Some("hans" | "cn" | "sg" | "my"))
 }
 
 #[test]
 fn chinese_overlay_locales() {
-    for tag in ["zh", "zh-CN", "zh_SG", "zh-Hans-HK"] {
+    for tag in ["zh", "zh-CN", "zh_SG", "zh-MY", "zh-Hans-HK", "zh-Hans-US"] {
         assert!(simplified_chinese(tag));
     }
-    for tag in ["en", "zh-TW", "zh-HK", "zh-Hant-CN"] {
+    for tag in ["en", "zh-TW", "zh-HK", "zh-Hant-CN", "zh-US", "zh-GB", "zh-CHT"] {
         assert!(!simplified_chinese(tag));
     }
 }

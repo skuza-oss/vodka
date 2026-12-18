@@ -172,6 +172,23 @@ async function launched(s) {
   return structuredClone(args.config.linux)
 }
 
+test('Play follows the displayed locale without changing the saved preference or game language', async () => {
+  const s = fixture()
+  s.config.language = 'auto'
+  s.config.launch.gameLanguage = 'fr-FR'
+  for (const language of ['zh-CN', 'zh-TW', 'en']) {
+    s.getLanguage = () => language
+    await launched(s)
+    const { config } = s.calls.at(-1)[1]
+    assert.equal(config.language, language)
+    assert.equal(config.launch.gameLanguage, 'fr-FR')
+    assert.equal(s.config.language, 'auto')
+  }
+  s.config.language = 'zh-CN'
+  await launched(s)
+  assert.equal(s.calls.at(-1)[1].config.language, 'zh-CN')
+})
+
 test('N01/N04 keyboard saves keep the selector mounted and unlock Play on success and rejection', async () => {
   const s = fixture()
   const play = actionbar(s)

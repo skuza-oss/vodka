@@ -12,15 +12,15 @@ pub(super) fn entry(key: &str) -> Option<(&'static str, &'static str)> {
         "hdr_brightness" => ("HDR 亮度", "调整 HDR 画面整体亮度。高光不超过峰值亮度，默认 50。"),
         "hdr_paper_white" => ("HDR 界面亮度", "调整 HDR 下的 HUD、游戏菜单及 F9 和 F10 面板亮度，默认 150 尼特。"),
         "frame_rate" => ("帧率上限", "游戏目标帧率，决定每帧间隔和游戏时钟的最小步长。"),
-        "upscaler" => ("超分辨率", "游戏默认使用 TAAU，输出 1920x1080 时以 1280x720 渲染。选择 DLSS、FSR 或 XeSS 可调整渲染比例。"),
+        "upscaler" => ("超分辨率", "默认 TAAU 以 1280x720 渲染并输出 1920x1080。使用 DLSS、FSR 或 XeSS 可调整渲染比例。"),
         "upscaler_mode" => ("超分辨率模式", "Series S 默认使用质量模式（1080p 下以 720p 渲染），Series X 默认性能模式。Series S 实验性支持原生 DLAA，最高 2560x1440。"),
         "upscaler_sharpening" => ("超分辨率锐化", "设置放大后画面的锐化强度。DLSS 可用 AMD RCAS 或 CAS，FSR 使用内置 RCAS，游戏自带超分辨率不进行此锐化。"),
         "upscaler_sharpener" => ("DLSS 锐化滤镜", "选择可抑制振铃、减少噪点的 AMD RCAS（默认），或增强细节对比度的 AMD CAS。可即时切换。"),
         "ray_reconstruction" => ("光线重建", "用 DLSS 对光线追踪反射和阴影降噪。需要 nvngx_dlssd.dll。游戏的空间滤镜在启动时配置。"),
-        "neural_rendering" => ("神经渲染（DLSS 5）", "默认关闭。需原生 Windows 和超分辨率，请在系统页获取运行库。RTX 50 用 NVIDIA 签名版 NGX，RTX 20/30/40 用哈希校验版 openNR。"),
+        "neural_rendering" => ("神经渲染（DLSS 5）", "默认关闭。需要原生 Windows 和超分辨率。RTX 50 系列使用 NVIDIA 签名版 NGX，RTX 20/30/40 系列使用哈希校验版 openNR。运行库可在系统页获取。"),
         "neural_rendering_scale" => ("神经渲染分辨率", "降低模型分辨率可减轻 GPU 负载，但会损失细节。显示分辨率不变。"),
         "frame_generation" => ("帧生成", "在两帧间插入 1 到 3 帧（2x 到 4x）。需 DLSS、FSR 或 XeSS 超分辨率。FSR 仅 2x，XeSS 在 Intel Arc 上最高 4x，其他显卡为 2x。"),
-        "frame_generator" => ("帧生成技术", "DLSS 需 RTX 40/50 或 MFG-Unlocker。FSR 支持 2x。XeSS 需 xess 目录下的 libxess_fg.dll 和 libxell.dll，重启生效。"),
+        "frame_generator" => ("帧生成技术", "DLSS 需 RTX 40/50 或 MFG-Unlocker，FSR 支持 2x。XeSS 需将 libxess_fg.dll 和 libxell.dll 放入 xess 目录。重启后生效。"),
         "reflex" => ("NVIDIA Reflex", "减少输入延迟；增强还会维持显卡的高频率。适用于 NVIDIA 显卡。"),
         "frame_warp" => ("Reflex 2 帧变换", "实验功能，默认关闭。按瞄准方向调整视图。需 RTX、nvngx_latewarp.dll 和超分辨率。可单用或搭配 DLSS 帧生成，不支持 FSR/XeSS 帧生成。"),
         "frame_warp_reach" => ("帧变换最大旋转角度", "帧变换允许的旋转角度。第三人称、驾驶或低帧率时会减小。超过 1.9 度会加重边缘拖影。"),
@@ -178,8 +178,8 @@ pub(super) fn entry(key: &str) -> Option<(&'static str, &'static str)> {
         "NativeActions" => ("原生 PC 操作", "滚轮换武器，H 车灯，G 快速投掷，X 换肩，Ctrl 潜水，鼠标右键车内瞄准。"),
         "WheelWeaponSwitch" => ("滚轮切换武器", "步行时滚动切换武器，也可切换武器轮盘内的物品。不影响地图缩放和菜单。"),
         "AutoPadLayout" => ("自动适配手柄布局", "根据手柄布局调整步行按键。关闭后使用自定义映射。"),
-        "PromptStyle" => ("按键提示", "图标样式可选自动（使用 bindings.ini 时显示 PC 键帽）、键盘、Xbox 或 PlayStation。"),
-        "ResetDefaults" => ("重置键鼠设置", "将 bindings.ini 中的键鼠设置和按键绑定全部恢复为默认值。"),
+        "PromptStyle" => ("按键提示", "可选自动、键盘、Xbox 或 PlayStation。自动模式下，启用键鼠绑定时显示 PC 键帽。"),
+        "ResetDefaults" => ("重置键鼠设置", "将当前配置文件中的键鼠设置和按键绑定全部恢复为默认值。"),
         _ => return None,
     })
 }
@@ -216,10 +216,10 @@ pub(super) fn text(s: &str) -> &str {
             "按键盘任意键或鼠标键 1 到 5 进行绑定。Esc 取消，Delete 清除。"
         }
         "Applies immediately and saves to bindings.ini. Hotkeys: F5 on-foot, F6 cursor, F8 auto-center, [/] sens." => {
-            "立即生效并保存到 bindings.ini。F5 步行，F6 光标，F8 自动回正，[ 和 ] 调节灵敏度。"
+            "立即生效并保存到当前按键配置文件。F5 步行，F6 光标，F8 自动回正，[ 和 ] 调节灵敏度。"
         }
         "Inactive: Mouse & Keyboard disabled (LARP_MNK=0, Enabled=0, or invalid bindings.ini)." => {
-            "键鼠已禁用（LARP_MNK=0、Enabled=0 或 bindings.ini 无效）。"
+            "键鼠已禁用（LARP_MNK=0、Enabled=0 或按键配置文件无效）。"
         }
         "Press key or Mouse1-5   Esc cancel   Delete clear" => {
             "按键或鼠标键 1 到 5   Esc 取消   Delete 清除"
@@ -239,12 +239,41 @@ pub(super) fn text(s: &str) -> &str {
         }
         "Rebind cancelled." => "已取消重新绑定。",
         "Mouse & Keyboard inactive (check Enabled=1 or bindings.ini syntax)." => {
-            "键鼠未启用，请检查 Enabled=1 或 bindings.ini 语法。"
+            "键鼠未启用，请检查 Enabled=1 或按键配置文件语法。"
         }
         "Could not save settings.ini. Check file access and try again." => {
             "无法保存 settings.ini，请检查文件访问权限后重试。"
         }
         "No effect while HDR10 is inactive." => "未启用 HDR10 时无效。",
+        "DLSS where the card has it, else FSR" => "DLSS 或 FSR",
+        "launcher" => "启动器",
+        "1 level down" => "降低 1 级",
+        "2 levels down" => "降低 2 级",
+        "(off)" => "(已关闭)",
+        "(unbound)" => "(未绑定)",
+        "(unknown)" => "(未知)",
+        "xbox" => "Xbox",
+        "playstation" => "PlayStation",
+        "dlss" => "DLSS",
+        "fsr" => "FSR",
+        "xess" => "XeSS",
+        "rcas" => "RCAS",
+        "cas" => "CAS",
+        "Crowd density hooks are unavailable for this build." => "此版本不支持调整人群密度。",
+        "Traffic density hooks are unavailable for this build." => "此版本不支持调整车流密度。",
+        "DLSS answers." => "正在使用 DLSS。",
+        "FSR answers." => "正在使用 FSR。",
+        "XeSS answers." => "正在使用 XeSS。",
+        "Needs the layer's upscaler (DLSS or FSR) on." => "请先启用 DLSS 或 FSR 超分辨率。",
+        "XeSS frame generation is unavailable. Enable it at startup with libxess_fg.dll and libxell.dll installed." => "XeSS 帧生成不可用。请安装 libxess_fg.dll 和 libxell.dll 后重启并启用。",
+        "nvngx_latewarp.dll missing (Launcher -> Get Runtimes or copy to dlss/)" => "缺少 nvngx_latewarp.dll。请在启动器获取运行库或复制到 dlss/。",
+        "NVIDIA Reflex 2 unavailable: NGX feature 15 failed (see log)" => "NVIDIA Reflex 2 不可用，NGX 功能 15 失败，详情见日志。",
+        "Paused: frame generation is on and LARP_FRAME_WARP_WITH_FG=0" => "已暂停。帧生成已开启，且 LARP_FRAME_WARP_WITH_FG=0。",
+        "Paused: FSR/XeSS frame generation (use DLSS or turn it off)" => "帧变换已暂停。请改用 DLSS 或关闭 FSR/XeSS 帧生成。",
+        "Paused: DLSS-G refused the distortion field (until resize)" => "DLSS-G 拒绝了变形场，帧变换暂停至下次调整窗口大小。",
+        "Paused: picture stretched to the window" => "画面已拉伸至窗口大小，帧变换暂停。",
+        "NVIDIA Reflex 2 (calibrating mouse...)" => "NVIDIA Reflex 2 正在校准鼠标。",
+        "NVIDIA Reflex 2 ready (warps while the camera turns)" => "NVIDIA Reflex 2 已就绪，转动镜头时执行帧变换。",
         "Game default" => "游戏默认",
         "Game Default (TAAU)" => "游戏默认 (TAAU)",
         "title" => "游戏",

@@ -93,6 +93,15 @@ fn language_fallback_and_wide_glyph_placement() {
         let at = (mixed.height / 2 * mixed.width + MARGIN + 18) as usize;
         assert_ne!(mixed.pixels[at], blank.pixels[at]);
         assert_ne!(mixed.pixels[at], tone(Tone::Text));
+
+        // F9 uses fractional scaling. A wide glyph must not shift the
+        // following figure or bleed into the next cell.
+        for scale in [0.5625, 0.75, 1.125] {
+            let draw = |spans| raster_with(&panel(spans), Look::corner(scale), |_| Some([[64; 18]; 18]));
+            let mixed = draw(vec![span(0, "中A")]);
+            assert_eq!(mixed.pixels, draw(vec![span(0, "中"), span(2, "A")]).pixels);
+            assert_ne!(mixed.pixels, draw(vec![span(2, "A")]).pixels);
+        }
     });
 }
 

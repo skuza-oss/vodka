@@ -157,6 +157,9 @@ impl LaunchContext {
         c.paths.shader_replace = install.shaders.clone();
         // Do not inherit entitlement flags from a different launcher session.
         env.0.remove(OsStr::new("LARP_OWNED"));
+        // Wine treats environment names case-insensitively. Only Play
+        // should set this, based on the current launcher language.
+        env.0.retain(|name, _| !name.eq_ignore_ascii_case(OsStr::new("LARP_OVERLAY_LANG")));
         let game = env.selected_game(c)?;
         c.paths.game_dir = game.parent().unwrap().to_owned();
         if game.file_name() != Some(OsStr::new(crate::config::GAME_EXE)) {

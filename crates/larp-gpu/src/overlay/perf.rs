@@ -954,25 +954,25 @@ mod sampler {
         let blocked = match fw.state {
             WarpState::MissingDll => Some((tr("no latewarp DLL", "缺少 latewarp DLL"), Tone::Fixed)),
             WarpState::NgxFailed => Some((tr("NGX failed", "NGX 失败"), Tone::Fixed)),
-            WarpState::BlockedByFg if !fw.with_fg => Some((tr("off with FG (env)", "帧生成时禁用"), Tone::Dim)),
-            WarpState::BlockedByFg => Some((tr("FG unsupported", "不支持帧生成"), Tone::Fixed)),
+            WarpState::BlockedByFg if !fw.with_fg => Some((tr("off with FG (env)", "环境变量禁止联用"), Tone::Dim)),
+            WarpState::BlockedByFg => Some((tr("FG unsupported", "不兼容 FSR/XeSS 帧生成"), Tone::Fixed)),
             WarpState::FieldRefused => Some((tr("field refused", "偏移场被拒绝"), Tone::Fixed)),
             WarpState::Stretched => Some((tr("off: stretched", "画面拉伸时禁用"), Tone::Dim)),
             WarpState::CalibratingMouse => Some((tr("calibrating mouse", "正在校准鼠标"), Tone::Dim)),
             WarpState::Ready | WarpState::Active => None,
         };
         if let Some((text, tone)) = blocked {
-            out.push((tr("frame warp", "帧扭曲"), text.into(), tone));
+            out.push((tr("frame warp", "帧变换"), text.into(), tone));
             return out;
         }
         if fw.state == WarpState::Ready {
-            out.push((tr("frame warp", "帧扭曲"), tr("Reflex 2 ready", "Reflex 2 就绪").into(), Tone::Dim));
+            out.push((tr("frame warp", "帧变换"), tr("Reflex 2 ready", "Reflex 2 就绪").into(), Tone::Dim));
             return out;
         }
-        out.push((tr("frame warp", "帧扭曲"), "Reflex 2".into(), Tone::Rgb(super::super::ok_rgb())));
-        out.push((tr("input age", "输入延迟"), format!("{:.1} ms", fw.age_ms), Tone::Value));
+        out.push((tr("frame warp", "帧变换"), "Reflex 2".into(), Tone::Rgb(super::super::ok_rgb())));
+        out.push((tr("input age", "距输入采样"), format!("{:.1} ms", fw.age_ms), Tone::Value));
         let gpu_ms = fw.gpu_us as f64 / 1000.0;
-        out.push((tr("warp gpu", "扭曲 GPU"), format!("{gpu_ms:.2} ms  {:.1} deg", fw.warp_deg), Tone::Value));
+        out.push((tr("warp gpu", "变换 GPU"), format!("{gpu_ms:.2} ms  {:.1} deg", fw.warp_deg), Tone::Value));
         out
     }
 
@@ -1109,6 +1109,11 @@ mod sampler {
             ];
             cases.extend((0..8).map(|v| OverlayStats { state: WarpState::from_u8(v), ..base }));
             for stats in cases {
+                super::super::super::with_zh_cn(|| {
+                    for (label, value, _) in framewarp_rows(stats) {
+                        assert!(columns(label) + 1 + columns(&value) <= COLUMNS as usize, "{label} {value}");
+                    }
+                });
                 let rows = framewarp_rows(stats);
                 assert!(!rows.is_empty());
                 for (label, value, _) in &rows {

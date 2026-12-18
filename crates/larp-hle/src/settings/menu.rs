@@ -369,29 +369,10 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.repeat = None;
             if vk == 0x1B /* Esc */ {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
-            } else if vk == 0x2E /* Delete */ {
-                s.menu.note = Some(match mnk::set_binding(meta.key, None) {
-                    Ok(_) if chinese() => format!("已清除{label}并保存到 bindings.ini。"),
-                    Err(e) if chinese() => format!("已清除{label}，保存失败 ({e})。"),
-                    Ok(path) => format!(
-                        "Cleared {} (saved {}).",
-                        meta.label,
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
-                    ),
-                    Err(e) => format!("Cleared {}, could not save ({e}).", meta.label),
-                });
             } else {
-                let name = mnk::vk_name(vk);
-                s.menu.note = Some(match mnk::set_binding(meta.key, Some(vk)) {
-                    Ok(_) if chinese() => format!("已绑定{label} -> {name} (bindings.ini)。"),
-                    Err(e) if chinese() => format!("绑定失败 {label} -> {name} ({e})。"),
-                    Ok(path) => format!(
-                        "Bound {} -> {name} ({}).",
-                        meta.label,
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
-                    ),
-                    Err(e) => format!("Could not bind {} -> {name} ({e}).", meta.label),
-                });
+                let key = (vk != 0x2E /* Delete */).then_some(vk);
+                let saved = mnk::set_binding(meta.key, key);
+                s.menu.note = Some(binding_note(label, key, saved));
             }
             show(s);
         }
@@ -546,13 +527,24 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
     }
 }
 
+fn file_label(path: &std::path::Path) -> &str {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
+}
+
+fn binding_note(label: &str, key: Option<u8>, saved: Result<std::path::PathBuf, String>) -> String {
+    match (key.map(mnk::vk_name), saved) {
+        (None, Ok(path)) if chinese() => format!("已清除{label}的绑定并保存到 {}。", file_label(&path)),
+        (None, Err(e)) if chinese() => format!("清除{label}的绑定失败，原绑定未更改 ({e})。"),
+        (Some(name), Ok(path)) if chinese() => format!("已绑定{label} -> {name} ({})。", file_label(&path)),
+        (Some(name), Err(e)) if chinese() => format!("绑定失败 {label} -> {name} ({e})。"),
+        (None, Ok(path)) => format!("Cleared {label} (saved {}).", file_label(&path)),
+        (None, Err(e)) => format!("Could not clear {label} ({e})."),
+        (Some(name), Ok(path)) => format!("Bound {label} -> {name} ({}).", file_label(&path)),
+        (Some(name), Err(e)) => format!("Could not bind {label} -> {name} ({e})."),
+    }
+}
+
 fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
-    let file_label = |p: &std::path::Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("bindings.ini")
-            .to_owned()
-    };
     let res = match row {
         ControlRow::AimSensitivity => {
             let v = AIM_SENS_STEPS[idx.min(AIM_SENS_STEPS.len() - 1)];
@@ -621,9 +613,11 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
     s.menu.note = Some(match res {
         Ok(_) if chinese() => {
             let (label, value, when, _) = control_row_view(s, row);
-            format!("{label} -> {} ({}, bindings.ini)", value_text(&value), tr(when))
+            let path = mnk::bindings_path();
+            let file = path.as_deref().map(file_label).unwrap_or("bindings.ini");
+            format!("{label} -> {} ({}, {file})", value_text(&value), tr(when))
         }
-        Err(e) if chinese() => format!("保存 bindings.ini 失败 ({e})。"),
+        Err(e) if chinese() => format!("保存按键配置失败 ({e})。"),
         Ok(msg) => msg,
         Err(e) => format!("Could not save bindings.ini ({e})."),
     });
@@ -699,11 +693,11 @@ fn act_on_controls(s: &mut State, act: u32) {
             }
             ControlRow::ResetDefaults => {
                 s.menu.note = Some(match mnk::reset_defaults() {
-                    Ok(_) if chinese() => "已恢复默认控制设置 (bindings.ini)。".to_owned(),
-                    Err(e) if chinese() => format!("无法重置 bindings.ini ({e})。"),
+                    Ok(p) if chinese() => format!("已恢复默认控制设置 ({})。", file_label(&p)),
+                    Err(e) if chinese() => format!("无法重置按键配置 ({e})。"),
                     Ok(p) => format!(
                         "Reset controls to defaults ({}).",
-                        p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini")
+                        file_label(&p)
                     ),
                     Err(e) => format!("Could not reset bindings.ini ({e})."),
                 });
@@ -858,8 +852,10 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 // Status rows have a fixed height. Keep the action and the end of a
 // path/error in Chinese, and the original path suffix in English.
 fn status_text(text: &str) -> String {
-    let text = tr(text);
-    let width = usize::from(COLUMNS - 2);
+    fit_text(tr(text), usize::from(COLUMNS - 2))
+}
+
+fn fit_text(text: &str, width: usize) -> String {
     if columns(text) <= width {
         return text.to_owned();
     }
@@ -891,7 +887,13 @@ fn status_text(text: &str) -> String {
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
     let mut text = text.into();
     if chinese() {
-        text = if column == VALUE_AT { value_text(&text) } else { tr(&text).to_owned() };
+        text = if column == VALUE_AT {
+            // Long custom key lists and environment overrides must leave
+            // room for the apply/rebind prompt.
+            fit_text(&value_text(&text), usize::from(WHEN_AT - VALUE_AT - 1))
+        } else {
+            tr(&text).to_owned()
+        };
     }
     Span { column, text, tone }
 }
@@ -1113,7 +1115,7 @@ fn show_controls(s: &State) {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         let default = mnk::CONTROLS[i].default_text;
         if chinese() {
-            format!("默认按键为 {}。立即生效并保存到 bindings.ini。", tr(default))
+            format!("默认按键为 {}。立即生效并保存到当前按键配置文件。", tr(default))
         } else {
             format!("Default: {default}. Applies immediately and saves to bindings.ini.")
         }
@@ -1386,6 +1388,38 @@ mod tests {
             assert!(wrap(about, usize::from(COLUMNS - 2)).len() <= ABOUT_ROWS, "{key}");
         }
         CHINESE.set(false);
+    }
+
+    #[test]
+    fn binding_feedback_reports_the_actual_file_and_does_not_claim_a_failed_clear() {
+        CHINESE.set(true);
+        for key in [None, Some(b'K')] {
+            let note = binding_note("前进", key, Ok("profiles/custom.ini".into()));
+            assert!(note.contains("custom.ini") && !note.contains("bindings.ini"));
+        }
+        let note = binding_note("前进", None, Err("read-only".into()));
+        assert!(note.contains("原绑定未更改") && note.contains("read-only"));
+        CHINESE.set(false);
+        assert_eq!(binding_note("Move", None, Err("read-only".into())), "Could not clear Move (read-only).");
+    }
+
+    #[test]
+    fn chinese_values_leave_room_for_the_apply_prompt() {
+        CHINESE.set(true);
+        let width = usize::from(WHEN_AT - VALUE_AT);
+        for opt in menu_with_options().opts {
+            for i in 0..=opt.def.choices.len() {
+                let value = value_text(&opt.text(pick(i)));
+                assert!(columns(&value) + 4 < width, "{}: {value}", opt.def.key);
+            }
+        }
+        let keys = "LeftShift, RightShift, Mouse1, Mouse2";
+        let clipped = span(VALUE_AT, keys, Tone::Value).text;
+        assert!(clipped.ends_with("Mouse2") && columns(&clipped) < width);
+        assert_eq!(value_text("(unbound)"), "(未绑定)");
+        assert_eq!(value_text("1 level down"), "降低 1 级");
+        CHINESE.set(false);
+        assert_eq!(span(VALUE_AT, keys, Tone::Value).text, keys);
     }
 
     #[test]

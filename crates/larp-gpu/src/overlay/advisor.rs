@@ -548,7 +548,7 @@ impl Diagnosis {
                 }
             }
             Diagnosis::LowMemory { left, shared } => {
-                let kind = if shared { "共享显存" } else { "内存" };
+                let kind = if shared { "共享显存" } else { "系统可提交内存" };
                 format!("{kind}不足 (剩余 {:.1} GB) - 关闭后台应用", gb(left))
             }
             Diagnosis::CompilingShaders { left } => format!("正在准备管线 (剩余 {left} 条)"),
@@ -576,7 +576,7 @@ impl Diagnosis {
             Diagnosis::Measuring => "-".into(),
             Diagnosis::VramFull { usage: Some(u), .. } => format!("显存 {:.1}/{:.1} GB", gb(u.used), gb(u.budget)),
             Diagnosis::VramFull { usage: None, .. } => "显存已满".into(),
-            Diagnosis::LowMemory { left, shared: false } => format!("内存剩余 {:.1} GB", gb(left)),
+            Diagnosis::LowMemory { left, shared: false } => format!("提交余量 {:.1} GB", gb(left)),
             Diagnosis::LowMemory { left, shared: true } => format!("共享显存余 {:.1} GB", gb(left)),
             Diagnosis::CompilingShaders { left } if left > 999_999 => "管线剩余 999k+".into(),
             Diagnosis::CompilingShaders { left } => format!("管线剩余 {left} 条"),
