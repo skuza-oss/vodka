@@ -364,8 +364,10 @@ async function applySetupFix(id: string): Promise<boolean> {
           await saveConfig(t('Console: Series S'))
         }
         if (preset.texture !== 'default' && settingValue('texture_detail') !== preset.texture) {
+          const previousFailure = state.lastSaveFailure
           saveTitleSetting('texture_detail', preset.texture, t('Texture Detail'))
           await flushSettingWrites(t('Recommended settings'))
+          if (state.lastSaveFailure && state.lastSaveFailure !== previousFailure) throw state.lastSaveFailure.error
         }
       }
       state.setupResults[id] = t('Recommended settings applied.')
