@@ -1,5 +1,26 @@
 use super::*;
 
+// Quick Play can run without the webview. Honor explicit scripts and
+// the usual Simplified Chinese system locales in that case.
+fn simplified_chinese(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    if parts.next() != Some("zh") {
+        return false;
+    }
+    matches!(parts.next(), None | Some("hans" | "cn" | "sg" | "my"))
+}
+
+#[test]
+fn chinese_overlay_locales() {
+    for tag in ["zh", "zh-CN", "zh_SG", "zh-MY", "zh-Hans-HK", "zh-Hans-US"] {
+        assert!(simplified_chinese(tag));
+    }
+    for tag in ["en", "zh-TW", "zh-HK", "zh-Hant-CN", "zh-US", "zh-GB", "zh-CHT"] {
+        assert!(!simplified_chinese(tag));
+    }
+}
+
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
 
 // A manual uninstall can leave the backup and INI beside the restored
@@ -72,6 +93,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_XESS_PATH",
     "LARP_STREAMLINE_DIR",
     "LARP_MNK_BINDINGS",
+    "LARP_OVERLAY_LANG",
     "LARP_OVERLAY_THEME",
     "LARP_XESS_FG",
     "LARP_MFG_UNLOCKER",
@@ -260,6 +282,14 @@ pub(super) fn build(
         };
         if let Some(bindings) = bindings_file {
             child.env("LARP_MNK_BINDINGS", bindings);
+        }
+        let language = if config.language == "auto" {
+            config::system_language()
+        } else {
+            Some(config.language.clone())
+        };
+        if language.as_deref().is_some_and(simplified_chinese) {
+            child.env("LARP_OVERLAY_LANG", "zh-CN");
         }
         child.env("LARP_OVERLAY_THEME", overlay_theme_env(&config.theme));
     }

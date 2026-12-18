@@ -6,7 +6,7 @@ import { setPlayWhenDone } from './preparation'
 import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
-import { setLanguage, t } from './i18n'
+import { getLanguage, setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
@@ -380,7 +380,11 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
     // status resets the counters for the new child.
     setNotice()
     if (kind === 'shaders') setPlayWhenDone(playAfter)
-    await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+    // Use the locale already resolved by Intl without saving over "auto".
+    const config = kind === 'play' && state.config.language === 'auto'
+      ? { ...state.config, language: getLanguage() }
+      : state.config
+    await invoke<void>('start_process', { config, kind, changes: {} })
   } catch (error) {
     if (kind === 'shaders') setPlayWhenDone(false)
     state.telemetry.startedAt = null
