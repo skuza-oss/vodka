@@ -760,6 +760,7 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     };
     let api = set_up();
     if api.is_err() {
+        clear_token_cache();
         // SAFETY: Streamline's own shutdown, after its init; nothing of ours holds anything of it.
         unsafe { shutdown() };
     }
@@ -928,12 +929,66 @@ pub(crate) fn upgrade_factory(factory: &IDXGIFactory2) -> Option<IDXGIFactory2> 
     Some(upgraded)
 }
 
+/// Cache of recent `(frame_index, FrameToken)` pairs returned by
+/// `slGetNewFrameToken`.
+///
+/// Streamline's `slGetNewFrameToken` stores tokens in a 6-slot ring buffer
+/// (`MAX_FRAMES_IN_FLIGHT = 6`) and only reuses the current slot when the
+/// requested `frameIndex` matches the single most recent slot. Because VODKA's
+/// update thread (`SimulationStart`/`SimulationEnd` for frame `N`) and submit
+/// thread (`SubmitStart`/`SubmitEnd`/`PresentStart`/constants/tags/`PresentEnd`
+/// for frame `N - 1`) interleave lookups for different frame IDs, calling
+/// `slGetNewFrameToken` directly on every marker or helper advances Streamline's
+/// 6-slot ring repeatedly within a single frame and can overwrite an active
+/// in-flight `FrameToken`'s atomic counter in place.
+const TOKEN_CACHE_CAP: usize = 8;
+
+struct TokenCache {
+    slots: [(u32, usize); TOKEN_CACHE_CAP],
+    next: usize,
+}
+
+impl TokenCache {
+    const fn new() -> Self {
+        Self { slots: [(0, 0); TOKEN_CACHE_CAP], next: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.slots = [(0, 0); TOKEN_CACHE_CAP];
+        self.next = 0;
+    }
+
+    fn get_or_fetch(&mut self, index: u32, fetch: impl FnOnce(u32) -> Option<Token>) -> Option<Token> {
+        if let Some((_, ptr)) = self.slots.iter().copied().find(|&(cached, p)| p != 0 && cached == index) {
+            return Some(ptr as Token);
+        }
+        let token = fetch(index)?;
+        let ptr = token as usize;
+        if let Some(slot) = self.slots.iter_mut().find(|(_, p)| *p == ptr) {
+            *slot = (index, ptr);
+        } else {
+            self.slots[self.next] = (index, ptr);
+            self.next = (self.next + 1) % TOKEN_CACHE_CAP;
+        }
+        Some(token)
+    }
+}
+
+static TOKEN_CACHE: std::sync::Mutex<TokenCache> = std::sync::Mutex::new(TokenCache::new());
+
+fn clear_token_cache() {
+    TOKEN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
 fn token(api: &Api, frame: u64) -> Option<Token> {
     let index = (frame as u32).max(1);
-    let mut token: Token = std::ptr::null();
-    // SAFETY: the out pointer and the frame's number.
-    let result = unsafe { (api.new_frame_token)(&mut token, &index) };
-    (result == 0 && !token.is_null()).then_some(token)
+    let mut cache = TOKEN_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.get_or_fetch(index, |idx| {
+        let mut token: Token = std::ptr::null();
+        // SAFETY: the out pointer and the frame's number.
+        let result = unsafe { (api.new_frame_token)(&mut token, &idx) };
+        (result == 0 && !token.is_null()).then_some(token)
+    })
 }
 
 fn viewport() -> Viewport {
@@ -1182,6 +1237,7 @@ pub(crate) fn resizing() {
     }
     let _ = dlssg(false, 1);
     GIVEN.store(0, Relaxed);
+    clear_token_cache();
 }
 
 /// Whether Streamline reported DLSS-G VSync support (`is_vsync_support_available`):
@@ -1365,5 +1421,122 @@ mod tests {
     fn dlssg_rearm_fails_without_streamline() {
         assert!(super::api().is_none());
         assert_eq!(super::dlssg_rearm(2), None);
+    }
+
+    /// Minimal model of Streamline's `slGetNewFrameToken` 6-slot ring buffer
+    /// (`MAX_FRAMES_IN_FLIGHT = 6`, `frameHandles[6]` in `sl.cpp`), which only
+    /// reuses `frameHandles[idx]` if `index == frameHandles[idx].load()` and
+    /// otherwise overwrites the next slot in the ring.
+    struct MockStreamlineRing {
+        slots: [std::sync::atomic::AtomicU32; 6],
+        cursor: usize,
+        calls: usize,
+    }
+
+    impl MockStreamlineRing {
+        fn new() -> Self {
+            Self { slots: std::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)), cursor: 0, calls: 0 }
+        }
+
+        fn get_new_frame_token(&mut self, index: u32) -> *const std::sync::atomic::AtomicU32 {
+            self.calls += 1;
+            if self.slots[self.cursor].load(std::sync::atomic::Ordering::Relaxed) != index {
+                self.cursor = (self.cursor + 1) % 6;
+                self.slots[self.cursor].store(index, std::sync::atomic::Ordering::Relaxed);
+            }
+            &self.slots[self.cursor]
+        }
+
+        fn read_token(ptr: super::Token) -> u32 {
+            // SAFETY: caller passes pointers returned by this instance still alive in `self.slots`.
+            unsafe { &*(ptr as *const std::sync::atomic::AtomicU32) }.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn token_cache_prevents_streamline_six_slot_ring_overwrite_under_interleaving() {
+        // Without TokenCache: update thread on frame 2 interleaved with submit
+        // thread on frame 1 exhausts Streamline's 6-slot ring inside a single frame
+        // and mutates the earlier token's atomic counter in place.
+        let mut uncached = MockStreamlineRing::new();
+        let held_f1 = uncached.get_new_frame_token(1) as super::Token; // SubmitStart(1)
+        assert_eq!(MockStreamlineRing::read_token(held_f1), 1);
+        for f in [2, 1, 2, 1, 2, 3] {
+            let _ = uncached.get_new_frame_token(f);
+        }
+        assert_ne!(MockStreamlineRing::read_token(held_f1), 1, "expected uncached 6-slot wrap to overwrite token 1");
+
+        // With TokenCache: interleaved update (N) and submit (N-1) lookups call
+        // slGetNewFrameToken once per unique frame ID and never corrupt an
+        // active in-flight token pointer.
+        let mut cached_ring = MockStreamlineRing::new();
+        let mut cache = super::TokenCache::new();
+        for n in 2..=201u32 {
+            let f_sub = n - 1;
+            let submit_tok = cache
+                .get_or_fetch(f_sub, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let _ = cache
+                .get_or_fetch(n, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let present_tok = cache
+                .get_or_fetch(f_sub, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let constants_tok = cache
+                .get_or_fetch(f_sub, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let _ = cache
+                .get_or_fetch(n, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let tag_tok = cache
+                .get_or_fetch(f_sub, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+            let end_tok = cache
+                .get_or_fetch(f_sub, |idx| Some(cached_ring.get_new_frame_token(idx) as super::Token))
+                .unwrap();
+
+            assert_eq!(submit_tok, present_tok);
+            assert_eq!(submit_tok, constants_tok);
+            assert_eq!(submit_tok, tag_tok);
+            assert_eq!(submit_tok, end_tok);
+            assert_eq!(MockStreamlineRing::read_token(submit_tok), f_sub);
+        }
+        assert_eq!(cached_ring.calls, 201);
+    }
+
+    #[test]
+    fn token_cache_evicts_overwritten_slot_when_streamline_wraps() {
+        let mut ring = MockStreamlineRing::new();
+        let mut cache = super::TokenCache::new();
+
+        for f in 1..=8u32 {
+            let tok = cache.get_or_fetch(f, |idx| Some(ring.get_new_frame_token(idx) as super::Token)).unwrap();
+            assert_eq!(MockStreamlineRing::read_token(tok), f);
+        }
+        assert_eq!(ring.calls, 8);
+
+        // Frame 1's slot in Streamline's 6-slot ring was overwritten by frame 7.
+        // Re-fetching frame 1 must call Streamline again rather than returning
+        // the recycled pointer holding counter 7.
+        let calls_before = ring.calls;
+        let fresh_f1 = cache.get_or_fetch(1, |idx| Some(ring.get_new_frame_token(idx) as super::Token)).unwrap();
+        assert_eq!(ring.calls, calls_before + 1);
+        assert_eq!(MockStreamlineRing::read_token(fresh_f1), 1);
+    }
+
+    #[test]
+    fn token_cache_clear_drops_cached_pointers() {
+        let mut ring = MockStreamlineRing::new();
+        let mut cache = super::TokenCache::new();
+
+        let first = cache.get_or_fetch(1, |idx| Some(ring.get_new_frame_token(idx) as super::Token)).unwrap();
+        let hit = cache.get_or_fetch(1, |idx| Some(ring.get_new_frame_token(idx) as super::Token)).unwrap();
+        assert_eq!(first, hit);
+        assert_eq!(ring.calls, 1);
+
+        cache.clear();
+        let refetched = cache.get_or_fetch(1, |idx| Some(ring.get_new_frame_token(idx) as super::Token)).unwrap();
+        assert_eq!(ring.calls, 2);
+        assert_eq!(MockStreamlineRing::read_token(refetched), 1);
     }
 }
