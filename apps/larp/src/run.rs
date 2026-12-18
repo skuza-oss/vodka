@@ -22,6 +22,16 @@ fn start_pgo_flusher() {
     });
 }
 
+/// The title configuration a profile runs on. PS5 Pro is a Series X title
+/// configuration plus a launcher preset, not a separate device type, as in
+/// larp-more-better's PS5 Pro profile.
+fn title_console(console: Console) -> larp_hle::console::Console {
+    match console {
+        Console::SeriesX | Console::Ps5Pro => larp_hle::console::Console::SeriesX,
+        Console::SeriesS => larp_hle::console::Console::SeriesS,
+    }
+}
+
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -112,10 +122,7 @@ pub fn run(
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     larp_hle::modules::files::mount_at('T', &temp);
     larp_hle::runtime::set_title(larp_hle::runtime::Title { storage, ..title });
-    larp_hle::console::set(match console {
-        Console::SeriesX => larp_hle::console::Console::SeriesX,
-        Console::SeriesS => larp_hle::console::Console::SeriesS,
-    });
+    larp_hle::console::set(title_console(console));
     println!("console        {}", larp_hle::console::current().name());
     larp_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
@@ -650,3 +657,25 @@ impl LoaderLock {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ps5_pro_maps_to_the_series_x_title_configuration() {
+        assert_eq!(
+            title_console(Console::Ps5Pro),
+            larp_hle::console::Console::SeriesX
+        );
+        assert_eq!(
+            title_console(Console::SeriesX),
+            larp_hle::console::Console::SeriesX
+        );
+        assert_eq!(
+            title_console(Console::SeriesS),
+            larp_hle::console::Console::SeriesS
+        );
+    }
+}
+
