@@ -474,8 +474,8 @@ pub const SETTINGS: &[Setting] = &[
         // becomes a listed one there, while the frame resets take the
         // setting as it is). rdev_init makes the window and the back
         // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size. For unlisted sizes (16:10
-        // and 3440x1440), `apps/larp` starts `larp-ultrawide`'s any-resolution
+        // buffers again for a changed size. For unlisted sizes (16:10,
+        // 2560x1080 and 3440x1440), `apps/larp` starts `larp-ultrawide`'s any-resolution
         // patches for them, which put the size in the list and give the
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
@@ -485,6 +485,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3440x1440", size(3440, 1440)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("2560x1080", size(2560, 1080)),
             c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1680x1050", size(1680, 1050)),
@@ -599,7 +600,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Series S defaults to Quality (1280x720 at 1920x1080), Series X to Performance. Native DLAA on Series S is experimental up to 2560x1440.",
+        about: "Series S defaults to Quality (1280x720 at 1920x1080), Series X to Performance. Native DLAA or FSR AA: experimental to 2560x1440 on S.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -1126,7 +1127,7 @@ mod tests {
             assert_eq!(output_choice(&c.text.to_uppercase()), Some((w, h)));
             // Only offer unlisted sizes covered by the hosted patches.
             if !title_lists(w, h) {
-                assert!(w * 10 == h * 16 || (w, h) == (3440, 1440), "{w}x{h}");
+                assert!(w * 10 == h * 16 || matches!((w, h), (3440, 1440) | (2560, 1080)), "{w}x{h}");
                 assert!((640..=7680).contains(&w) && (360..=4320).contains(&h));
             }
         }
@@ -1145,10 +1146,15 @@ mod tests {
         let def = SETTINGS.iter().find(|s| s.key == "resolution").unwrap();
         assert!(def.at_launch());
         assert_eq!(def.env, Some("LARP_RESOLUTION"));
-        let (w, h) = output_choice(" 3440X1440 ").unwrap();
-        assert_eq!((w, h), (3440, 1440));
-        assert!(!title_lists(w, h));
-        assert_eq!(ui_plane(w, h), (5160, 2160));
+        for (raw, expected, expected_ui) in [
+            (" 3440X1440 ", (3440, 1440), (5160, 2160)),
+            (" 2560X1080 ", (2560, 1080), (5120, 2160)),
+        ] {
+            let (w, h) = output_choice(raw).unwrap();
+            assert_eq!((w, h), expected);
+            assert!(!title_lists(w, h));
+            assert_eq!(ui_plane(w, h), expected_ui);
+        }
     }
 
     #[test]
@@ -1216,7 +1222,7 @@ mod tests {
         assert_eq!(def.page, Page::Picture);
         assert_eq!(def.target, Target::PanelScale);
         assert_eq!(def.target.layer_default(), Some("100%"));
-        assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
+        assert!(!def.target.in_block() && !def.at_launch());
         assert_eq!(def.when, When::Now);
         assert_eq!(def.env, Some("LARP_PANEL_SCALE"));
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);

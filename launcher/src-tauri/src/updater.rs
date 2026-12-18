@@ -1552,6 +1552,7 @@ mod tests {
         assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
     }
 
+
     /// Network: `cargo test -- --ignored mirror_release_is_usable`.
     #[test]
     #[ignore]

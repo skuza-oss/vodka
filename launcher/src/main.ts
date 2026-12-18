@@ -378,7 +378,9 @@ function wireEvents(): void {
         event.preventDefault()
         if (state.tab !== 'Settings') selectTab('Settings')
         else drawSettingsTabContent()
-        el<HTMLInputElement>('setting-search')?.focus()
+        const field = el<HTMLInputElement>('setting-search')
+        field?.focus()
+        field?.select()
         return
       }
 

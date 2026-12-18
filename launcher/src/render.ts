@@ -20,7 +20,7 @@ import {
   type SegmentedOption,
 } from './controls'
 import { getLanguage, t } from './i18n'
-import { runtimePlan, vendor } from './runtimePlan'
+import { nativeMfg, runtimePlan, vendor } from './runtimePlan'
 import { state } from './state'
 import { type Definition, type LaunchOptions, type Paths, type SetupCheck, type Values } from './types'
 import { esc, renderChoices, renderSwitch } from './ui'
@@ -194,7 +194,7 @@ function dlssFgStackState(): {
   }
   const dlssReady = ok('dlss')
   const streamlineReady = ok('streamline')
-  const mfgReady = ok('mfg')
+  const mfgReady = nativeMfg(state.hardware) || ok('mfg')
   const missingIds: string[] = []
   if (!dlssReady) missingIds.push('dlss')
   if (!streamlineReady) missingIds.push('streamline')
@@ -417,9 +417,11 @@ function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const { console: profile, resolution } = state.config.launch
   const backend = settingValue('upscaler')
   const opts = ['default', ...choices].map(mode => {
+    const fsr = backend === 'fsr' || (backend === 'default' && !isNvidiaGpu())
     const size = renderDimensions(profile, resolution, mode, backend, isNvidiaGpu())
     const label = mode === 'default' && size
-      ? t('Auto ({0})', formatChoiceLabel(defaultUpscalerMode(profile))) : formatChoiceLabel(mode)
+      ? t('Auto ({0})', formatChoiceLabel(defaultUpscalerMode(profile)))
+      : mode === 'native' && fsr ? 'FSR Native AA' : formatChoiceLabel(mode)
     return [mode, size ? `${label} · \u2066${size}\u2069` : label]
   })
   return `
@@ -441,7 +443,7 @@ function renderTitleSettingRow(def: Definition): string {
   const id = 'setting-' + def.key
   const desc = dim.disabled && dim.offHint ? dim.offHint
     : def.key === 'upscaler_mode' && isSeriesS() && !nativeAvailable()
-      ? 'Series S DLAA requires DLSS and a resolution up to 2560×1440.'
+      ? 'Series S Native AA requires DLSS / FSR and a resolution up to 2560×1440.'
       : friendlyDescriptions[def.key] ?? (def.advanced ? '' : def.description)
 
   let controlHtml = ''
@@ -677,6 +679,10 @@ function renderFieldByKey(key: string): string {
 function replaceContent(host: HTMLElement, html: string | DocumentFragment): void {
   const active = document.activeElement
   const previous = active instanceof HTMLElement && host.contains(active) ? active : null
+  const field = previous?.tagName === 'INPUT' ? previous as HTMLInputElement : null
+  const selection = field && field.selectionStart !== null
+    ? [field.selectionStart, field.selectionEnd ?? field.selectionStart, field.selectionDirection ?? 'none'] as const
+    : null
   const rowKey = previous?.dataset.revertKey ?? previous?.dataset.clearPath
   if (typeof html === 'string') host.innerHTML = html
   else host.replaceChildren(html)
@@ -685,6 +691,10 @@ function replaceContent(host: HTMLElement, html: string | DocumentFragment): voi
     ? el('path-' + rowKey) ?? host.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(rowKey)}"] :is(input, select, [role="radio"][tabindex="0"])`)
     : previous.id ? el(previous.id) : null
   next?.focus({ preventScroll: true })
+  if (selection && next?.tagName === 'INPUT') {
+    const input = next as HTMLInputElement
+    if (input.selectionStart !== null) input.setSelectionRange(...selection)
+  }
 }
 
 // Opening links and removing files require an explicit click on their own row.

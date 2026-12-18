@@ -151,6 +151,24 @@ mod tests {
     }
 
     #[test]
+    fn console_combines_the_two_bias_words_before_host_policy() {
+        let mut words = [0; 27];
+        for (primary, secondary, expected) in [
+            (0.0f32, -1.5f32, -1.5),
+            (-0.25, -2.0, -2.25),
+            (1.0, 3.0, 2.9375),
+            (f32::NAN, -4.0, -2.0),
+            (0.5, f32::INFINITY, 0.5),
+            (15.0, 1.0, super::D3D12_MIP_LOD_BIAS_MAX),
+            (-15.0, -2.0, super::D3D12_MIP_LOD_BIAS_MIN),
+        ] {
+            words[11] = primary.to_bits();
+            words[12] = secondary.to_bits();
+            assert_eq!(console(&words).MipLODBias, expected);
+        }
+    }
+
+    #[test]
     fn console_passes_title_bias_to_the_shared_policy_unchanged() {
         let mut words = [0; 27];
         words[10] = 8.0f32.to_bits();

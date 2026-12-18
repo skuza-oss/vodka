@@ -412,8 +412,18 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
       { key: 'AircraftYawLeft', label: 'Aircraft Yaw Left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft Yaw Right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
-      { key: 'AircraftPitchForward', label: 'Aircraft Pitch Forward', pad: 'LS Up', description: 'Lower the nose. Bind both pitch directions to use forward/back for throttle.' },
-      { key: 'AircraftPitchBack', label: 'Aircraft Pitch Back', pad: 'LS Down', description: 'Raise the nose. Clear either pitch direction to restore forward/back for pitch.' },
+      { key: 'LeanForward', label: 'Lean Forward', pad: 'LS Up', description: 'While driving: lean forward (Shift by default).' },
+      { key: 'LeanBack', label: 'Lean Back', pad: 'LS Down', description: 'While driving: lean back (Ctrl by default).' },
+      { key: 'BikeBoost', label: 'Motorbike Boost', pad: 'LS', description: 'Motorbike or moped: boost (LS) instead of drive-by aim (Mouse2 by default).' },
+      { key: 'CinematicCamera', label: 'Vehicle Cinematic Camera', pad: 'D-Down+Menu', description: 'In a vehicle: toggles the cinematic camera (Y by default).' },
+      { key: 'SoftTriggers', label: 'Soft Triggers (toggle)', pad: 'LT/RT analog', description: 'On foot: LMB / RMB press LT / RT gradually. On by themselves at the safe drill (T by default).' },
+      { key: 'AircraftPitchForward', label: 'Aircraft Pitch Forward', pad: 'LS Up', description: 'Lower the nose (left stick up) while piloting.' },
+      { key: 'AircraftPitchBack', label: 'Aircraft Pitch Back', pad: 'LS Down', description: 'Raise the nose (left stick down) while piloting.' },
+      { key: 'AircraftRollLeft', label: 'Aircraft Roll Left', pad: 'LS Left', description: 'Bank left (left stick left) while piloting.' },
+      { key: 'AircraftRollRight', label: 'Aircraft Roll Right', pad: 'LS Right', description: 'Bank right (left stick right) while piloting.' },
+      { key: 'AircraftThrottleUp', label: 'Aircraft Throttle Up', pad: 'RT', description: 'Speed up or climb while piloting.' },
+      { key: 'AircraftThrottleDown', label: 'Aircraft Throttle Down', pad: 'LT', description: 'Slow down or descend while piloting.' },
+      { key: 'AircraftFire', label: 'Aircraft Fire', pad: 'RB', description: "Fire the aircraft's weapon while piloting." },
       { key: 'AircraftGear', label: 'Aircraft Landing Gear', pad: 'LS', description: 'Toggle landing gear while piloting. This key takes priority over Quick Throw.' },
     ],
   },
@@ -450,6 +460,7 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'DpadUp', label: 'D-Pad Up / Phone', pad: 'D-Up', description: 'Opens phone / navigates up.' },
       { key: 'DpadDown', label: 'D-Pad Down', pad: 'D-Down', description: 'Hold for Quick Navigation. Press Space while holding to cycle cameras.' },
       { key: 'DpadLeft', label: 'D-Pad Left', pad: 'D-Left', description: 'Left contextual action / radio.' },
+      { key: 'VehicleMenu', label: 'Vehicle / Radio Menu (Driving)', pad: 'D-Left', description: 'Hold while driving: vehicle and radio menu, W/S choose (left Alt by default).' },
       { key: 'DpadRight', label: 'Interact / D-Pad Right', pad: 'D-Right', description: 'Context interact, partner menu, and headlights fallback (E or Right).' },
     ],
   },
@@ -694,6 +705,10 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: 'fsr', label: 'FSR' },
     { value: 'xess', label: 'XeSS' },
   ],
+  frame_warp: [
+    { value: 'default', label: 'Off', matches: ['default', 'off'] },
+    { value: 'on', label: 'On' },
+  ],
   reflex: [
     { value: 'default', label: 'Auto' },
     { value: 'off', label: 'Off' },
@@ -817,7 +832,7 @@ export function fitBadges(key: string, launch: LaunchOptions): string[] {
 
 export function allowsNative(profile: string, resolution: string, upscaler: string, nvidia: boolean): boolean {
   if (profile !== 'series-s') return true
-  return nvidia && (upscaler === 'dlss' || upscaler === 'default')
+  return (upscaler === 'fsr' || upscaler === 'default' || (upscaler === 'dlss' && nvidia))
     && seriesSNative.has(outputSize(profile, resolution))
 }
 
@@ -838,7 +853,7 @@ export function renderDimensions(profile: string, resolution: string, mode: stri
     : mode === 'native' && !allowsNative(profile, resolution, upscaler, nvidia) ? 'quality' : mode
   const scale = renderScales.get(effective)
   if (!scale || !/^\d+x\d+$/.test(output) || !['dlss', 'fsr', 'xess'].includes(backend)) return ''
-  const unit = backend === 'dlss' && scale === 1 ? 1 : 16
+  const unit = (backend === 'dlss' || backend === 'fsr') && scale === 1 ? 1 : 16
   return output.split('x').map(Number).map(side =>
     Math.max(1, Math.min(Math.floor(side / unit), Math.round(side * Math.fround(scale) / unit))) * unit
   ).join('×')

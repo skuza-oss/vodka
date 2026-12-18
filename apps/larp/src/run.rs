@@ -185,11 +185,39 @@ pub fn run(
         }
         SleepInhibitGuard
     };
+    fn mnk_item_wheel_shows_move_keys() -> bool {
+        larp_hle::modules::gameinput::mnk::item_wheel_shows_move_keys()
+    }
+    fn mnk_radio_menu_shows_move_keys() -> bool {
+        larp_hle::modules::gameinput::mnk::radio_menu_shows_move_keys()
+    }
+    fn mnk_vehicle_menu_prompt() -> bool {
+        larp_hle::modules::gameinput::mnk::vehicle_menu_prompt()
+    }
+    fn mnk_seat_prompts() -> u8 {
+        larp_hle::modules::gameinput::mnk::seat_prompts()
+    }
+
     // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
     //   LARP_PROMPTS env var overrides; otherwise `Prompts` in `bindings.ini`
     //   (`auto` selects PC keyboard key caps whenever `bindings.ini` is active).
     {
         use larp_game::prompts::Style;
+        if std::env::current_exe().ok().and_then(|exe| {
+            Some(exe.parent()?.join("mandy-icons/keyboard.gfx"))
+        }).is_some_and(|path| path.is_file()) {
+            // LT / RT in the item wheel show W / S only while driving (where W / S
+            // press the triggers); on foot RMB / LMB do, and their icons stay.
+            larp_game::prompts::hook::set_item_wheel_detector(mnk_item_wheel_shows_move_keys);
+            // The vehicle / radio menu's up / down shows W / S while it is held.
+            larp_game::prompts::hook::set_radio_menu_detector(mnk_radio_menu_shows_move_keys);
+            // Driving, D-Pad Left (the vehicle menu) shows its key, Alt (icon 59).
+            larp_game::prompts::hook::set_driving_detector(mnk_vehicle_menu_prompt);
+            // Driving W / S, flying Space / Shift / LMB / RMB / Q / E, a motorbike's
+            // boost RMB: each prompt shows the key that presses it in that seat.
+            larp_game::prompts::hook::set_seat_detector(mnk_seat_prompts);
+        }
+
         use larp_hle::modules::gameinput::mnk::{self, PromptMode};
         let env_style = std::env::var("LARP_PROMPTS")
             .ok()
@@ -213,6 +241,9 @@ pub fn run(
         };
         if mnk::enabled() {
             larp_game::prompts::use_bound_keys(mnk::bound_keys());
+            if mnk::wheel_zoom_enabled() {
+                larp_game::prompts::use_wheel_zoom_icon();
+            }
         }
         if let Some(b) = larp_game::identify(&hash) {
             match selected {
@@ -270,6 +301,10 @@ pub fn run(
     // USB haptics (ported from larpcity/larp #1525/#1380/#1672): hooks into
     // the title before it runs, and their release when `run` returns.
     larp_hle::modules::gameinput::install_dualsense_triggers();
+    // Address space below 4 GiB held back for the title's own 32-bit
+    // allocations, before the host D3D12 device (AMD's driver can use up the
+    // low 4 GiB when it is created) exists.
+    larp_hle::modules::xmem::reserve_low4g_cushion();
     struct PadReleaseGuard;
     impl Drop for PadReleaseGuard {
         fn drop(&mut self) {
@@ -288,6 +323,13 @@ pub fn run(
         } else {
             tracing::warn!("parachute mission guard unavailable for this title image");
         }
+    }
+    // A take that finds the frame batch pool empty waits for a context
+    // instead of stopping at the take's own int3.
+    if larp_loader::enable_frame_batch_take(&hash, image.base()) {
+        tracing::info!("frame batch take recovery enabled");
+    } else {
+        tracing::warn!("frame batch take recovery unavailable for this title image");
     }
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -340,6 +382,7 @@ pub fn run(
     crate::weather::install(&hash, image.base());
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
+    crate::hooks::tex_jobs(&hash, image.base());
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());

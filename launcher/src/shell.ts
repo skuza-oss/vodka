@@ -24,6 +24,7 @@ import {
   syncSettingsCounts,
   settingsPage,
 } from './pages/settings'
+import { refreshDlss5, toggleDlss5 } from './pages/settings/presets'
 import {
   installRuntimeIds,
   refreshPcChecks,
@@ -430,6 +431,7 @@ function selectTab(destination: string, focus = false): void {
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
     if (state.tab === 'Settings' || state.tab === 'Play') void refreshSettings()
+    if (state.tab === 'Settings' && state.settingsTab === 'upscaling') void refreshDlss5(drawSettingsTabContent)
     if (state.tab === 'System') {
       void refreshPcChecks().then(updateSystemBadge)
       if (!state.runtimeBusy) void refreshRuntimes()
@@ -563,6 +565,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'apply-best-preset':
       applyBestPreset()
+      break
+    case 'dlss5-toggle':
+      await toggleDlss5(triggerBtn?.dataset.enable === 'true', drawSettingsTabContent)
       break
     case 'install-dlss-fg':
       await installRuntimeIds(dlssFgStackState().missingIds)

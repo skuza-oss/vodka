@@ -526,6 +526,28 @@ fn coalesce_spans_into<W: SmallEntry>(
     max_total_gap: u64,
     out: &mut Vec<CoalescedBlock>,
 ) {
+    coalesce_spans_into_with(
+        writes,
+        heap_start,
+        cards_own,
+        max_gap,
+        max_span,
+        max_total_gap,
+        |_, _| false,
+        out,
+    );
+}
+
+fn coalesce_spans_into_with<W: SmallEntry>(
+    writes: &mut [W],
+    heap_start: usize,
+    cards_own: &[(usize, usize)],
+    max_gap: u64,
+    max_span: u64,
+    max_total_gap: u64,
+    gap_blocked: impl Fn(u64, u64) -> bool,
+    out: &mut Vec<CoalescedBlock>,
+) {
     out.clear();
     if writes.is_empty() {
         return;
@@ -562,7 +584,7 @@ fn coalesce_spans_into<W: SmallEntry>(
                 {
                     let gap_from = heap_start.saturating_add(last.end as usize);
                     let gap_to = heap_start.saturating_add(w_at as usize);
-                    if !intersects_sorted(gap_from, gap_to, cards_own) {
+                    if !intersects_sorted(gap_from, gap_to, cards_own) && !gap_blocked(last.end, w_at) {
                         bridged_gap_total += gap;
                         last.end = w_end;
                         last.count += 1;
@@ -1048,13 +1070,15 @@ impl Feed {
         let max_gap = if self.cards_own.is_empty() || check_active { 0 } else { coalesce_gap() };
         let mut writes = std::mem::take(&mut self.pending_small);
         let mut blocks = std::mem::take(&mut self.coalesced_blocks);
-        coalesce_spans_into(
+        let direct_on = self.direct != 0;
+        coalesce_spans_into_with(
             &mut writes,
             heap_start,
             &self.cards_own,
             max_gap,
             MAX_SPAN_BYTES,
             MAX_BRIDGED_GAP_BYTES,
+            |gap_lo, gap_hi| direct_on && direct::has_pending_direct(gap_lo as usize, gap_hi as usize),
             &mut blocks,
         );
         for block in &blocks {
@@ -1192,6 +1216,12 @@ impl Feed {
                 scratch_off: scratch_off as u32,
                 len: byte_len as u32,
             });
+            // Mark stripes pending immediately so `put_direct` sees buffered
+            // older writes in O(1) via `direct::may` without scanning
+            // `pending_small` or flushing prematurely.
+            if self.direct != 0 {
+                direct::queued(at as usize, (at + byte_len as u64) as usize);
+            }
             if self.pending_small.len() == 1 {
                 QUEUED.store(true, Ordering::Release);
             }

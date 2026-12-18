@@ -414,6 +414,18 @@ pub(crate) fn policy() -> &'static HostPolicy {
     HOST.get().unwrap_or_else(|| &UNSELECTED)
 }
 
+/// An NVIDIA card with multi frame generation of its own (Blackwell, RTX 50, and later:
+/// device IDs from 0x2B00), for `streamline.rs`'s MFG Unlocker skip (PR #986).
+pub(crate) fn native_mfg_device(vendor: u32, device: u32) -> Option<u32> {
+    (Vendor::from(vendor) == Vendor::Nvidia && device >= 0x2B00).then_some(device)
+}
+
+/// Whether `LARP_PLACED_RT=1` may place render targets in exact-sized private heaps:
+/// NVIDIA cards only (`resource.rs`, #989, #1533).
+pub(crate) fn may_place_render_targets() -> bool {
+    policy().vendor == Vendor::Nvidia
+}
+
 /// Before any worker, heap probe or cache key (vodka-rdna 830c64b, 48f5910).
 pub(crate) fn init(
     vendor_id: u32,
@@ -1126,9 +1138,14 @@ mod tests {
         use std::{fs, path::Path};
         // Each exact exception can occur only once.
         let mut exceptions = vec![
+            // 0.8.0 ports: PR #1066 (descriptor/host.rs), PR #1162 (bitcode/opt.rs).
+            ("shader/emit/bitcode/opt.rs", "if passes & FACTS != 0 && crate::emit::lower::host_is_amd() {"),
+            ("descriptor/host.rs", "if buffer.NumElements == 0 && inside && crate::host::on_wine() {"),
+            ("descriptor/host.rs", "let round_down = element > 0 && grid.is_none() && crate::host::on_wine();"),
             // Exact existing selector reads and publication sites.
             ("host.rs", "crate::vendor::driver_labels(vendor, version)"),
             ("aftermath.rs", "if crate::host::on_wine() {"),
+            ("cardmem.rs", "crate::host::on_wine()"),
             (
                 "allocators.rs",
                 "let after = retirement_limit(asked.as_deref(), crate::host::on_wine());",
@@ -1168,6 +1185,9 @@ mod tests {
             ("host.rs", "let wine = on_wine();"),
             ("nvprofile.rs", "if crate::host::on_wine() {"),
             ("pipeline/blobs.rs", "if !crate::host::on_wine() {"),
+            // Blob folders per adapter and driver (PR 1057): Wine keeps vkd3d-proton's folders.
+            ("pipeline/blobs.rs", "if crate::host::on_wine() {"),
+            ("pipeline/blobs.rs", "if crate::host::on_wine() {"),
             (
                 "pipeline/blobs.rs",
                 "if DIR.get().is_none() || !crate::host::on_wine() {",

@@ -271,7 +271,7 @@ mod tests {
             hub.poll_with_gameplay(&mut auto, &mut reports, gameplay);
             match &hub.state().slots[PAD].history.back().unwrap().value {
                 Value::Pad(pad) => *pad,
-                Value::Keys(_) => unreachable!(),
+                Value::Keys(_) | Value::Mouse(_) => unreachable!(),
             }
         };
         assert_eq!(read(|| unreachable!()), PUSHED, "the defaults change nothing");

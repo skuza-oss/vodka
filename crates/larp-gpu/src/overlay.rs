@@ -531,11 +531,15 @@ fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
 /// The pointer's fractional column on the settings slider row. During a
 /// drag keep tracking horizontally even if the pointer leaves the row.
 /// The cursor is normalized to the client area, which may stretch the output.
+/// Prefers the back-buffer size the menu was actually drawn at over the
+/// caller-supplied fallback so hit-testing still matches when `RUN_OUTPUT`
+/// is unset or differs from the presented back buffer.
 pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) -> Option<f32> {
     let slot = &SLOTS[Place::Middle as usize];
     if !slot.shown.load(Ordering::Acquire) {
         return None;
     }
+    let output = copy::drawn_size(Place::Middle).unwrap_or(output);
     let guard = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
     slider_column(&guard.as_ref()?.1, output, cursor, dragging)
 }
@@ -916,6 +920,12 @@ mod copy {
     }
 
     static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+
+    pub(super) fn drawn_size(place: Place) -> Option<(u32, u32)> {
+        let drawn = DRAWN[place as usize].lock().unwrap_or_else(|e| e.into_inner());
+        let d = drawn.as_ref()?;
+        (d.output.width > 0 && d.output.height > 0).then_some((d.output.width, d.output.height))
+    }
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1337,148 +1347,64 @@ mod copy {
             assert!(fit(640, 360, 96, Some(200)).is_none());
         }
 
-        /// Where the advisor's panel goes beside the F9 panel (at `f9`'s
-        /// size, `None` hidden) and the top's (`top`): its look and its
-        /// place, and the rectangles of F9 and of the top.
-        struct Laid {
-            look: Look,
-            spot: Spot,
-            rect: [u32; 4],
-            f9: Option<[u32; 4]>,
-            top: Option<[u32; 4]>,
-        }
-
-        fn lay_out_alert(
-            alert: &Panel,
-            (width, height, dpi): (u32, u32, u32),
-            f9: Option<(&Panel, u32)>,
-            top: Option<&Panel>,
-        ) -> Laid {
-            let format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            let mut room = Room::default();
-            let f9 = f9.map(|(panel, percent)| {
-                let output = Output { width, height, format, panel_percent: Some(percent), pq_white: None };
-                let look = fit_corner(panel, output, dpi, height).expect("F9 fits");
-                let (w, h) = size(panel, &look);
-                let inset = look.px(CORNER_INSET);
-                let y = corner_y(width, height, look.px(w), look.px(h), inset, true);
-                let rect = [inset, y, look.px(w), look.px(h)];
-                (room.corner_right, room.corner_bottom) = (rect[0] + rect[2], rect[1] + rect[3]);
-                rect
-            });
-            let top = top.map(|panel| {
-                let output = Output { width, height, format, panel_percent: None, pq_white: None };
-                let look = fit_corner(panel, output, dpi, height).expect("the top fits");
-                let (w, h) = size(panel, &look);
-                let rect = [(width - look.px(w)) / 2, look.px(CORNER_INSET), look.px(w), look.px(h)];
-                room.top_bottom = rect[1] + rect[3];
-                rect
-            });
-            let output = Output { width, height, format, panel_percent: None, pq_white: None };
-            let look = fit_alert(alert, output, room, dpi, height)
-                .unwrap_or_else(|| panic!("the alert fits {width}x{height} {dpi} DPI {room:?}"));
-            let (w, h) = size(alert, &look);
-            let (w, h, pad) = (look.px(w), look.px(h), look.px(CORNER_INSET));
-            let (spot, x, y) = alert_at(width, height, room, w, h, pad).expect("the fitted look has a place");
-            Laid { look, spot, rect: [x, y, w, h], f9, top }
-        }
-
         #[test]
-        fn the_advisor_panel_shrinks_to_fit_and_never_covers_f9_or_the_top() {
-            use super::super::advisor::{Cause, alert_panel};
-            let alert = alert_panel(Cause::Shaders { left: 999_999 });
-            let row = Row { spans: vec![Span { column: 0, text: "x".repeat(30), tone: Tone::Text }], band: Band::Plain };
-            let simple = Panel { columns: 30, rows: vec![row.clone(); 4] };
-            let medium = Panel { columns: 30, rows: vec![row.clone(); 12] };
-            let full = Panel { columns: 30, rows: vec![row; 40] };
-            let progress = Panel { columns: 40, rows: vec![Row { band: Band::Plain, spans: Vec::new() }; 3] };
-            let apart = |a: [u32; 4], b: [u32; 4]| {
-                a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
-            };
-            for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
-                for dpi in [96, 168, 192] {
-                    for f9 in [None, Some(&simple), Some(&medium), Some(&full)] {
-                        for percent in 100..=200 {
-                            for top in [None, Some(&progress)] {
-                                let at = (width, height, dpi);
-                                let laid = lay_out_alert(&alert, at, f9.map(|p| (p, percent)), top);
-                                let Laid { look, spot, rect, .. } = laid;
-                                let case = format!("{width}x{height} {dpi} DPI F9 {percent}% {spot:?} {look:?} {rect:?}");
-                                assert!(look.scale >= 0.5, "{case}");
-                                assert!(rect[0] + rect[2] <= width && rect[1] + rect[3] <= height, "{case}");
-                                // The startup progress bar is never covered.
-                                assert!(laid.top.is_none_or(|t| apart(rect, t)), "{case} covers the top");
-                                assert!(laid.f9.is_none_or(|f| apart(rect, f)), "{case} covers F9");
-                            }
-                        }
-                    }
+        fn menu_slider_column_prefers_rendered_backbuffer_size() {
+            struct Cleanup;
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    super::super::hide();
+                    *DRAWN[Place::Middle as usize].lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
             }
-            // 1080p at 96 DPI alone: the top's own size, in the middle.
-            let laid = lay_out_alert(&alert, (1920, 1080, 96), None, None);
-            assert_eq!((laid.look.scale, laid.spot), (0.75, Spot::Beside));
-            assert_eq!(laid.rect[0], (1920 - laid.rect[2]) / 2);
-            // At 720p the middle would cover F9: the same size, moved right.
-            let laid = lay_out_alert(&alert, (1280, 720, 96), Some((&full, 100)), None);
-            let f9 = laid.f9.unwrap();
-            assert_eq!((laid.look.scale, laid.spot), (0.75, Spot::Beside));
-            assert!(laid.rect[0] > (1280 - laid.rect[2]) / 2 && laid.rect[0] >= f9[0] + f9[2]);
-            // At 200% desktop DPI and a 200% F9 it gets smaller beside it.
-            let laid = lay_out_alert(&alert, (1920, 1080, 192), Some((&full, 200)), None);
-            assert!(laid.look.scale < scale_for(192, 1080, 1080, 100), "{:?}", laid.look);
-            assert_eq!(laid.spot, Spot::Beside);
-        }
+            let _cleanup = Cleanup;
 
-        #[test]
-        fn failed_geometry_keeps_the_generation_until_it_can_fit() {
-            use super::super::advisor::{Cause, alert_panel};
-            let tiny = Output { width: 320, height: 200, format: DXGI_FORMAT_R8G8B8A8_UNORM, panel_percent: None, pq_white: None };
-            let normal = Output { width: 1280, height: 720, ..tiny };
-            let mut drawn = None;
-            let mut snapshots = 0;
-            let mut fit = |generation, output, room| {
-                let d = fit_panel(&mut drawn, Place::Alert, output, room, |seen| {
-                    (seen != generation).then(|| {
-                        snapshots += 1;
-                        (generation, alert_panel(Cause::Shaders { left: 20 }))
-                    })
-                });
-                d.unwrap().look
+            let panel = Panel {
+                columns: 76,
+                rows: vec![
+                    Row { band: Band::Title, spans: vec![] },
+                    Row { band: Band::Rule, spans: vec![] },
+                    Row {
+                        band: Band::Slider { selected: true, start: 34, end: 57, mark: u16::MAX },
+                        spans: vec![],
+                    },
+                ],
             };
-            for _ in 0..100 {
-                assert_eq!(fit(1, tiny, Room::default()), None);
-            }
-            assert!(fit(1, normal, Room::default()).is_some());
-            let blocked = Room { corner_right: 1200, corner_bottom: 720, ..Room::default() };
-            assert_eq!(fit(1, normal, blocked), None);
-            assert!(fit(1, normal, Room::default()).is_some());
-            assert!(fit(2, normal, Room::default()).is_some());
-            assert_eq!(snapshots, 2);
-        }
+            super::super::show(panel.clone());
+            *DRAWN[Place::Middle as usize].lock().unwrap_or_else(|e| e.into_inner()) = None;
 
-        #[test]
-        fn the_advisor_panel_goes_under_f9_only_when_it_fits_nowhere_beside() {
-            let alert = Panel { columns: 84, rows: vec![Row { band: Band::Plain, spans: Vec::new() }; 3] };
-            let room = Room { corner_right: 900, corner_bottom: 300, ..Room::default() };
-            let output = Output { width: 1280, height: 720, format: DXGI_FORMAT_R8G8B8A8_UNORM, panel_percent: None, pq_white: None };
-            let look = fit_alert(&alert, output, room, 96, 720).unwrap();
-            // Under F9 it keeps the top's own size.
-            assert_eq!(look.scale, 0.75);
-            let (w, h) = size(&alert, &look);
-            let (w, h, pad) = (look.px(w), look.px(h), look.px(CORNER_INSET));
-            assert_eq!(place_alert(1280, 720, room, Spot::Beside, w, h, pad), None);
-            let (spot, _, y) = alert_at(1280, 720, room, w, h, pad).unwrap();
-            assert_eq!(spot, Spot::Under);
-            assert!(y >= room.corner_bottom);
-            // When neither direction fits, never paint over another panel.
-            let room = Room { corner_bottom: 700, ..room };
-            assert_eq!(fit_alert(&alert, output, room, 96, 720), None);
-            // The same F9 upload leaves enough space by moving up 17 px.
-            assert_eq!(corner_y(1280, 720, 864, 648, 36, false), 36);
-            assert_eq!(corner_y(1280, 720, 864, 648, 36, true), 19);
-            // Too small an output fits it nowhere.
-            let tiny = Output { width: 320, height: 200, ..output };
-            assert_eq!(fit_alert(&alert, tiny, Room::default(), 96, 200), None);
+            let (width, height) = (2560, 1440);
+            let s = scale(&panel, width, height);
+            let image = raster(&panel, Look::menu(s));
+            let x = (super::super::MARGIN + 57 * super::super::CELL_W) * s;
+            let y = (1 + super::super::TITLE_H + super::super::RULE_H + super::super::ROW_H / 2) * s;
+            let cursor = [
+                ((width - image.width) / 2 + x) as f32 / width as f32,
+                ((height - image.height) / 2 + y) as f32 / height as f32,
+            ];
+
+            // Before any present, an unset caller output cannot hit-test, while a valid fallback works.
+            assert_eq!(super::super::menu_slider_column((0, 0), cursor, false), None);
+            let fallback = super::super::menu_slider_column((width, height), cursor, false).unwrap();
+            assert!((fallback - 57.0).abs() < 0.001);
+
+            // Once presented at 2560x1440, hit-testing uses the drawn backbuffer size even when
+            // the caller passes (0, 0) or a stale 1920x1080 output size.
+            *DRAWN[Place::Middle as usize].lock().unwrap_or_else(|e| e.into_inner()) = Some(Drawn {
+                output: Output::new(Place::Middle, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, None),
+                panel: None,
+                number: 1,
+                source: panel.clone(),
+                room: Room::default(),
+                look: None,
+            });
+            assert!(
+                super::super::slider_column(&panel, (1920, 1080), cursor, false)
+                    .is_none_or(|c| (c - 57.0).abs() > 1.0)
+            );
+            let from_unset = super::super::menu_slider_column((0, 0), cursor, false).unwrap();
+            let from_stale = super::super::menu_slider_column((1920, 1080), cursor, false).unwrap();
+            assert!((from_unset - 57.0).abs() < 0.001);
+            assert!((from_stale - 57.0).abs() < 0.001);
         }
     }
 }

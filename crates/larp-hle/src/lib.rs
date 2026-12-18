@@ -12,6 +12,7 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 pub mod firstperson;
+mod kbm_dump;
 mod host;
 pub mod modules;
 pub mod mouselook;
@@ -60,6 +61,7 @@ pub use larp_gpu::pieces;
 pub use larp_gpu::streamed;
 pub use larp_gpu::tablefill;
 pub use larp_gpu::texevents;
+pub use larp_gpu::texjobs;
 pub use larp_gpu::fence::wait_on_address;
 pub use larp_gpu::list::thin_drain;
 pub use larp_gpu::wcheap;

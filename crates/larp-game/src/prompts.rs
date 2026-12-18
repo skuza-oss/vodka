@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_core::pad::{
     PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
@@ -382,6 +382,74 @@ impl KeyCapLayout {
     }
 }
 
+/// Which face button a prompt on screen pictures, from the icon lookups:
+/// each live icon looks up [`LOOK_PROBE`] every frame while it is shown,
+/// and the title looks up an icon's class as it builds a prompt. The face
+/// button is the last face icon (A, B, X, Y) looked up since the probe
+/// last fell quiet; it counts while the probe keeps running.
+pub mod shown {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    use larp_core::pad::PadControl;
+
+    /// The probe counts as running while its last lookup is this recent:
+    /// a frame at 30 fps is 33 ms, a hitch a few frames more.
+    pub(crate) const LIVE_GAP_US: u64 = 300_000;
+
+    /// The last probe lookup (µs on [`now_us`]'s clock, 0 = none) and the
+    /// face icon number of the current run (0 = none).
+    static PROBE_US: AtomicU64 = AtomicU64::new(0);
+    static FACE: AtomicU64 = AtomicU64::new(0);
+
+    fn now_us() -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        u64::try_from(START.get_or_init(Instant::now).elapsed().as_micros()).unwrap_or(u64::MAX).max(1)
+    }
+
+    pub(crate) fn alive(probe_us: u64, now: u64) -> bool {
+        probe_us != 0 && now.saturating_sub(probe_us) < LIVE_GAP_US
+    }
+
+    /// The face icon of the run after icon `number` is looked up at `now`:
+    /// a lookup while the probe is quiet starts a new run.
+    pub(crate) fn face_after(probe_us: u64, face: u64, number: u32, now: u64) -> u64 {
+        let face = if alive(probe_us, now) { face } else { 0 };
+        if (30..=33).contains(&number) { u64::from(number) } else { face }
+    }
+
+    pub(crate) fn control(face: u64) -> Option<PadControl> {
+        match face {
+            30 => Some(PadControl::A),
+            31 => Some(PadControl::B),
+            32 => Some(PadControl::X),
+            33 => Some(PadControl::Y),
+            _ => None,
+        }
+    }
+
+    /// Called by the lookup hook for the probe.
+    pub(crate) fn note_probe() {
+        PROBE_US.store(now_us(), Ordering::Release);
+    }
+
+    /// Called by the lookup hook for icon class `number`.
+    pub(crate) fn note_icon(number: u32) {
+        let now = now_us();
+        let face = face_after(PROBE_US.load(Ordering::Acquire), FACE.load(Ordering::Acquire), number, now);
+        FACE.store(face, Ordering::Release);
+    }
+
+    /// The face button a prompt on screen pictures now, if any.
+    pub fn face_prompt() -> Option<PadControl> {
+        if !alive(PROBE_US.load(Ordering::Acquire), now_us()) {
+            return None;
+        }
+        control(FACE.load(Ordering::Acquire))
+    }
+}
+
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
     labels_for(BOUND_KEYS.get().map(Vec::as_slice), controls)
 }
@@ -396,14 +464,18 @@ fn labels_for(
     controls: &[PadControl],
 ) -> Option<Vec<&'static str>> {
     if let Some(bound) = bound {
+        // A D-pad direction alone (D-Pad Right held: the character switch)
+        // shows a letter bound to it before its arrow key, which the menus'
+        // pairs (Left / Right together) keep.
+        let lone_pad = matches!(controls, [PadControl::Up | PadControl::Down | PadControl::Left | PadControl::Right]);
         let direct: Option<Vec<&'static str>> = controls
             .iter()
             .map(|&control| {
-                bound
-                    .iter()
-                    .filter(|(bound_to, _)| *bound_to == control)
-                    .flat_map(|(_, keys)| keys)
-                    .find_map(|&key| key_label(key))
+                let keys = || bound.iter().filter(|(bound_to, _)| *bound_to == control).flat_map(|(_, keys)| keys);
+                lone_pad
+                    .then(|| keys().filter(|&&key| !matches!(key, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN)).find_map(|&key| key_label(key)))
+                    .flatten()
+                    .or_else(|| keys().find_map(|&key| key_label(key)))
             })
             .collect();
         if direct.is_some() {
@@ -722,6 +794,88 @@ fn draw_key_caps(
         return Err(Refusal::NothingDrawn);
     }
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
+}
+
+/// The icon picturing D-pad Up and Down together.
+const ZOOM_ICON: u32 = 10;
+
+static WHEEL_ZOOM_ICON: AtomicBool = AtomicBool::new(false);
+
+/// Has the key caps show a mouse with up and down arrows for D-pad Up / Down,
+/// which the wheel presses while aiming. Called before the hook is placed.
+pub fn use_wheel_zoom_icon() {
+    WHEEL_ZOOM_ICON.store(true, Ordering::Relaxed);
+}
+
+/// `movie` with the zoom icon drawn as a mouse, when asked for; else, or when
+/// it cannot be drawn, `movie` itself.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows hook redraws the movie")
+)]
+pub(crate) fn with_zoom_icon(movie: Vec<u8>) -> Vec<u8> {
+    if !WHEEL_ZOOM_ICON.load(Ordering::Relaxed) {
+        return movie;
+    }
+    mouse_zoom_icon(&movie).unwrap_or(movie)
+}
+
+fn mouse_zoom_icon(movie: &[u8]) -> Option<Vec<u8>> {
+    let Icons { movie, icons } = read_icons(movie).ok()?;
+    let (_, shapes) = icons.iter().find(|&&(number, _)| number == ZOOM_ICON)?;
+    let [back, front, rest @ ..] = shapes.as_slice() else {
+        return None;
+    };
+    let mut bodies = vec![
+        gfx::shape(*back, WHITE, &[cap()])?,
+        gfx::shape(*front, BLACK, &mouse_with_arrows())?,
+    ];
+    for &shape in rest {
+        bodies.push(gfx::shape(shape, BLACK, &[])?);
+    }
+    movie.replace_shapes(&bodies)
+}
+
+/// A mouse outline with its wheel, and an up and a down triangle beside it.
+fn mouse_with_arrows() -> Vec<Contour> {
+    let point = |x, y| Point { x, y };
+    // Clockwise, or the other way round for a hole.
+    let rounded = |left: i32, top: i32, right: i32, bottom: i32, r: i32, hole: bool| {
+        // Each side's end, then the corner's control point and end.
+        let sides = [
+            (point(right - r, top), point(right, top), point(right, top + r)),
+            (point(right, bottom - r), point(right, bottom), point(right - r, bottom)),
+            (point(left + r, bottom), point(left, bottom), point(left, bottom - r)),
+            (point(left, top + r), point(left, top), point(left + r, top)),
+        ];
+        let start = point(left + r, top);
+        let edges = if hole {
+            let mut edges = Vec::new();
+            for (i, &(line, control, _)) in sides.iter().enumerate().rev() {
+                edges.push(Edge::Curve { control, to: line });
+                let to = if i == 0 { start } else { sides[i - 1].2 };
+                edges.push(Edge::Line(to));
+            }
+            edges
+        } else {
+            sides
+                .iter()
+                .flat_map(|&(line, control, to)| [Edge::Line(line), Edge::Curve { control, to }])
+                .collect()
+        };
+        Contour { start, edges }
+    };
+    let triangle = |a: Point, b: Point, c: Point| Contour {
+        start: a,
+        edges: vec![Edge::Line(b), Edge::Line(c), Edge::Line(a)],
+    };
+    vec![
+        rounded(240, 240, 740, 1040, 240, false),
+        rounded(320, 320, 660, 960, 170, true),
+        rounded(450, 380, 530, 580, 40, false),
+        triangle(point(940, 310), point(1080, 560), point(800, 560)),
+        triangle(point(940, 970), point(800, 720), point(1080, 720)),
+    ]
 }
 
 /// The start of the class name of each icon of the title's icon movie; the
@@ -1218,13 +1372,53 @@ pub(crate) mod fixtures {
 }
 
 #[cfg(test)]
+mod shown_tests {
+    use super::shown::{LIVE_GAP_US, alive, control, face_after};
+    use larp_core::pad::PadControl;
+
+    #[test]
+    fn the_face_prompt_is_the_last_face_icon_of_a_running_probe() {
+        // A pump prompt: X looked up as the probe starts (the 15:51:11 case).
+        let face = face_after(0, 0, 32, 1_000_000);
+        assert_eq!(control(face), Some(PadControl::X));
+        // The probe runs: X stays; a d-pad icon does not change it.
+        let probe = 1_000_100;
+        assert!(alive(probe, probe + 33_000));
+        assert_eq!(face_after(probe, face, 4, probe + 33_000), 32);
+        // A menu's A icon after it takes over.
+        assert_eq!(control(face_after(probe, face, 30, probe + 40_000)), Some(PadControl::A));
+        // The probe falls quiet: no prompt; the next run starts afresh.
+        assert!(!alive(probe, probe + LIVE_GAP_US));
+        assert_eq!(face_after(probe, face, 4, probe + 5_000_000), 0);
+        assert_eq!(control(0), None);
+        assert!(!alive(0, 10));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use larp_core::pad::{PadControl, VK_BACK, VK_RETURN, fallback_key};
+    use larp_core::pad::{PadControl, VK_BACK, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP, fallback_key};
     use larp_formats::gfx::{Contour, Edge, Point};
+
+    #[test]
+    fn the_zoom_icon_becomes_a_mouse_and_other_icons_stay() {
+        let original = icon_movie(&known_icons());
+
+        let redrawn = super::mouse_zoom_icon(&original).unwrap();
+
+        let zoom = 100 * u16::try_from(super::ZOOM_ICON).unwrap();
+        let changed: Vec<u16> = shape_bodies(&redrawn)
+            .into_iter()
+            .zip(shape_bodies(&original))
+            .filter(|(new, old)| new.1 != old.1)
+            .map(|(new, _)| new.0)
+            .collect();
+        assert_eq!(changed, [zoom, zoom + 1, zoom + 2]);
+    }
 
     use super::fixtures::{
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
@@ -1704,6 +1898,26 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::View]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    #[test]
+    fn a_lone_d_pad_direction_shows_its_letter_and_the_menu_pair_its_arrows() {
+        use super::labels_for;
+        let bound = vec![
+            (PadControl::Left, vec![VK_LEFT, b'X']),
+            (PadControl::Right, vec![VK_RIGHT, b'V']),
+            (PadControl::Up, vec![VK_UP]),
+        ];
+        // D-Pad Right held is the character switch (V), D-Pad Left the radio (X).
+        assert_eq!(labels_for(Some(&bound), &[PadControl::Right]), Some(vec!["V"]));
+        assert_eq!(labels_for(Some(&bound), &[PadControl::Left]), Some(vec!["X"]));
+        // Only an arrow bound: the arrow.
+        assert_eq!(labels_for(Some(&bound), &[PadControl::Up]), Some(vec!["\u{2191}"]));
+        // The menus' Left / Right pair keeps the arrows.
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::Left, PadControl::Right]),
+            Some(vec!["\u{2190}", "\u{2192}"])
+        );
     }
 
     fn line(x: i32, y: i32) -> Edge {

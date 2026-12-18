@@ -202,6 +202,7 @@ fn every_setter_moves_settings_and_generation() {
     change!(emit::set_host_rdna2(true));
     change!(emit::set_host_rx_9000(0x1002, 0x7550));
     change!(emit::set_host_nvidia(true));
+    change!(emit::set_ray_query_stub(true));
     change!(emit::set_view_heap_limit(999999));
     change!(emit::set_view_title_limit(606782));
     change!(emit::set_translator_facts(emit::TranslatorFacts {
@@ -341,6 +342,7 @@ use Class::*;
 // Count each declaration, including function-local caches and thread locals.
 // Classify by use, independently of whether a setting happens to be on today.
 const GLOBALS: &[(&str, &str, &str, Class)] = &[
+    ("emit/lower.rs", "fma_split", "ON", EnvCache("LARP_FMA_SPLIT")),
     ("emit/abi.rs", "unified", "ON", EnvCache("LARP_UNIFIED_ABI_PLANNER")),
     (
         "emit/abi.rs",
@@ -535,6 +537,9 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "module", "HOST_NVIDIA", Setting("nvidia")),
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),
+    // GTX 16 ray-query stubs (0.8.0): the switch and the programs whose stubs hit.
+    ("emit/lower.rs", "module", "RAY_QUERY_STUB", Setting("ray_query_stub")),
+    ("emit/lower.rs", "ray_query_stub_hit_list", "LIST", Setting("ray_query_stub")),
     ("emit/lower.rs", "host_float_bits", "ASKED", EnvCache("LARP_HOST_FLOAT")),
     ("emit/lower.rs", "tls", "NEEDS", ThreadScope),
     ("emit/lower.rs", "tls", "CONSOLE_BRANCHES", ThreadScope),
@@ -681,6 +686,7 @@ fn classified(path: &str, name: &str) -> bool {
         || matches!(
             (path, name),
             ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
+                | ("emit/lower.rs", "LARP_RT_STUB_HIT")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))
@@ -750,6 +756,7 @@ fn globals_are_registered() {
         "set_host_nvidia",
         "set_host_amd",
         "set_host_rdna2",
+        "set_ray_query_stub",
         "set_host_max_wave",
         "set_host_rx_9000",
         "set_view_heap_limit",

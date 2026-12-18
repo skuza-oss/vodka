@@ -107,6 +107,10 @@ pub struct EffectiveSettings {
     pub switches: Vec<(&'static str, Option<OsString>)>,
     pub later: Vec<(&'static str, OsString)>,
     pub profile_file: Option<[u8; 32]>,
+    /// The ray-query stubs (`set_ray_query_stub`) and the programs whose stubs hit: they
+    /// change what the listed programs translate to. Encoded only when on, so the default
+    /// keys match the shipped profiles.
+    pub ray_query_stub: Option<Vec<u64>>,
 }
 
 pub fn effective_settings() -> EffectiveSettings {
@@ -146,6 +150,7 @@ pub fn effective_settings() -> EffectiveSettings {
                 .filter_map(|&name| std::env::var_os(name).map(|v| (name, v)))
                 .collect(),
             profile_file: by_hash::profile_file_digest(),
+            ray_query_stub: lower::ray_query_stub().then(|| lower::ray_query_stub_hit_list().to_vec()),
         };
         if generation == settings_generation() {
             return s;
@@ -192,6 +197,7 @@ impl EffectiveSettings {
             switches,
             later,
             profile_file,
+            ray_query_stub,
         } = self;
         let TranslatorFacts {
             wine,
@@ -253,6 +259,13 @@ impl EffectiveSettings {
         out.push(u8::from(profile_file.is_some()));
         if let Some(hash) = profile_file {
             out.extend(hash)
+        }
+        if let Some(hits) = ray_query_stub {
+            out.extend(b"rq-stub");
+            out.extend((hits.len() as u64).to_le_bytes());
+            for h in hits {
+                out.extend(h.to_le_bytes())
+            }
         }
         out
     }

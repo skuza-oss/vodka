@@ -53,6 +53,9 @@ class LauncherState {
   dismissedVersion = ''
   packages: Package[] = []
   runtimesChecked = false
+  /** A DLSS 5 Swapper install beside vodka.exe (VODKA ships none of it). */
+  dlss5: { installed: boolean; enabled: boolean } | null = null
+  dlss5Busy = false
   runtimeRequest = 0
   settingsRequest = 0
   pendingPaths: Set<Promise<boolean>> | undefined

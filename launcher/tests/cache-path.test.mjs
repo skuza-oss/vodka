@@ -99,6 +99,18 @@ test('Open waits for validation, saving and readiness even when blur finishes be
   }
 })
 
+test('a settings redraw preserves the selected range and direction in an input', () => {
+  const s = fixture()
+  let restored
+  Object.assign(s.input, {
+    tagName: 'INPUT', selectionStart: 1, selectionEnd: 4, selectionDirection: 'backward',
+    setSelectionRange(...args) { restored = args },
+  })
+  s.document.activeElement = s.input
+  s.replaceContent({ contains: () => true }, '')
+  assert.deepEqual(restored, [1, 4, 'backward'])
+})
+
 test('a settings redraw restores Open focus and preserves a cache draft', async () => {
   const s = fixture()
   const host = { contains: () => true, set innerHTML(html) { this.html = html; s.document.activeElement = null } }

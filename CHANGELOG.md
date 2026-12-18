@@ -1,129 +1,105 @@
 # Changelog
 
-## 0.7.7 - Shareable profiles, Photo Mode PNGs and GPU-specific shader caching
+## 0.8.0
 
-**Upgrade from v0.7.6.** Keep the cache and allow one shader translation pass, pipeline preparation and a startup manifest refresh. VSH5 translations use new keys. Compatible driver PSO blobs remain reusable. With matching verified GPU profiles, future releases can keep unchanged shader outputs warm. Water replacements, pixel discard cleanup and Radeon translation changes can require new pipelines.
+Built on 0.7.7 (merged from upstream; where both had the same fix, upstream's version is kept when it is the more complete one) with the open community fixes below merged and reviewed. None of it has been checked in the running game.
 
-### Launcher, controls and captures
-- Create, rename, switch, import and export settings profiles. Preserve local paths and DLC choices across profiles. Add profile strings in 13 locales (@kenmadev [#521](https://github.com/skuza-oss/vodka/pull/521)). Clarify preparation, texture bias, decoration, streaming and VRAM guidance.
-- Log driver versions per adapter, query live Windows GPU scheduling status (@PowerGame2002 [#3192](https://github.com/skuza-oss/vodka/pull/3192)) and retry a reset update connection once before reading the body (@HombaGay420 [#2283](https://github.com/skuza-oss/vodka/pull/2283)).
-- Tune sensitivity and response curves for each stick (@60un [#2812](https://github.com/skuza-oss/vodka/pull/2812)), respect Windows button swapping (@Kal0s-design [#1994](https://github.com/skuza-oss/vodka/pull/1994)) and correct XMA quantization extension bounds and accumulation (@blurzzd [#1020](https://github.com/skuza-oss/vodka/pull/1020)).
-- Save full-resolution SDR PNGs from Photo Mode, including HDR10 conversion (@itzdaimy [#1756](https://github.com/skuza-oss/vodka/pull/1756)). Correct non-16:9 phone photo and thumbnail pitch (Aintor, [RDNA #118](https://github.com/VGLALALA/vodka-rdna/pull/118)).
+**Upgrading from 0.7.7:** shaders are prepared again once. This release changes the shader translator (FMA split, ray-query stubs), the pipeline keys and some replacement shaders, so upstream's zero-rebuild cache and shipped shader profiles do not carry over.
 
-### Translation, lighting and preparation
-- Unify host and translator policy and effective settings for preparation and Play. Add checked per-profile output digests adapted from ka1qux / Clancy. Skip nested output during discovery (@fantastic-candy [#3028](https://github.com/skuza-oss/vodka/pull/3028)), distinguish cache activity in the startup banner and journal interrupted offline and startup PSO work (issue [#3182](https://github.com/skuza-oss/vodka/issues/3182)).
-- Share water transmission code across the full grid and local-light tiles (@Elijah-J [#2585](https://github.com/skuza-oss/vodka/pull/2585)). Deduplicate pixel discards with identical conditions (@cesar51 [#2512](https://github.com/skuza-oss/vodka/pull/2512)). Retry over-budget root signatures one stage at a time where possible (@HombaGay420 [#2810](https://github.com/skuza-oss/vodka/pull/2810)). Extend coverage for the existing sun-tile guard (@ripsnortntear [#2571](https://github.com/skuza-oss/vodka/pull/2571)).
-- Mask Wave32 pixel lane IDs on wider waves (popgirl993 via @LiquidChrist [#2573](https://github.com/skuza-oss/vodka/pull/2573)). Narrow the tinted-glass exception (@LiquidChrist [#1928](https://github.com/skuza-oss/vodka/pull/1928), EdouardSence [RDNA #87](https://github.com/VGLALALA/vodka-rdna/pull/87)). Skip empty joins by default on native AMD (Aintor / cool_fox, [RDNA #164](https://github.com/VGLALALA/vodka-rdna/pull/164)). Keep loop-exit and first-lane experiments opt-in (Aintor's [RDNA #159](https://github.com/VGLALALA/vodka-rdna/pull/159) proposal and cool_fox).
-- Keep native rendering within stock host buffer budgets (@hodenbaer [#2451](https://github.com/skuza-oss/vodka/pull/2451)). Make lighting and Phase 11 splitting opt-in as a reflection mitigation (@HombaGay420 [#2751](https://github.com/skuza-oss/vodka/pull/2751), reports [#2696](https://github.com/skuza-oss/vodka/issues/2696) and [#2862](https://github.com/skuza-oss/vodka/issues/2862)). Add an optional fixed instance-list guard (@sanleesam [#3217](https://github.com/skuza-oss/vodka/pull/3217), report [#2700](https://github.com/skuza-oss/vodka/issues/2700)).
+Merging 0.7.3, where both changed the same thing:
+- Storage workers stay level with the list translators by default (#1194; `LARP_DSTORAGE_PRIORITY=normal` opts out, and 0.7.3's `match` still works), inside 0.7.3's burst workers.
+- List translators use 0.7.3's demand priority, except that CPUs with 8 or fewer logical processors stay at normal (#1007). The multi-CCD core split is unchanged.
+- Streaming pressure uses 0.7.3's card floor, which goes to level 4 past the budget (#1905). Under Wine, a card about to be full still raises it four times as fast.
+- Frame-rate texture limits (#1296) and 0.7.3's opt-in `LARP_ADAPTIVE_MIP_LIMITS=1` are both kept.
+- The Standard-layout reload fix from 0.7.3 works together with the last-route memory (#1304, #1403).
+- 0.7.3's ray-tracing build barriers replace the #1330 batch-split reuse.
+- The DLSS 5 Swapper toggle sits next to 0.7.3's built-in DLSS 5 Neural Rendering in Settings → Upscaling. They are separate options.
 
-### GPU memory, pacing and stability
-- Compact eligible prebuilt BLAS on native NVIDIA by default (ka1qux / Clancy), including eligible leased non-updatable compactable title BLAS spills. Track RT memory and use dedicated 4 MiB RT slabs. Release stale RT tables and streamline geometry retirement (@fantastic-candy [#2892](https://github.com/skuza-oss/vodka/pull/2892), [#2844](https://github.com/skuza-oss/vodka/pull/2844)). Retire late alias views (@hodenbaer [#1532](https://github.com/skuza-oss/vodka/pull/1532)).
-- Replace bump-only 16 MiB copy slabs with slot-reusing 4 MiB producer-segregated slabs (`LARP_COPY_SLAB_REUSE`), GPU zero-fill on reuse, fence-retired freed slots, and dynamic per-bin `Bind` spare caps (`32 MiB` on tight cards) with two-window cold trimming. Isolate 16 MiB `CardGeometryTiles` heaps and 32 MiB small card heaps, unmap over-budget sparse tiles at 0.5 s, add elastic pager shrink ([#3521](https://github.com/skuza-oss/vodka/pull/3521)) and bounded pager refusal backoff, and allow opt-in AMD tiled aliasing (`LARP_ALIAS_SHARE=1`).
-- Keep owned resources alive through delayed barriers and release recordings outside locks. Saturate subresource ends and validate cube ranges (mynzjerko and MrEikka / jaxe via ByBogdy). Reclaim descriptor snapshots and staging slots (@fantastic-candy [#2886](https://github.com/skuza-oss/vodka/pull/2886), [#2855](https://github.com/skuza-oss/vodka/pull/2855)).
-- Use absolute frame-cap deadlines, fence frame-generation inputs, defer retirement after disabling FG (@fantastic-candy [#2918](https://github.com/skuza-oss/vodka/pull/2918)), recover XeSS, XeFG and Reflex state, and fence Frame Warp timing. Guard Neural Rendering sessions, GPU headroom and direct mode (report [#3123](https://github.com/skuza-oss/vodka/issues/3123)).
-- Collect device-removal details without blocking a failed signal path (@HombaGay420 [#2752](https://github.com/skuza-oss/vodka/pull/2752)). Harden heap-corruption logging, spatial audio fallback and controller diagnostics.
+Merging 0.7.4 to 0.7.7, where both changed the same thing:
+- Upstream took these fixes from this branch, so its versions are used: the XMA quant-step fix (#1020), the secondary sampler mip bias (#1099), Frame Warp in F10, and the compaction threshold (#1008).
+- Translator threads use 0.7.6's cap of 8 (#1896 driving stalls) instead of #1035's 12. Our multi-CCD core split is kept.
+- Pager: 0.7.7's elastic budget holds at its ceiling instead of our `may_rise` step.
+- Heap feed: 0.7.7's flush-first `put_direct` replaces the #1209 O(1) check; the #1209 gap guard is kept.
+- XeLL pacing before the game tick (#1011) is rebuilt on 0.7.7's XeSS FG startup states.
+- DLSS keeps the spare feature across upscaler rebuilds (#962) alongside 0.7.7's idle SR release.
+- Pipeline blobs keep the no-copy read (#1321) with 0.7.7's disk-load counts.
+- `LARP_PIPELINE_SKIP_NEW_MS` (opt-in) works inside 0.7.7's `wait_until_ready`.
+- The ray-query stubs (GTX 16) are part of 0.7.7's translator key, appended only when they are on.
 
-### CPU, textures and storage
-- Optimize CPU draw, descriptor, command-list, upload and audio hot paths (Waves 1-3 + LLVM PGO release build): L1 `StagedMemo`, batched stripe table snapshots, `TransientTableCache`, `FlatBundleCache`, `BundleRecordCache`, static-only Root Signature 1.1 `Sent` invalidation, empty thin-list short-circuit, ordered mixed barrier coalescing, restored async-compute overlap, single-flush `CopyBatch` / `CardClock`, adaptive `sendprep` splitting, batched texture descriptor remakes, persistent plain-ZLIB DirectStorage decode store (8 GiB cap), AVX2+FMA DSP convolver/FFT, `larp-opus` AVX2 RTCD, and 64-bit XMA SIMD decoding.
-- Spread aligned texture reads across workers (ending3729 [RDNA #99](https://github.com/VGLALALA/vodka-rdna/pull/99)). Drain pending uploads in order (report [#2612](https://github.com/skuza-oss/vodka/issues/2612)), rotate texture checks and honor secondary sampler bias (@ilovetoscam [#1099](https://github.com/skuza-oss/vodka/pull/1099)). Reduce heap-range lock contention and cache per-list descriptor lookups.
-- Account for uploads during preparation, streamline fixed-size command recording and batch adjacent DirectStorage writes (@fantastic-candy [#3009](https://github.com/skuza-oss/vodka/pull/3009), [#2737](https://github.com/skuza-oss/vodka/pull/2737), [#2826](https://github.com/skuza-oss/vodka/pull/2826)). Group scans, evict decoded data outside locks, retry allocation and retain scratch across bursts. Skip empty XMem clears.
-- Trim idle bind and indirect buffers, reserve room on constrained cards and add optional copy slab bins (@likecrank-dotcom [#2008](https://github.com/skuza-oss/vodka/pull/2008)), CBV scratch reuse (@hodenbaer [#2469](https://github.com/skuza-oss/vodka/pull/2469)) and asynchronous command-list close.
+- Crashes: use-after-free in async calls, faults inside the crash handler, freed descriptor slots reused while the GPU still read them, an empty frame context pool (#1237), low address space at startup (#1198, #1353, #1374), diagnostics builds no longer bypass the persistent descriptor fast path (#794), and unresolved imports now named in the launcher (#1325).
+- NVIDIA rendering: ray-traced effects on GTX 16 cards without DXR 1.1, subtitles kept out of frame generation at 4K, a stalled DLSS-G picture now recovers, the secondary texture LOD bias is honoured, thick volume textures use the right layout, and non-pooled 2D RGBA/R10G10B10A2 render targets on NVIDIA can be placed in exact-sized private heaps. Opt-in: `LARP_PLACED_RT=1` (placed render targets, #989), `LARP_FG_WIRES=1` (fences in frame generation), `LARP_PIPELINE_SKIP_NEW_MS` (new-pipeline hitches), and a DLSS road speckle filter (#143).
+- Streaming & performance: texture request limits follow the frame rate (#952, #1041, #1042), storage workers run level with the translators (#1194), shader caches are kept apart per driver, the drawn-pipeline history is bounded, texture compaction backs off exponentially when relocations fail (#1468), deferred-list translators scale up to 12 threads on high-core CPUs (#1035), and XeLL frame pacing under XeSS FG now runs before the game tick (#1011).
+- Input: a mouse trigger no longer sticks (#1104, #1113), Space answers the gas station prompt in a car (#1010), the Settings FOV slider tracks the mouse correctly, and `LARP_DS_GENTLE_RUMBLE=1` removes the DualSense low-rumble 42% floor (#724).
+- Display & Launcher: added `2560x1080` (21:9) resolution support (#1482), added `fit_stretch` option in `uw-options.ini` to disable ultrawide laptop/console UI compression (#621), log lines show their own level (#1349), RTX 50 no longer asks for the MFG Unlocker (#1263), stale French shader-heap string removed (#1486), and updater, portable relaunch and save import fixes.
+- Build: two shaders compile on newer DXC (#1323).
+- Further fixes from reported issues: a `LARP_RT` set before starting the launcher now reaches the game (#1570); DualSense adaptive triggers keep working with Vibration & Haptics Strength at 0, which now mutes only vibration (#1691); `VehicleAutoCenter` applies to a controller when mouse and keyboard is off (#1751); Import saves asks before replacing the current saves (#1516); a DLSS mode change releases the old feature before making the new one instead of holding both in VRAM (#1656); and the shader compile memory throttle counts a System Managed pagefile's growth room, so it no longer sticks at 1-2 workers (#1657).
+- Aircraft: every pilot action now has its own default key and its own row in the launcher and F10: pitch W/S, roll A/D, yaw Q/E, throttle Shift/Ctrl, fire Space and left mouse, landing gear G. Throttle and fire were only reachable on the mouse buttons or as a side effect of yaw, and pitch showed as unbound. Fire's keys only count while piloting, so Space still picks a camera in Quick Navigation. Files that set pitch to Shift/Ctrl keep W/S as throttle.
+- Keyboard and mouse: `AutoPadLayout` now defaults to `0`, so keys are sent as bound, as up to 0.6.3, instead of following the in-game controller layout. That layout following repainted prompt keycaps and moved keys in prompts, brawls, conversations and cars (#1473, #1569, #1638, #1564, #1791, #1701, #1611). Set `AutoPadLayout = 1` in `bindings.ini` to follow the layout again.
+- Launcher: **Settings → Upscaling → DLSS 5** turns a DLSS 5 install beside `vodka.exe` on or off. VODKA does not include DLSS 5: bring your own DLSS 5 redistributable, installed with DLSS 5 Swapper (see the README).
+- `ISSUE_VERDICTS.md` lists a verdict for every open issue at the time.
 
-Thanks to VGLALALA (@ddxsuperman) for maintaining [vodka-rdna](https://github.com/VGLALALA/vodka-rdna) and sharing the texture, capture and shader work above.
+## Unreleased
 
-### RTX 3070 8 GB verification (Windows, driver 621.47, 6C/12T CPU)
-- **VIrage `vodka-gate` (`1080q-60`, Series S, indoor shadows + downtown + 180 km/h `fast-drive`, clean mod-free PGO binaries, `shader_misses=0`):**
-  - `jason-house`: **41.04 FPS** vs 38.58 FPS (**+6.4%**), 0 hitches >= 50 ms.
-  - `vice-city-downtown-1`: **40.34 FPS** vs 37.88 FPS (**+6.5%**), p99 **35.74 ms** vs 36.87 ms, 0 hitches >= 50 ms.
-  - `fast-drive` (180 km/h): **36.78 FPS** vs 32.55 FPS (**+13.0%**), p99 **42.88 ms** vs 59.20 ms (**-27.6%**), hitches >= 50 ms **10** vs 135 (**-92.6%**), hitches >= 100 ms **0** vs 6, worst frame **74.2 ms** vs 3,410.7 ms.
-  - VRAM: `card_mb` median **5,655 MB** vs 6,572 MB (**-917 MB**), `Copies` peak **746 MB** vs 1,194 MB (**-448 MB**), `RayTracing` peak **391 MB** vs 729 MB (**-338 MB**), `Bind` peak **136 MB** vs 232 MB (**-96 MB**), **0 VRAM pressure events** (`+438 MB` min headroom vs 11 pressure events / `-56 MB` in v0.7.6).
-- **Separate visual + MP4 video gate (`vodka-gate` + `vodka-rain-gate`, `shader_misses=0`):** Confirmed lit bathroom mirror reflections, clean open-water transmission (`#2585`), sharp highway signs (`#1099`), clean overcast rain reflections, and zero VRAM-full banner during downtown and fast-drive runs.
+### Shadows, water and speed (not confirmed in game)
+- Square and grainy blocks in ray-traced and sun shadows on NVIDIA (PR #1241, #1246, #1225; `LARP_FMA_SPLIT=0` restores the old multiply-adds).
+- Water reflections with global illumination at Ultra (PR #1285, #1224).
+- Less CPU work per frame and per cached pipeline (PR #1249, #1321, #1329, #1330, #1248); pipeline manifests kept per launch context (PR #1314).
+- 12 GB cards: one more step of streaming pressure past the budget (PR #1377, #1398). PR #1265 (shared alias pool copies on 12 GB cards) is left out: it brought back the shoreline fringe of #322.
 
-## 0.7.6 - Driving texture streaming & freeze fix, promoted-cache hardening, SMT/hybrid audio hardening, Auto Perf Alerts & stability fixes
+### Crashes and input (not confirmed in game)
+- A frame batch take with an empty context pool (PR #1428, #1237), Radeon low-memory startup assertion (PR #1376, #1198), save blob sizes (PR #1324), xmem and gfx error paths (PR #1393, #1397), sampler fallbacks (PR #1272).
+- Shift and Ctrl in the radio wheel while driving (PR #1435), input method off for the game window (PR #1440), `get-runtimes.ps1` on Windows PowerShell 5.1 (PR #1439).
 
-**Upgrading from v0.7.2, v0.7.3, v0.7.4, or v0.7.5?** Keep your existing shader cache. v0.7.6 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.
+### Keyboard and mouse
+- `AutoPadLayout = 0` in `bindings.ini` sends the keys as bound instead of following the title's controller layout on foot and in vehicles (#1202).
+- With a Sprint key in tap or hold-A mode, menu prompts such as Select show the A key again instead of the Sprint key, which does nothing there (#1137).
+- A mouse button whose release the window missed no longer stays held, such as a trigger stuck fully down (PR #1125, #1104, #1113). Thanks to Kal0s-design.
+- Map clicks that land between two polls are no longer lost; `LARP_MAP_CLICK=double` asks for a double click instead (PR #1031). Thanks to sulista88.
+- The map shows only its own cursor ring, without the Windows arrow on top of it (PR #1093). Thanks to jfmmm.
+- Closing the F10 menu can no longer leave the game without input for good: it waits for a release for two seconds at most, then gives the input back and logs what still read as held (#1078).
 
-### Driving texture streaming & freeze fix (`#1896`)
-- **Stop fast-driving freezes and late texture pop-in without disabling deferred lists:** Fix CPU oversubscription and priority starvation between `subrender`, `larp-list-*` translators, `pipeline::make`, and DirectStorage/mip/texevent streaming workers on 6C-12T CPUs (and eliminate `LARP_DEFER_LISTS=0` workarounds).
-  - Add Dekker-epoch priority inheritance in `pipeline::make` so requested pipelines run promptly without stranding compiler threads at elevated priority.
-  - Elevate `Rewriting` writers in `thin.rs`, demote excess and external-queue translators, add copy/compute queue fairness, and add an opt-in topology-gated streaming-pressure shedding mode (`LARP_THIN_STREAM_YIELD=1`, off by default after VIrage A/B testing showed default-off delivers +7.2% `fast-drive` FPS and -41% severe hitches without extra RT/Bind VRAM retention).
-  - Add urgent DirectStorage reader boost, bounded Win32 error 1450 retry, and decoded-cache reclamation under memory pressure. Thanks to [@Elijah-J](https://github.com/skuza-oss/vodka/pull/2619).
+### Ultrawide
+- The scaled HUD gets its own display layer even when the game has 4K saved as its resolution, aimed at the pixelated HUD at 3440x1440 (#1046).
 
-### CPU prep & frame-pacing overhaul (PIX-guided, zero shader rebuild)
-- **Non-blocking async logger (`logging.rs`, `crash.rs`, `threads.rs`):** Move log formatting and stderr/file writes off the frame submission thread onto a bounded background drainer (`LARP_SYNC_LOG=1` to revert), with clean shutdown flush hooks across title exits and lock-free file-first SEH crash draining so console/file I/O stalls no longer hitch gameplay.
-- **Bulk heap upload staging, pre-warmed query chunks & batched GPU detiling (`heapfeed.rs`, `query.rs`, `detile_gpu.rs`):** Stage sharded heap writes through a 256 KiB cached-RAM buffer into single contiguous write-combined copies, pool and reset D3D12 query chunks instead of creating/destroying resources mid-frame, and batch non-overlapping GPU detile dispatches with hoisted PSO/root-signature binding (`VODKA_BATCH_DETILE=0` kill-switch).
-- **Coalesced copy-queue batches & lower submit-thread overhead (`host.rs`, `sendprep.rs`):** Coalesce upload copy batches within each submission phase, expand per-list held/used texture tracking caches (`HELD_LATELY` 2-way 128-slot, `USED_LATELY` 32-slot), gate diagnostic-only `sendprep` post-checks, and keep deferred command-list close as default (`LARP_DEFER_CLOSE=0` for eager close).
-- **Faster promoted descriptor & raw SRV reuse (`draw.rs`, `descriptor/stage.rs`, `texevents.rs`):** Cache constant-record raw buffer SRVs with publication-aware placeholder retries, upgrade `PromotedStageCache` to 64 two-way MRU sets with live-prefix copies, and use inline `SmallVec` bundle cache keys to cut translator CPU overhead.
+### Graphics and stability
+- Shaders are translated again once after this update.
+- Radeon: keep direct sunlight where the AMD compiler miscompiles a negated branch (PR #1158), remove rectangular shading blocks (PR #1159) and black shadow patches from fast float math (PR #1157, `LARP_AMD_FAST_FP=1` turns it back on), and fix corrupted ped and animal ray-traced reflections (PR #1162). Thanks to VGLALALA and iceboerg00.
+- Linux/Proton: keep buffer views that do not line up with their element size instead of leaving them empty (PR #1066). Thanks to dfendr.
+- Keep the minimum LOD when cube maps are sampled with gradients (PR #1043). Thanks to TokyoMkt.
+- Skip the MFG Unlocker on RTX 50 cards, which have multi frame generation already (PR #986). Thanks to Yazan26.
+- Compact texture heaps before 8 GB cards reach their placement limit, leaving more video memory free while streaming (PR #1008). Thanks to Arkenoz.
+- Less repeated preparation: three placement and recording switches no longer discard the warm pipeline list (PR #1097), and streaming bursts merge asked page ranges once (PR #1019). Thanks to ilovetoscam and victorportel.
+- Keep the 40 FPS frame interval at boot and after display changes (PR #1073, #1023). Thanks to Anon0ne.
+- Radeon: in-place ray tracing structure updates keep the flags of the build they update (PR #1160). Thanks to VGLALALA.
+- FSR drops its history after a skipped or failed upscale instead of blending with stale frames (PR #1143). Thanks to ilovetoscam.
+- Changing only the data, cache or library folders no longer throws away the warm pipeline list (PR #304). Thanks to Kal0s-design.
+- A run killed while saving pipeline keys no longer corrupts the next key written (PR #1188). Thanks to Shweepsi.
+- `nvprofile` treats the driver's shader heap setting as a size and keeps a larger one; `nvprofile --mb` sets it (PR #1124). Thanks to SleekGeek-254.
+- Series S below native resolution: Focus no longer draws coloured blocks over the picture. Render targets the game discards and only reads are cleared to zero, as on the console (#1076; ported from larpcity/larp#4307 and #6026).
+- Launcher: a configured shader-replace folder that holds no shaders no longer drops the replacement shaders without a word; the folder next to vodka.exe is used and the console says so (#1077).
+- The log names the shaders being compiled when memory runs low while preparing shaders (#1079).
+- The replacement shaders read the ninth lighting tile column bit, matching the ultrawide rewrite for renders over 4096 pixels wide (shader part of PR #303).
+- Atmospheric fog no longer leaves rectangles of the previous sky while panning past a bright sky (#271).
+- Dual-source blending no longer fails pipeline creation (PR #1043, its pipeline half).
+- XMA audio quantisation extensions are read correctly (PR #1020).
+- Startup no longer crashes when the NVIDIA model cache is inaccessible (PR #979), and read-back submissions stay whole (PR #1048).
+- Fewer stalls on CPUs with 8 or fewer threads (PR #1052, #1007).
 
-### HDR picture settings
-- F10 now keeps core display, upscaling and performance settings on **Picture** and groups HDR, camera, screen effects, title render options and overlay settings on **HDR & FX**.
-- Adjust **HDR peak brightness** (`hdr_peak_brightness`, 400 to 4000 nits), **black level** (`hdr_black_level`, 0 to 100), **brightness** (`hdr_brightness`, 0 to 100) and **HUD brightness** (`hdr_paper_white`, 80 to 500 nits) in `settings.ini`, the launcher or **F10 → HDR & FX**. F10 changes apply immediately. The launcher includes all 13 translations and dims the sliders while HDR10 is off. Thanks to [@somacoder](https://github.com/skuza-oss/vodka/pull/1287) for the controls and startup refresh.
-- To address dim HDR at startup, the game receives a one-frame black level adjustment after the world starts drawing. Set `LARP_HDR_REFRESH=0` to disable it. The launcher clears inherited `LARP_HDR_PAPER_WHITE` values, so use the HUD brightness slider there.
-- Thanks to [@hodenbaer](https://github.com/skuza-oss/vodka/pull/1538) for keeping paper white out of the pipeline cache identity. We extended this to `LARP_HDR_MAX_NITS` and `LARP_HDR_REFRESH`. These controls require no shader or PSO rebuild.
+### Performance
+- Far textures are no longer thinned while the texture pool budget is still growing with memory free on the card (#962).
+- The DLSS feature is kept when the game rebuilds its upscaler at the same sizes, instead of being made again; the log records how long making one takes (#962).
 
-### Rendering, descriptor & GPU memory hardening
-- **Fix 8 GB VRAM spill when using DLSS Ray Reconstruction (`dlss.rs`, `overlay/advisor.rs`):** On GPUs under 10 GiB DXGI budget (or under 1 GiB free budget), automatically release the fallback DLSS Super Resolution feature after 3 seconds of steady Ray Reconstruction instead of keeping both SR and RR permanently resident after pause-menu or cutscene fallbacks (with a 15-second thrash backoff, plus `LARP_DLSS_KEEP_SR=1|0` override). Also log a neutral startup/alert `config_fit` line in the runtime log to make VRAM budget triage instant.
-- **Eliminate multi-second in-world NVIDIA DXCache freezes (`drivercache.rs`, `pipeline/make.rs`):** Warm-map and trim NVIDIA's driver shader cache at startup so the first uncached in-world pipeline no longer triggers a 4 to 12 second lazy DXCache mapping freeze during gameplay, wake the trimmer proactively, and bound in-world waits for uncached non-cull graphics pipelines while keeping startup and culling waits exact.
-- **Fix split-lighting striping, banding, Phase 11 RT flag leak, and LPT wait convoys (`#2784`):** Default split-lighting sync to `Past46`, restore Part A2's retail `dil` predicate without clobbering B/C's `rdi`, clear Phase 11 Part A's leaked `gctx+0x1237c` RT-active flag, and schedule lighting producers ahead of Part C in both 4-way and 3-way modes to fix striping and banding over lit surfaces and prevent LPT wait convoys (`#2676`, `#2704`, `#2747`; may also address missing sunlight/shadows reports `#2690`/`#2820`/`#2696`, pending confirmation). Thanks to [@lixonik](https://github.com/skuza-oss/vodka/pull/2784).
-- **Apply sun-tile unpromoted compute guard across all GPU vendors (`#2571`):** Remove the NVIDIA-only gate on the two 16x16 sun-tile compute shaders (`2f03a2df10503cef`, `9991e29feaa26e3e`) to address sun-tile black blocks on AMD and Intel GPUs (`#2516`, `#2436`, `#2206`) while leaving NVIDIA byte-identical (AMD and Intel translate those two compute shaders once on first launch). Thanks to [@ripsnortntear](https://github.com/skuza-oss/vodka/pull/2571).
-- **Series S default Quality upscaler mode:** Default Series S `Auto` upscaling to **Quality** (2/3 scale, giving exact `1280x720` internal rendering at `1920x1080`) across DLSS, FSR, and XeSS while keeping strict 16-pixel reflection-buffer alignment (`#807`), explicit Performance (`960x544`), Series X defaults (`1920x1088` at 4K), and native TAAU unchanged.
-- **Fix promoted-stage descriptor cache poisoning (`draw.rs`, `descriptor/host.rs`):** Never cache recoverable fallback placeholders, refused/gone views, or unready first-bind raw buffer SRVs in `table_srv_slot_cache` or `LARP_PROMOTED_STAGE_CACHE`, while keeping intentional descriptor-defined nulls fast. Synchronize dynamic descriptor accounting under the allocator lock, eliminate oversized bundle reservations, and add atomic peak-slot telemetry.
-- **Descriptor & memory stability fixes:** Return unused held descriptor slots on batch completion (thanks to [@Anon0ne](https://github.com/skuza-oss/vodka/pull/2453), [#2454](https://github.com/skuza-oss/vodka/pull/2454)), clear stale descriptor table entries safely on release (thanks to [@BUZZARDGTA](https://github.com/skuza-oss/vodka/pull/2414)), harden host lease/pool lifetime and zero-DXGI-budget pressure guards (thanks to [@Vikitore11](https://github.com/skuza-oss/vodka/pull/2329), [#2327](https://github.com/skuza-oss/vodka/pull/2327), and [@HombaGay420](https://github.com/skuza-oss/vodka/pull/2311)), and add opt-in Wine/RADV command-allocator retirement (`LARP_ALLOCATOR_RESETS`, off by default on Windows; thanks to [@DevilRange](https://github.com/skuza-oss/vodka/pull/2375)).
+### Latency
+- Reflex 2 Frame Warp (experimental, off by default) is now listed in the launcher and the F10 menu. It needs NVIDIA's nvngx_latewarp.dll, which VODKA does not ship, and does nothing while frame generation is on.
 
-### SMT & hybrid CPU audio hardening (`#416`)
-- **Keep audio workers off E-cores and EcoQoS throttling:** Bind `larp-apu-*`, `larp-dsp-*`, and `larp XMA decoder` threads to fast/P-cores (`LARP_AUDIO_CORES=fast|primary|all`), apply Windows EcoQoS opt-out to audio pools and title `TIME_CRITICAL` audio threads, and size `Pool::Dsp` by physical fast core count to reduce wakeup contention on 6P+8E and 8C/16T CPUs. Add opt-in `LARP_AUDIO_MMCSS=1` (off by default to prevent hybrid/6C priority inversion, while preserving existing XMA `LARP_AUDIO_PRIORITY` behavior).
-
-### Auto Perf Alerts (`F11`) & live `Limiter:` advisor
-- **Live bottleneck & memory alerts:** Add an on-screen `Perf Alerts` banner (`Auto`, `Always`, `Off` in F10 and the launcher across all 13 locales; press `F11` to dismiss) and a live `Limiter:` readout in F9/F10 showing whether FPS is capped, GPU-bound, CPU-bound, VRAM/RAM-constrained, or waiting on shader compilation. `Auto` only alerts on sustained real impairment and avoids overlapping F9/F10 panels. Adapted from [Darner](https://github.com/TrustNo1/Darner) (`04007a3`, GPL-3.0-or-later).
-
-### Reflex 2 Frame Warp, controls, launcher & regression guards
-- **Launcher VRAM fit guide, Experimental badges & 1-click Trim-to-fit (13 locales):** Add GPU architecture detection, a shared VRAM fit estimator aligned with the in-game advisor, subtle context-sensitive `Experimental` / `Heavy VRAM` row badges, a segmented `Approx. VRAM fit` bar in Graphics & Performance, an inline dismissible `Trim to fit` helper with 1-click `Undo` on the Play card (never blocks Play, never touches the FPS cap), and a neutral `Config fit:` triage line in copied launcher diagnostics.
-- **Reflex 2 Frame Warp (stays off by default):** Lazily initialize the unpadded NGX Latewarp backend only when needed, skip input sampling with zero cost when Frame Warp is off or blocked, and smooth right-stick jitter via pad-span velocity averaging and discontinuity guards. Thanks to [@tomk134](https://github.com/skuza-oss/vodka/pull/2629) ([#2633](https://github.com/skuza-oss/vodka/pull/2633)).
-- **Fix intermittent HUD scaling loss when Windows loads the game at high ASLR addresses (`#2830`):** Search executable stub memory below the game image as well as above it (with wrapped negative RVAs) so HUD scaling and page-pool stubs still attach when Windows maps the image near the top of user address space. Thanks to [@60un](https://github.com/skuza-oss/vodka/pull/2830).
-- **Launcher, crash diagnostics & community fixes:** Harden `shader-replace/` sidecar migration so custom/older packs are never mixed with mismatched sidecars (`#2623`), preserve primary same-child exception codes separately from terminal CRT abort codes in crash reports (`#2624`), and integrate community fixes for texevent worker sizing, spatial audio fallback, window state restore, MnK bindings, settings search, and DLSS 5 locale entries. Thanks to [@hodenbaer](https://github.com/skuza-oss/vodka/pull/2600) ([#2581](https://github.com/skuza-oss/vodka/pull/2581), [#2052](https://github.com/skuza-oss/vodka/pull/2052)), [@KelboLive](https://github.com/skuza-oss/vodka/pull/2625), [@BUZZARDGTA](https://github.com/skuza-oss/vodka/pull/2413), [@CHampppppppp](https://github.com/skuza-oss/vodka/pull/2608), and [@lenigmacedo](https://github.com/skuza-oss/vodka/pull/2520).
-- **Deterministic regression gates:** Add unit/source guards for zero-`VirtualQuery` steady-state rain ticks (`rain.rs`), scoped buffer barriers (`barriers.rs`), and an automated release gate (`scripts/verify-release-gate.ps1`) with pinned VIrage v0.7.0 moving-route support.
-
-## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
-
-**Upgrading from v0.7.2, v0.7.3, or v0.7.4?** Keep your existing shader cache. v0.7.5 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.
-
-### 1-click Reflex 2 Frame Warp runtime (`nvngx_latewarp.dll`)
-- **Get Runtimes integration:** Add `NVIDIA Reflex 2 Frame Warp 310.7` (`dlss-latewarp`, ~0.9 MB, NVIDIA Authenticode-signed `nvngx_latewarp.dll` 310.7.0.0 hosted on `skuza-oss/vodka-runtimes` and verified strictly by SHA-256) to **System -> Get Runtimes** in the launcher and to `scripts/get-runtimes.ps1` (`-Components DLSSLATEWARP`).
-- **Automatic recommendation:** Enabling **Reflex 2 Frame Warp** on an NVIDIA RTX GPU now automatically includes `dlss-latewarp` in the launcher's recommended runtimes list so players can install it in one click.
-- **Clearer guidance across all 13 locales:** Update the in-game F9/F10 missing-DLL status text, `docs/frame-warp.md`, and all 13 launcher translations to point directly to **Get Runtimes**.
-
-## 0.7.4 - Zero-rebuild CPU & streaming overhaul, falling rain fix, Reflex 2 Frame Warp upgrade, MnK & stability fixes
-
-**Upgrading from v0.7.2 or v0.7.3?** Keep your existing shader cache — v0.7.4 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild** (only the startup manifest index refreshes quickly on first launch from cached PSO blobs).
-
-### Falling rain particles fix & opt-in Rain Fix
-- **Fix missing falling rain streaks on promoted shaders:** Replace legacy D3D12 UAV barriers in `HostList::card_srv_padded()` and `HostList::card_constants_at()` with tightly scoped Enhanced Buffer Barriers (`shader_sync | SYNC_CLEAR_UAV | SYNC_COPY`, `ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST` for sources; `SYNC_DRAW | SYNC_ALL_SHADING` for direct-list `DATA_STATIC_WHILE_SET_AT_EXECUTE` destinations — no `SYNC_ALL` or `ACCESS_COMMON` full-GPU drains) so 4-byte GPU-written weather particle counters are visible to `CopyBufferRegion`. Also handle raw-SRV reinterpretation of shape-10 typed buffers in `draw.rs`. Verified live on stock shaders with full airborne rain streaks and splashes.
-- **Opt-in Rain Fix (`LARP_RAIN_FIX`, off by default):** Add a live F10 / launcher toggle (all 13 locales) that remaps non-mission seasonal wet weather presets to working rainy presets and keeps falling-rain intensity synchronized with weather blends while preserving scripted mission/cutscene weather and external FX overrides. Cache verified committed memory regions in a 16-slot `MappedCache` (invalidated on root pointer changes) so steady-state weather ticks make zero `VirtualQuery` syscalls and avoid Windows VAD lock contention (**35.90 FPS / 99% GPU** vs **35.80 FPS / 98% GPU** off on `city-spin`). Ported from [#2326](https://github.com/skuza-oss/vodka/pull/2326) (originally [#1652](https://github.com/skuza-oss/vodka/pull/1652) by `@kGierek`, adapted from Enlil / KetcappDev).
-
-### Reflex 2 Frame Warp upgrade (Experimental, off by default)
-- **Adaptive controller & mouse prediction:** Replace fixed-gain right-stick calibrators with adaptive `cam_rate` velocity tracking, smooth slow-pan mouse velocity blending, `even`/`span` timing normalization, `slow_fade` deadband, input-delay parity, and hardened reset/reversal suppression. Eliminates `"calibrating camera..."` dropouts on eased controller pans.
-- **Sane opt-in defaults & DLSS Frame Generation pairing:** Keep `frame_warp` off by default, while enabling `WITH_FG`, `FG_FIELD`, pure-rotation `ORBIT=0`, `PITCH=0`, and 96 px mirrored `EDGE_PAD` when opted in (all remain env-overridable) on top of VODKA's analytic `RotationField` (`field.rs`), bounded fence-leased `margin.rs`, and strict Streamline tag-failure guards.
-- **Live F10, reach control & honest telemetry:** Expose **Reflex 2 Frame Warp** and **Frame Warp reach** (`1.0°–4.0°`, default `1.9°`, `LARP_FRAME_WARP_MAX_DEG`) live in F10 and the launcher, unblock Frame Warp alongside 2×/3×/4× DLSS Frame Generation (keeping FSR/XeSS FG blocked with localized hints across all 13 locales), and show exact `WarpState` status in F9/F10.
-- Adapted from [tomk134/vodka-fw](https://github.com/tomk134/vodka-fw) (Build 21, `0ede3b2`, GPL-3.0-or-later). Thanks to `tomk134` (`tomgks#1371`).
-
-### CPU, streaming, ray tracing & audio performance (zero cache rebuild)
-- **Command recording & draw hot paths:** Lock-free `List::state` and direct `thin::translate()` dispatch, 16-shard `LIST_COUNTERS`, stack `BARRIER_GROUPS`, `PromotedStageCache` with direct-CBV and cross-slot invalidation, yielding `read_record` spin budget (`128` spins with yield at `64`, adapted from `larpcity/larp#1419`), lock-free `HostHeap` bitsets (`larpcity/larp#888`), and `replay.rs` dirty fast-path.
-- **Render-phase scheduling & 8C/16T audio stability:** Restore `Auto` `subrender_workers` in the launcher (preserving 6C/12T core-aware worker scaling), 4,096-slot `track_cell`, and Dynamic LPT scheduling + 4-way Lighting & Phase 11 splits + critical-path priority boost (`ABOVE_NORMAL` default, strictly below `+2` Opus/DSP & `+15` XMA/mixer) with CET-safe stubs and drain guards (adapted from `larp-more-better` / `cuddlyblanket/larp-frontier`, GPL-3.0-or-later). Restore `(logical / 4).clamp(1, 4)` Opus worker scaling and extend streaming/submission guardrails (`mips`, `dstorage`, `sendprep`) through `<= 16T` to eliminate audio crackling and `prep_ms` priority inversion on 8C/16T CPUs.
-- **D3D12 host, RT/BVH & memory:** Lock-free `titleviews` seqlock + `SectionIndex`, release `safecopy::Step` elision (`larpcity/larp#1260`), non-target `TARGET_VIEW_EPOCH` filtering, collapsed `Host::submit` scans, `boost_mmcss_games` guard, sharded `heaps::POOLS`, single-pass RT `heap_structures` + 4-entry live cache + batched `publish_builds` + scoped UAV barriers (`larpcity/larp#6757`) + BVH TLS scratch, 3-level 64 KiB `PageBits` radix table in `watch.rs`, and opt-in `LARP_HEAP_DIRECT=1` direct GPU upload path (thanks to `@ddxsuperman` / `VGLALALA/vodka-rdna#79`).
-- **Streaming, audio, HLE & build:** DirectStorage fast-driving starvation fix + 16-shard index + over-cap CRC32 skip, 6C/8C-safe FIFO sharded `texevents` + bounded mip/detile pools, Stream Pager refusal yield + bounded LIFO `WarmPool` + off-lock `VirtualFree` (`larpcity/larp#6659`, `#6758`), 32-shard `xmem` registry, shared-read XMA heap + active-slot bitsets + lock-free XApu slots + bit-exact AVX2 XMA FFT/overlap-add, default EcoQoS disable (`LARP_DISABLE_ECOQOS=0` to opt out) with independent `IGNORE_TIMER_RESOLUTION` fallback so the 5.3 ms audio mixer never silently loses timer-throttling opt-out, and release `codegen-units = 1`.
-
-### Controls, display, stability & launcher UX
-- **Keyboard & mouse fixes (`#1380`):** Discriminate safe-drilling from weightlifting via the drill control signature (adapted from `@Strykus` PR `#1084`) so gym clicks respond immediately while safe drills keep smooth analog pressure and survive transient F10/pause overlays; clarify the default `V` binding as **Map / View** with Quick Navigation (`D-Pad Down` + `Space`) and `F7` camera hints across all 13 locales; add NPC dialogue prompt/input regression coverage across Standard, Classic, and custom layouts.
-- **Hardening & diagnostics (adapted from [Beer-by-Foxhound](https://github.com/readmet3xt-lab/Beer-by-Foxhound), GPL-3.0-or-later):**
-  - Alt+Enter DXGI fullscreen hardening & automatic exclusive-fullscreen recovery across both plain and Streamline-wrapped DXGI factories (`b001b2f`).
-  - Native 5K2K (`5120×2160`) indirect final-gather lighting split `SPLIT = 6` (`1f0317d`).
-  - Controller **View + Menu** chord to toggle the in-game F10 overlay (`58ac30e`).
-  - Process & system RAM/commit telemetry (`ram_mb`, `committed_mb`, `pc_ram_free_mb`, `pc_commit_free_mb`) in the 30-second `cardmem` summary (`8605958`).
-  - Named camera-hook `abort_lost_return` crash logging to tracing and `crashes.log` (`9b40356`).
-  - Atomic `settings.ini` and `bindings.ini` persist retry on transient Windows antivirus `PermissionDenied` locks (`7cfbd14`).
-  - Deterministic `prepare-shaders` skipped-shader breakdown by normalized reason with hash prefixes (`3a862ed`).
-- **Launcher, DLSS 5 & localization:** Add Japanese (`ja`) localization (bringing total to 13 languages), DLSS 5 **25%** scale preset, workstation RTX DLSS 5 support (`#2255`), and 18 zero-rebuild community PRs covering shader discovery, streaming, Windows checks, and Linux launcher scripts.
-
+### Launcher
+- PC Setup flags graphics cards without DXR 1.1 ray tracing (GeForce GTX and GT, Radeon before RX 6000), which render the world black or invisible (#1190, #1094).
+- PC Setup suggests AMD Adrenalin 26.11.2 on RX 6000 cards with an older driver, where preparing shaders can hang (#1142).
+- The launcher opens maximized again if it was closed maximized (#1150).
+- Edit the bindings file that Play really uses when the game folder is read-only (PR #1110).
+- Keep Mouse4 off Focus when an older `bindings.ini` already uses it (PR #1180).
+- Clamp frame generation to 2x when Auto means FSR, and name saved options as their controls do (PR #1187).
+- Translate backend and updater messages that showed in English (PRs #1181, #1131). Launcher fixes by Shweepsi.
 ## 0.7.3 - Zero-rebuild RTX 40 tile fix, all-RTX DLSS 5, streaming & CPU pacing, unified Linux launcher
 
 **Upgrading from v0.7.2?** Keep your existing shader cache — v0.7.3 preserves all v0.7.2 CPU shader translations and cached pipelines with **zero full shader rebuild** (only the two guarded NVIDIA sun-tile compute pipelines compile once in milliseconds and stay cached).
