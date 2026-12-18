@@ -684,6 +684,8 @@ pub(super) struct Lowering {
     pub bounded_scalar_reads: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// Optional minimum local-shadow ray rate (`1`=full, `2`=half, `4`=quarter, `0`=stock).
+    pub local_shadow_min_rate: u8,
 }
 
 /// The lowering details of the program in `c`.
@@ -703,6 +705,11 @@ fn lowering_of(h: u64) -> Lowering {
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
         uint_buffer: classifier_flags(h, classifier_uint()),
+        local_shadow_min_rate: if h == 0x2620_6188_6907_2a85 {
+            crate::local_shadow_min_rate()
+        } else {
+            0
+        },
     }
 }
 
@@ -757,6 +764,7 @@ thread_local! {
             exchanged_adds: false,
             bounded_scalar_reads: false,
             uint_buffer: None,
+            local_shadow_min_rate: 0,
         }) };
 }
 
@@ -949,7 +957,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, uint_buffer,
+            bounded_scalar_reads, uint_buffer, local_shadow_min_rate,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -973,6 +981,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         // as it was.
         if bounded_scalar_reads {
             f.u64(9);
+        }
+        if local_shadow_min_rate != 0 {
+            f.u64(11);
+            f.u64(u64::from(local_shadow_min_rate));
         }
         any = true;
     }

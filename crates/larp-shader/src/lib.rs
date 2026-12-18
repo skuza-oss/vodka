@@ -157,6 +157,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_LOOP_EXIT",
     "LARP_LOOP_LIGHTING_GATES",
     "LARP_LOOP_REPORT",
+    "LARP_LOCAL_SHADOW_MIN_RATE",
     "LARP_LOOP_SHAPE",
     "LARP_LOOP_SHAPE_DEMOTE",
     "LARP_LOOP_SHAPE_OFF",
@@ -200,6 +201,25 @@ pub(crate) fn paired_shadows() -> bool {
     *ENABLED.get_or_init(|| {
         !std::env::var("LARP_PAIRED_SHADOWS")
             .is_ok_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off"))
+    })
+}
+
+/// Optional minimum ray-tracing rate for constant-cost RT local shadow tiles
+/// (`LARP_LOCAL_SHADOW_MIN_RATE=full|half|quarter`; `0` = stock).
+pub(crate) fn local_shadow_min_rate() -> u8 {
+    static RATE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| {
+        match std::env::var("LARP_LOCAL_SHADOW_MIN_RATE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "1" | "full" => 1,
+            "2" | "half" => 2,
+            "4" | "quarter" => 4,
+            _ => 0,
+        }
     })
 }
 

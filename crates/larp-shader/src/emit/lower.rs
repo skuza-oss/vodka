@@ -1332,6 +1332,8 @@ struct Lower<'a> {
     /// accesses lowered so.
     half_views: std::collections::BTreeSet<(u8, u32)>,
     half_accesses: u32,
+    /// [`super::by_hash::Lowering::local_shadow_min_rate`] of the program.
+    local_shadow_min_rate: u8,
     /// Tables' constant views read, by table place
     /// ([`super::HostShader::constant_reads`]): the end of the bytes read
     /// at fixed offsets, and the reads at computed ones.
@@ -4121,6 +4123,7 @@ impl<'a> Lower<'a> {
             user_reads: BTreeMap::new(),
             half_views: Default::default(),
             half_accesses: 0,
+            local_shadow_min_rate: super::by_hash::current_lowering().local_shadow_min_rate,
             constant_reads: BTreeMap::new(),
             slot_entries: Default::default(),
             halves_only: Default::default(),
@@ -6145,7 +6148,15 @@ impl<'a> Lower<'a> {
             Operand::Const(c) => crate::resource::inline(c)
                 .map(|x| self.s.m.i32(x))
                 .ok_or("a special operand (vccz, execz, scc, lds_direct)"),
-            Operand::Literal(x) => Ok(self.s.m.i32(x)),
+            Operand::Literal(x) => {
+                let x = match (self.local_shadow_min_rate, x) {
+                    (1, 0x3F40_068E) => 0,
+                    (2, 0x3F00_068E) => 0,
+                    (4, 0x3E80_0D1B) => 0,
+                    _ => x,
+                };
+                Ok(self.s.m.i32(x))
+            }
             Operand::Attr { .. } => Err("an attribute operand"),
         }
     }
@@ -16079,6 +16090,7 @@ impl<'a> Lower<'a> {
         let x = self.s.m.bin(c, Bin::And, x, low);
         self.s.m.bin(c, Bin::Or, old, x)
     }
+
 
     fn image(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
         let Fields::Image {
