@@ -7,7 +7,7 @@ import ts from 'typescript'
 import { launcherScript, modules, statements } from './launcher-source.mjs'
 import {
   upscalingTabFields, titleSwitchOff, decorationResolution,
-  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, defaultUpscalerMode, renderDimensions, segmentedTitleControls,
+  launchFields, dualsenseFields, advancedEngineFields, graphicsTabFields, friendlyDescriptions, allowsNative, defaultUpscalerMode, renderDimensions, segmentedTitleControls, autoEquivalent,
   advancedGroups, runtimeHighlights, keybindGroups, sprintModeOptions, promptStyleOptions, autoCenterOptions, hdrSliderFields, autoPadLayoutControl, pathsReady,
 } from '../src/controls.ts'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, systemLocale, t } from '../src/i18n.ts'
@@ -147,7 +147,7 @@ test('localized Auto selection follows profile changes without overwriting the s
 })
 
 test('texture controls explain defaults and retain numeric values in every language', async () => {
-  const names = ['renderLaunchFieldRow', 'renderTitleSettingRow', 'handleLaunchInput', 'formatChoiceLabel']
+  const names = ['renderLaunchFieldRow', 'renderTitleSettingRow', 'handleLaunchInput', 'formatChoiceLabel', 'titleValue']
   const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
   const launch = { mipBias: null, streamBudget: null }
   const bias = launchFields.find(field => field.key === 'mipBias')
@@ -157,7 +157,7 @@ test('texture controls explain defaults and retain numeric values in every langu
     choices: ['0', '1', '2', '3'],
   }
   const state = {
-    config: { launch }, launchFields, HTMLInputElement: class {}, icons: {}, TITLE_CASE: {},
+    config: { launch }, titleValues: {}, launchFields, HTMLInputElement: class {}, icons: {}, TITLE_CASE: {},
     setLaunchOptionValue(key, value) { launch[key] = value },
     getFieldDimState: () => ({ disabled: false }), isLaunchModified: () => false,
     isTitleModified: () => false, isBinarySwitchDef: () => false, percentageKeys: new Set(),
@@ -1060,6 +1060,15 @@ test('key capture distinguishes numpad digits and respects layout letters', () =
     ['Digit8', '8', '8'], ['Digit2', 'é', '2'], ['KeyQ', 'a', 'A'], ['KeyA', 'Q', 'Q'],
     ['KeyW', 'ц', 'W'], ['NumpadEnter', 'Enter', 'Enter'],
   ]) assert.equal(token({ code, key }), expected, code)
+})
+
+test('Auto names what it resolves to only where the launcher knows it', () => {
+  assert.equal(autoEquivalent('upscaler', 'NVIDIA GeForce RTX 4070', 'nvidia'), 'DLSS')
+  assert.equal(autoEquivalent('frame_generator', 'NVIDIA GeForce GTX 1660', 'nvidia'), 'FSR')
+  assert.equal(autoEquivalent('upscaler', 'AMD Radeon RX 7800 XT', 'amd'), 'FSR')
+  assert.equal(autoEquivalent('upscaler', null, 'unknown'), null)
+  assert.equal(autoEquivalent('reflex', null, 'unknown'), 'On')
+  assert.equal(autoEquivalent('frame_rate', null, 'unknown'), null)
 })
 
 // The updater's progress lines reach the update banner as English text over IPC.

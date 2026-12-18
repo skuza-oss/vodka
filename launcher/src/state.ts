@@ -37,6 +37,7 @@ class LauncherState {
   hardwarePending = true
   settingsLoaded = false
   values: Values = {}
+  titleValues: Record<string, Values> = {}
   definitions = new Map<string, Definition>()
   process: DiagnosticStatus | undefined
   starting = false
