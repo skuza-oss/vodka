@@ -96,16 +96,25 @@ fi
 if ((!print_env)) && [[ -n ${LARP_LOG_FILE:-} ]]; then
     printf 'VODKA log: %s\n' "$LARP_LOG_FILE" >&2
 fi
-# Match the desktop launcher's FSR search order for direct and legacy launches.
+# Match the desktop launcher's runtime search order for direct and legacy launches.
 # An explicit override (including an empty value) always wins.
-if [[ ! -v LARP_FSR_PATH ]]; then
-    fsr_loader=amd_fidelityfx_loader_dx12.dll
-    if [[ -f $bin/fsr/$fsr_loader ]]; then
-        export LARP_FSR_PATH="$bin/fsr"
-    elif [[ -n $game_dir && -f $game_dir/bin/fsr/$fsr_loader ]]; then
-        export LARP_FSR_PATH="$game_dir/bin/fsr"
-    fi
-fi
+detect_runtime_dir() {
+    local var=$1 folder=$2 marker=$3 second=${4:-}
+    [[ ! -v $var ]] || return 0
+    local dir
+    for dir in "$bin/$folder" "${game_dir:+$game_dir/bin/$folder}"; do
+        [[ -n $dir ]] || continue
+        if [[ -f $dir/$marker ]] || [[ -n $second && -f $dir/$second ]]; then
+            export "$var=$dir"
+            return 0
+        fi
+    done
+}
+detect_runtime_dir LARP_FSR_PATH fsr amd_fidelityfx_loader_dx12.dll
+detect_runtime_dir LARP_DLSS_PATH dlss nvngx_dlss.dll
+detect_runtime_dir LARP_DLSS_INT8_DIR dlss-int8 dlssg_sm86.dll
+detect_runtime_dir LARP_XESS_PATH xess libxess.dll libxess_fg.dll
+detect_runtime_dir LARP_STREAMLINE_DIR streamline sl.interposer.dll
 # Explicit optional runtime folders, bindings and logs use Windows paths
 # inside the CLI. Keep already translated Windows overrides intact.
 extra_paths=()
@@ -143,8 +152,9 @@ if ((print_env)); then
     printf 'Runner=%s\nWINEPREFIX=%s\nLARP_DATA_DIR=%s\nLARP_CACHE_DIR=%s\nLARP_SHADER_REPLACE=%s\n' \
         "$runner" "$WINEPREFIX" "$LARP_DATA_DIR" "$LARP_CACHE_DIR" "$LARP_SHADER_REPLACE"
     if [[ $runner == proton ]]; then printf 'PROTONPATH=%s\n' "$PROTONPATH"; fi
-    if [[ -n ${LARP_LOG_FILE:-} ]]; then printf 'LARP_LOG_FILE=%s\n' "$LARP_LOG_FILE"; fi
-    if [[ -n ${LARP_FSR_PATH:-} ]]; then printf 'LARP_FSR_PATH=%s\n' "$LARP_FSR_PATH"; fi
+    for key in LARP_LOG_FILE LARP_FSR_PATH LARP_DLSS_PATH LARP_DLSS_INT8_DIR LARP_XESS_PATH LARP_STREAMLINE_DIR; do
+        if [[ -n ${!key:-} ]]; then printf '%s=%s\n' "$key" "${!key}"; fi
+    done
     printf '%q ' "${cmd[@]}"
     printf '\n'
     exit 0

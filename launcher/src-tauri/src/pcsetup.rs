@@ -524,7 +524,6 @@ pub(crate) fn setup_runner(exe: &Path) -> Result<&Path> {
     Ok(exe)
 }
 
-#[cfg(windows)]
 pub(crate) fn cpu_check(reason: String) -> Check {
     Check::new("cpu", "CPU", Status::Bad, reason)
 }

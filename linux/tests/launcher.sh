@@ -42,7 +42,8 @@ set -eu
 printf '%s\0' "$@" > "$RECORD"
 printf '%s\n' "$PWD" "$WINEDLLOVERRIDES" "$LARP_DATA_DIR" "$LARP_CACHE_DIR" \
     "$LARP_SHADER_REPLACE" "${PRESSURE_VESSEL_FILESYSTEMS_RW:-}" "${PROTONPATH:-}" "$WINEPREFIX" > "$RECORD.env"
-printf '%s\n' "${LARP_FSR_PATH:-}" "${LARP_DLSS_PATH:-}" "${LARP_MNK_BINDINGS:-}" > "$RECORD.paths"
+printf '%s\n' "${LARP_FSR_PATH:-}" "${LARP_DLSS_PATH:-}" "${LARP_MNK_BINDINGS:-}" \
+    "${LARP_DLSS_INT8_DIR:-}" "${LARP_XESS_PATH:-}" "${LARP_STREAMLINE_DIR:-}" > "$RECORD.paths"
 printf '%s\n' "${LARP_LOG_FILE:-}" > "$RECORD.log-path"
 exit "${STATUS:-0}"
 STUB
@@ -227,6 +228,21 @@ env -u LARP_FSR_PATH bash "$run" --prepare balanced "$game"
 grep -Fxq "Z:${package//\//\\}\\fsr" "$RECORD.paths"
 LARP_FSR_PATH= bash "$run" "$game"
 [[ -z $(head -n 1 "$RECORD.paths") ]]
+
+# CLI launches also auto-discover dlss, dlss-int8, xess and streamline folders beside vodka.exe or game/bin.
+mkdir -p "$game_dir/bin/dlss-int8" "$package/dlss" "$package/xess" "$game_dir/bin/streamline"
+touch "$game_dir/bin/dlss-int8/dlssg_sm86.dll" "$package/dlss/nvngx_dlss.dll" \
+    "$package/xess/libxess_fg.dll" "$game_dir/bin/streamline/sl.interposer.dll"
+env -u LARP_DLSS_PATH -u LARP_DLSS_INT8_DIR -u LARP_XESS_PATH -u LARP_STREAMLINE_DIR bash "$run" "$game"
+mapfile -t auto_runtimes < "$RECORD.paths"
+[[ ${auto_runtimes[1]} == "Z:${package//\//\\}\\dlss" ]]
+[[ ${auto_runtimes[3]} == "Z:${game_dir//\//\\}\\bin\\dlss-int8" ]]
+[[ ${auto_runtimes[4]} == "Z:${package//\//\\}\\xess" ]]
+[[ ${auto_runtimes[5]} == "Z:${game_dir//\//\\}\\bin\\streamline" ]]
+LARP_DLSS_INT8_DIR= bash "$run" "$game"
+mapfile -t cleared_int8 < "$RECORD.paths"
+[[ -z ${cleared_int8[3]} ]]
+rm -rf "$game_dir/bin/dlss-int8" "$package/dlss" "$package/xess" "$game_dir/bin/streamline"
 
 # Absolute Linux overrides pass through the same Z: mapping as the game.
 # The paths need not exist for --print-env. No access to /run/media is needed.
