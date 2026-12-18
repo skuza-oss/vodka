@@ -21,6 +21,9 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+mod ru;
+mod localized;
+
 /// The panel's size: off, simple (FPS, frame time, 1% low), or full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
@@ -722,6 +725,16 @@ mod sampler {
 
     impl Sampler {
         fn panel(&self) -> Panel {
+            let mut panel = self.figures();
+            if super::super::russian() {
+                super::ru::translate(&mut panel);
+            } else if larp_core::i18n::language() != "en" {
+                super::localized::translate(&mut panel);
+            }
+            panel
+        }
+
+        fn figures(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.

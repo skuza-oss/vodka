@@ -765,7 +765,7 @@ impl Alerts {
     pub fn banner(&self, mode: Mode, diagnosis: &Diagnosis) -> Option<Panel> {
         match (self.shown, mode) {
             (Some(kind), _) => self.tracks[kind as usize].cause.map(alert_panel),
-            (None, Mode::Always) if !self.bar_hidden => Some(bar_panel(diagnosis)),
+            (None, Mode::Always) if !self.bar_hidden => Some(bar_panel(diagnosis, super::russian())),
             _ => None,
         }
     }
@@ -813,6 +813,87 @@ pub fn alert_lines(cause: Cause) -> [String; 3] {
     [what, fix.to_owned(), format!("{DISMISS_KEY} to dismiss  |  F10 -> HDR & FX -> Perf Alerts to disable")]
 }
 
+/// Shared by the F10 limiter and the always-on performance bar.
+pub fn russian_summary(diagnosis: Diagnosis) -> String {
+    match diagnosis {
+        Diagnosis::Measuring => "замер...".into(),
+        Diagnosis::VramFull { usage, fix } => {
+            let memory = usage.map_or_else(String::new, |u| {
+                format!(" {:.1}/{:.1} ГБ", gb(u.used), gb(u.budget))
+            });
+            let tip = match fix {
+                VramFix::NeuralRendering => "отключите NR или снизьте детализацию текстур",
+                VramFix::RayReconstruction => "снизьте детализацию текстур или отключите RR",
+                VramFix::TextureDetail => "снизьте детализацию текстур или режим DLSS",
+            };
+            format!("VRAM{memory}: {tip}")
+        }
+        Diagnosis::LowMemory { left, shared } => {
+            let kind = if shared {
+                "общей памяти GPU"
+            } else {
+                "памяти"
+            };
+            format!(
+                "Осталось {:.1} ГБ {kind}. Закройте фоновые программы",
+                gb(left)
+            )
+        }
+        Diagnosis::CompilingShaders { left } => format!("Подготовка конвейеров. Осталось: {left}"),
+        Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => {
+            format!("{cap} FPS (F10)")
+        }
+        Diagnosis::FrameCap { cap } => format!("{cap} FPS. Повысьте его в F10"),
+        Diagnosis::GpuBound { busy, fix } => {
+            let tip = match fix {
+                GpuFix::NeuralRendering => "отключите нейрорендеринг или снизьте режим DLSS",
+                GpuFix::FrameGeneration => "включите генерацию кадров или снизьте режим DLSS",
+                GpuFix::Resolution => "снизьте режим DLSS или разрешение",
+            };
+            format!("GPU ({busy:.0}%): {tip}")
+        }
+        Diagnosis::CpuBound {
+            busy,
+            frame_generation,
+        } => {
+            let tip = if frame_generation {
+                "закройте фоновые программы"
+            } else {
+                "включите генерацию кадров"
+            };
+            format!("CPU (GPU {busy:.0}%): {tip}")
+        }
+    }
+}
+
+fn russian_alert(cause: Cause) -> [String; 3] {
+    const MEMORY_FIX: &str = "Закройте фоновые программы или освободите место для файла подкачки Windows.";
+    let (what, fix) = match cause {
+        Cause::Vram { usage, fix } => {
+            let used = usage.map_or_else(String::new, |u| format!(" ({:.1}/{:.1} ГБ)", gb(u.used), gb(u.budget)));
+            let tip = match fix {
+                VramFix::NeuralRendering => "F10: отключите нейрорендеринг, снизьте детализацию текстур или режим DLSS.",
+                VramFix::RayReconstruction => "F10: снизьте детализацию текстур, отключите Ray Reconstruction или DLSS.",
+                VramFix::TextureDetail => "F10: снизьте детализацию текстур, режим DLSS или разрешение.",
+            };
+            (format!("МАЛО VRAM{used}. Возможны рывки, падение FPS и размытие текстур."), tip)
+        }
+        Cause::LowCommit { left } => (
+            format!("До лимита выделенной памяти Windows: {:.1} ГБ. Возможны зависания и вылет.", gb(left)),
+            MEMORY_FIX,
+        ),
+        Cause::SharedFull { usage } => (
+            format!("МАЛО ОБЩЕЙ ПАМЯТИ GPU ({:.1}/{:.1} ГБ). Возможны зависания и вылет.", gb(usage.used), gb(usage.budget)),
+            MEMORY_FIX,
+        ),
+        Cause::Shaders { left } => (
+            format!("ПОДГОТОВКА КОНВЕЙЕРОВ. Осталось: {left}. Возможны рывки и задержки."),
+            "Дождитесь завершения. В следующий раз можно заранее подготовить шейдеры в лаунчере.",
+        ),
+    };
+    [what, fix.to_owned(), format!("{DISMISS_KEY} - скрыть  |  Отключить: F10 -> HDR и эффекты -> Уведомления о FPS")]
+}
+
 /// The alert's panel, for the overlay's top ([`super::show_alert`]).
 pub(super) fn alert_panel(cause: Cause) -> Panel {
     let first = match cause {
@@ -820,7 +901,29 @@ pub(super) fn alert_panel(cause: Cause) -> Panel {
         Cause::Shaders { .. } => Tone::Rgb(super::warn_rgb()),
     };
     let tones = [first, Tone::Rgb(super::ok_rgb()), Tone::Dim];
-    let rows = alert_lines(cause)
+    use larp_core::i18n::{text,language};
+    let lines = match language() {
+        "ru" => russian_alert(cause),
+        "en" => alert_lines(cause),
+        _ => {
+            let (what, fix) = match cause {
+                Cause::Vram { usage, fix } => {
+                    let numbers = usage.map_or_else(String::new, |u| format!(" {:.1}/{:.1} GB", gb(u.used), gb(u.budget)));
+                    let option = match fix {
+                        VramFix::NeuralRendering => " / NR",
+                        VramFix::RayReconstruction => " / RR",
+                        VramFix::TextureDetail => "",
+                    };
+                    (format!("{}{numbers}", text("notice.vram")), format!("F10: {}{option}", text("notice.texture")))
+                }
+                Cause::LowCommit { left } => (format!("{}: {:.1} GB", text("notice.low"), gb(left)), text("notice.close").into()),
+                Cause::SharedFull { usage } => (format!("{}: {:.1}/{:.1} GB", text("notice.shared"), gb(usage.used), gb(usage.budget)), text("notice.close").into()),
+                Cause::Shaders { left } => (format!("{}: {left}", text("notice.left")), text("notice.wait").into()),
+            };
+            [what, fix, format!("{DISMISS_KEY} - {} | F10 > {} > {}", text("notice.hide"), text("vmenu.page.hdr_fx"), text("vsetting.perf_alerts.label"))]
+        }
+    };
+    let rows = lines
         .into_iter()
         .zip(tones)
         .map(|(text, tone)| Row { band: Band::Plain, spans: vec![Span { column: 0, text, tone }] })
@@ -828,10 +931,43 @@ pub(super) fn alert_panel(cause: Cause) -> Panel {
     Panel { columns: ALERT_COLUMNS, rows }
 }
 
-fn bar_panel(diagnosis: &Diagnosis) -> Panel {
+fn translated_limit(d: Diagnosis) -> (String, &'static str) {
+    use larp_core::i18n::text;
+    let value = match d {
+        Diagnosis::Measuring => text("hud.wait").to_owned(),
+        Diagnosis::CompilingShaders { left } => format!("{}: {left}", text("notice.left")),
+        Diagnosis::LowMemory { left, shared } => format!("{}: {:.1} GB", if shared { "GPU" } else { "RAM" }, gb(left)),
+        Diagnosis::FrameCap { cap } => format!("{cap} FPS"),
+        Diagnosis::GpuBound { busy, .. } => format!("GPU {busy:.0}%"),
+        Diagnosis::VramFull { usage: None, .. } => text("notice.vram").to_owned(),
+        _ => d.short(),
+    };
+    let tip = match d {
+        Diagnosis::Measuring => "",
+        Diagnosis::CompilingShaders { .. } => text("tip.wait"),
+        Diagnosis::FrameCap { cap } if cap >= HIGHEST_CAP => text("tip.max"),
+        Diagnosis::FrameCap { .. } => text("tip.raise"),
+        Diagnosis::VramFull { .. } => text("tip.textures"),
+        Diagnosis::GpuBound { fix: GpuFix::NeuralRendering, .. } => text("tip.nr"),
+        Diagnosis::GpuBound { fix: GpuFix::Resolution, .. } => text("tip.res"),
+        Diagnosis::GpuBound { .. } | Diagnosis::CpuBound { frame_generation: false, .. } => text("tip.fg"),
+        _ => text("tip.close"),
+    };
+    (value, tip)
+}
+
+fn localized_summary(d: Diagnosis, ru: bool) -> String {
+    if ru { return russian_summary(d); }
+    if larp_core::i18n::language() == "en" { return d.summary(); }
+    let (value, tip) = translated_limit(d);
+    let summary = format!("{value}  {tip}");
+    if tip.is_empty() || larp_core::i18n::display_width(&summary) > SUMMARY_MOST { value } else { summary }
+}
+
+fn bar_panel(diagnosis: &Diagnosis, ru: bool) -> Panel {
     let spans = vec![
-        Span { column: 0, text: "Limiter:".into(), tone: Tone::Dim },
-        Span { column: BAR_VALUE_AT, text: diagnosis.summary(), tone: diagnosis.tone() },
+        Span { column: 0, text: if ru { "Лимит:" } else if larp_core::i18n::language()=="en" { "Limiter:" } else { larp_core::i18n::text("hud.limit") }.into(), tone: Tone::Dim },
+        Span { column: BAR_VALUE_AT, text: localized_summary(*diagnosis, ru), tone: diagnosis.tone() },
     ];
     Panel { columns: BAR_COLUMNS, rows: vec![Row { band: Band::Plain, spans }] }
 }
@@ -862,7 +998,7 @@ pub fn generation() -> u64 {
 
 /// The settings menu's `Limiter:` row: its text and colour.
 pub fn limiter() -> (String, Tone) {
-    latest().map_or_else(|| ("measuring...".into(), Tone::Dim), |d| (d.summary(), d.tone()))
+    latest().map_or_else(|| (larp_core::i18n::text("hud.wait").into(), Tone::Dim), |d| (localized_summary(d, super::russian()), d.tone()))
 }
 
 /// What the alerts' state says for the settings menu; empty with nothing
@@ -1541,6 +1677,18 @@ mod tests {
     }
 
     #[test]
+    fn russian_limiter_bar_has_localized_label_and_summary() {
+        let d = Diagnosis::CompilingShaders { left: 42 };
+        let panel = bar_panel(&d, true);
+        let spans = &panel.rows[0].spans;
+        assert_eq!(spans[0].text, "Лимит:");
+        assert_eq!(spans[1].text, "Подготовка конвейеров. Осталось: 42");
+        assert!(spans[0].text.chars().count() < usize::from(spans[1].column));
+        assert!(usize::from(spans[1].column) + spans[1].text.chars().count() <= usize::from(panel.columns));
+        assert_eq!(bar_panel(&d, false).rows[0].spans[0].text, "Limiter:");
+    }
+
+    #[test]
     fn always_shows_the_bar_and_the_key_toggles_it() {
         let s = healthy();
         let d = diagnose(&s);
@@ -1654,6 +1802,9 @@ mod tests {
             Cause::LowCommit { left: GB },
             Cause::Shaders { left: u64::MAX },
         ] {
+            for line in russian_alert(cause) {
+                assert!(line.chars().count() <= usize::from(ALERT_COLUMNS), "{line}");
+            }
             for line in alert_lines(cause) {
                 assert!(line.chars().count() <= usize::from(ALERT_COLUMNS), "{line}");
                 assert!(line.is_ascii(), "{line}");
