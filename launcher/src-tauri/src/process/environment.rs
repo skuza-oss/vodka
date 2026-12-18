@@ -309,7 +309,27 @@ pub(super) fn build(
     } else {
         Values::new()
     };
-    let xess_fg_mult = if saved_settings.get("frame_generator").map(String::as_str) == Some("xess")
+    let fg_forced_off = {
+        let env_off = ctx
+            .inherited("LARP_FRAME_GENERATION")
+            .and_then(|s| s.to_str())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
+        #[cfg(target_os = "linux")]
+        {
+            env_off
+                || config
+                    .linux
+                    .pins
+                    .get("frame_generation")
+                    .is_some_and(|v| v == "off")
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            env_off
+        }
+    };
+    let xess_fg_mult = if !fg_forced_off
+        && saved_settings.get("frame_generator").map(String::as_str) == Some("xess")
     {
         match ctx
             .inherited("LARP_FRAME_GENERATION")
@@ -328,7 +348,7 @@ pub(super) fn build(
         if kind == Kind::Play {
             child.env("LARP_XESS_FG", mult);
         }
-    } else {
+    } else if !fg_forced_off {
         match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
             Ok(Some(mfg)) => {
                 child.env("LARP_MFG_UNLOCKER", mfg);

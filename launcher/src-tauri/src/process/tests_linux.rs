@@ -322,3 +322,70 @@ fn setup_guards_both_installations_and_rejects_untrusted_fixes() {
         }
     });
 }
+
+#[test]
+fn skips_mfg_unlocker_on_linux_when_frame_generation_is_pinned_off() {
+    isolated(fake_package, |root| {
+        let base = root.join(".config/vodka");
+        let mut c = Config::initial(&base);
+        let dir = c.paths.larp_exe.parent().unwrap().to_owned();
+        for (sub, file) in [
+            ("streamline", "sl.interposer.dll"),
+            ("mfg", "MFGUnlocker.dll"),
+            ("dlss-int8", "dlssg_sm86.dll"),
+        ] {
+            let folder = dir.join(sub);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(file), b"marker").unwrap();
+        }
+        c.paths.game_dir = root.join("日本 '$ test");
+        c.launch.dlss_int8 = "auto-performance".into();
+        c.launch.use_mfg_unlocker = true;
+        // Default Linux config pins frame_generation = "off": keep INT8 SR, skip MFG Unlocker.
+        let ctx = LaunchContext::new(&mut c, Kind::Play).unwrap();
+        let cmd = planned(&ctx, &c, &dir, Kind::Play, false).unwrap();
+        let has_var =
+            |command: &Command, key: &str| command.get_envs().any(|(k, v)| k == key && v.is_some());
+        assert!(!has_var(&cmd, "LARP_MFG_UNLOCKER"));
+        assert!(has_var(&cmd, "LARP_DLSS_INT8"));
+        assert!(has_var(&cmd, "LARP_DLSS_INT8_DIR"));
+        assert!(!dir.join(MFG_UI_INI).exists());
+
+        // When unpinned (Inherit) or explicitly enabled, MFG Unlocker is still wired up.
+        c.linux.pins.remove("frame_generation");
+        let ctx = LaunchContext::new(&mut c, Kind::Play).unwrap();
+        let cmd = planned(&ctx, &c, &dir, Kind::Play, false).unwrap();
+        assert!(has_var(&cmd, "LARP_MFG_UNLOCKER"));
+        assert!(dir.join(MFG_UI_INI).is_file());
+    });
+}
+
+#[test]
+fn skips_mfg_unlocker_when_frame_generation_is_inherited_off() {
+    isolated(
+        |cmd, root| {
+            fake_package(cmd, root);
+            cmd.env("LARP_FRAME_GENERATION", "off");
+        },
+        |root| {
+            let base = root.join(".config/vodka");
+            let mut c = Config::initial(&base);
+            let dir = c.paths.larp_exe.parent().unwrap().to_owned();
+            for (sub, file) in [
+                ("streamline", "sl.interposer.dll"),
+                ("mfg", "MFGUnlocker.dll"),
+            ] {
+                let folder = dir.join(sub);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join(file), b"marker").unwrap();
+            }
+            c.paths.game_dir = root.join("日本 '$ test");
+            c.launch.use_mfg_unlocker = true;
+            c.linux.pins.remove("frame_generation");
+            let ctx = LaunchContext::new(&mut c, Kind::Play).unwrap();
+            let cmd = planned(&ctx, &c, &dir, Kind::Play, false).unwrap();
+            assert!(!cmd.get_envs().any(|(k, v)| k == "LARP_MFG_UNLOCKER" && v.is_some()));
+            assert!(!dir.join(MFG_UI_INI).exists());
+        },
+    );
+}
