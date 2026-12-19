@@ -1019,6 +1019,7 @@ fn sweep() {
         return;
     }
     crate::pipeline::save_lists_soon();
+    crate::pipeline::evict_cold_graphics();
     crate::drivercache::start();
     crate::shadow::let_go_idle();
     crate::rt::trim_live_tables();
