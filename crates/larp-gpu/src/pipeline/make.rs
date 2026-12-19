@@ -2571,13 +2571,18 @@ fn progress(baseline: ProgressCounts) {
 }
 
 fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Pressure>) -> larp_overlay::Notice {
-    let warning = pressure.map(|Pressure { resource, slots }| {
+    let warning = pressure.map(|Pressure { resource, slots, free_mib }| {
         let resource = match resource {
             super::MemoryLimit::Commit => "virtual memory",
             super::MemoryLimit::Ram => "free RAM",
         };
         let workers = if slots == 1 { "worker" } else { "workers" };
-        format!("Low on {resource}, up to {slots} {workers}")
+        // The free figure comes from the same admission sample that set the
+        // limit (#2280); without a sample the line stays as before.
+        match free_mib {
+            Some(free) => format!("Low on {resource} ({free} MiB), up to {slots} {workers}"),
+            None => format!("Low on {resource}, up to {slots} {workers}"),
+        }
     });
     larp_overlay::Notice::Progress {
         headline: text.headline.into(),
@@ -2678,6 +2683,9 @@ struct Queue {
     reserves_retired: bool,
     // Tighter resource at the last worker admission check (#1195).
     tighter: super::MemoryLimit,
+    // None until sampled, and again after a failed sample, so the overlay
+    // never shows a stale figure.
+    free_mib: Option<u64>,
     // One shared grace interval for previously drawn graphics. An expired
     // deadline stays expired even if more jobs or workers arrive.
     preload_deadline: Option<Instant>,
@@ -2697,6 +2705,7 @@ impl Queue {
             recovery: None,
             reserves_retired: false,
             tighter: super::MemoryLimit::Ram,
+            free_mib: None,
             preload_deadline: None,
         }
     }
@@ -2760,6 +2769,7 @@ impl Queue {
         let slots = self.bulk_limit.slots(workers);
         (slots < workers && self.has_jobs()).then_some(Pressure {
             resource: self.tighter,
+            free_mib: self.free_mib,
             slots,
         })
     }
@@ -2774,6 +2784,7 @@ impl Queue {
         if let Some(sample) = available {
             self.tighter = super::MemoryLimit::tighter(sample);
         }
+        self.free_mib = available.map(|(commit, phys)| commit.min(phys) >> 20);
         let headroom = available.map(|(commit, phys)| commit.min(phys));
         let next = self.bulk_limit.update(headroom);
         if next != self.bulk_limit {
@@ -3550,6 +3561,7 @@ impl StartupRecovery {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pressure {
+    free_mib: Option<u64>,
     resource: super::MemoryLimit,
     slots: usize,
 }
@@ -5114,10 +5126,11 @@ mod tests {
             meter: true,
         };
         for (commit, phys, message) in [
-            (1917, 6527, "Low on virtual memory, up to 2 workers"),
-            (6527, 1917, "Low on free RAM, up to 2 workers"),
-            (6527, 900, "Low on free RAM, up to 1 worker"),
-            (6527, 2500, "Low on free RAM, up to 2 workers"),
+            (1917, 6527, "Low on virtual memory (1917 MiB), up to 2 workers"),
+            (6527, 1917, "Low on free RAM (1917 MiB), up to 2 workers"),
+            (6527, 1800, "Low on free RAM (1800 MiB), up to 2 workers"),
+            (6527, 900, "Low on free RAM (900 MiB), up to 1 worker"),
+            (6527, 2500, "Low on free RAM (2500 MiB), up to 2 workers"),
         ] {
             assert!(queue.pause_for_memory(2, || Some((commit << 20, phys << 20))));
             let notice = progress_panel(text, 17, 42, queue.pressure(8));
@@ -5132,6 +5145,22 @@ mod tests {
         assert!(queue.pause_for_memory(2, || Some((GIB, GIB))));
         assert!(queue.pop(0).is_some());
         assert_eq!(queue.pressure(8), None);
+    }
+
+    #[test]
+    fn failed_memory_sample_clears_the_free_figure() {
+        let mut queue = Queue::new();
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        assert!(queue.pause_for_memory(2, || Some((6527 << 20, 900 << 20))));
+        assert_eq!(queue.free_mib, Some(900));
+        queue.pause_for_memory(2, || None);
+        assert_eq!(queue.free_mib, None);
+        let pressure = Pressure { free_mib: None, resource: super::super::MemoryLimit::Ram, slots: 1 };
+        let text = ProgressText { headline: "Loading shaders from cache...", detail: None, meter: true };
+        let notice = progress_panel(text, 17, 42, Some(pressure));
+        let larp_overlay::Notice::Progress { warning, .. } = notice else { panic!("missing progress") };
+        assert_eq!(warning.as_deref(), Some("Low on free RAM, up to 1 worker"));
     }
 
     #[test]
