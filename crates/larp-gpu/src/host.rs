@@ -18048,6 +18048,8 @@ struct Presenter {
     height: u32,
     format: DXGI_FORMAT,
     copy: HostList,
+    /// Only returned here after a synchronous frame copy and CPU read.
+    capture_buffer: Option<ID3D12Resource>,
     /// With presents sent ahead ([`late`]): a list for each
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
@@ -18827,6 +18829,7 @@ impl Host {
             match resized {
                 Ok(()) => {
                     (p.width, p.height, p.format) = (width, height, format);
+                    p.capture_buffer = None;
                     let was = SWAPCHAIN_SIZE.swap(
                         (u64::from(width) << 32) | u64::from(height),
                         Ordering::AcqRel,
@@ -18977,14 +18980,18 @@ impl Host {
             }
 
             let diagnostic_composed = diagnostic_capture && drawn && !crate::capture::scene_only();
+            // Only a diagnostic capture saved on this thread recycles the last
+            // completed buffer. A photo's buffer belongs to the photo thread.
+            let mut spare = if diagnostic_capture { p.capture_buffer.take() } else { None };
             let composed_capture = (diagnostic_composed || photo.is_some())
                 .then(|| {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                    crate::capture::read_back(&self.device, list, &back)
+                    let spare = if photo.is_none() { spare.take() } else { None };
+                    crate::capture::read_frame(&self.device, list, &back, spare)
                 })
                 .flatten();
             let scene_capture = (diagnostic_capture && !diagnostic_composed)
-                .then(|| crate::capture::read_back(&self.device, list, texture))
+                .then(|| crate::capture::read_frame(&self.device, list, texture, spare.take()))
                 .flatten();
             // This presenter always submits the list below before another
             // present can use the panel. Frame generation can still cancel.
@@ -19026,7 +19033,13 @@ impl Host {
             }
             let diagnostic = if diagnostic_composed { composed_capture.as_ref() } else { scene_capture.as_ref() };
             if let Some((buffer, footprint)) = diagnostic {
+                // Read back at once: the copy has finished before the buffer is saved or reused.
+                debug_assert!(slot.is_none());
                 crate::capture::save_read_back(frame, buffer, footprint);
+            }
+            let kept = if diagnostic_composed && photo.is_some() { None } else { diagnostic };
+            if let Some((buffer, _)) = kept {
+                p.capture_buffer = Some(buffer.clone());
             }
             if let (Some(photo), Some((buffer, footprint))) = (photo, composed_capture) {
                 let hdr_paper_white = crate::hdr::hdr_active().then(crate::hdr::paper_white);
@@ -19216,6 +19229,7 @@ impl Host {
                 height,
                 format,
                 copy,
+                capture_buffer: None,
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
