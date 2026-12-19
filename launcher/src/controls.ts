@@ -237,6 +237,23 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'deferLists',
+    label: 'Deferred Render Lists (Experimental)',
+    description: 'Translates draw lists on separate threads instead of the render workers. Auto tries both and keeps the faster one. Turn off if textures stream in slowly.',
+    control: 'select',
+    choices: [['default', 'Default (on)'], ['auto', 'Auto'], ['0', 'Off']],
+  },
+  {
+    // "Synchronous" -> CompactionMode::UnderPressure: under memory pressure,
+    // placement runs inline on the frame submission thread (not the background
+    // worker) under a tight per-frame budget. Pressure-gated, not unconditional.
+    key: 'compactTextures',
+    label: 'Texture Memory Compaction (Experimental)',
+    description: 'Reclaims fragmented texture memory so streaming stays smooth. Synchronous places textures on the frame thread. Turn off if texture uploads stutter.',
+    control: 'select',
+    choices: [['default', 'Default (background)'], ['sync', 'Synchronous'], ['0', 'Off']],
+  },
+  {
     key: 'prepareMode',
     label: 'Shader preparation',
     description: 'Full prevents stutter best. Balanced is quicker. Fast skips ahead with more stutter.',
@@ -546,6 +563,8 @@ export const advancedEngineFields: string[] = [
   'dlssInt8',
   'upscaler_sharpener',
   'asyncCompute',
+  'deferLists',
+  'compactTextures',
   'prepareMode',
   'lazyPipelines',
   'gpuCrashDiagnostics',
