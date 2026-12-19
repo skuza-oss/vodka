@@ -18,6 +18,8 @@ use crate::object::{
     guid,
 };
 
+#[cfg(all(test, windows))]
+mod placedrt;
 mod texture_at_cache;
 
 /// The interfaces every device child also answers for.
