@@ -50,6 +50,7 @@ mod rain;
 mod rumble;
 mod settings;
 mod speaker;
+mod surface;
 mod synth;
 mod trigger;
 mod tuning;
@@ -120,8 +121,10 @@ pub(super) fn note_rumble_levels(low: f32, high: f32) {
 }
 
 /// Weather's current rain level (0 dry to 1), gated for shelter/pause here
-/// and stored for the haptics player's rain taps.
+/// and stored for the haptics player's rain taps. Also polls the ground
+/// material for surface-aware synthetic footsteps on the same weather tick.
 pub(super) fn set_rain_haptics(level: f32) {
+    surface::poll_from_weather_thread();
     rain::set_rain_from_weather(level);
 }
 

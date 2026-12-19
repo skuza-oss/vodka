@@ -117,8 +117,8 @@ const DS_STEPS: Group = group("Footsteps", &[
     Item::Option("ds_gait_step"), Item::Option("ds_step_pulse"), Item::Option("ds_sprint_pulse"),
     Item::Option("ds_sprint_thresh"), Item::Option("ds_step_freq"), Item::Option("ds_step_thresh"),
     Item::Option("ds_step_settle_ms"), Item::Option("ds_step_settle_gain"), Item::Option("ds_step_stereo"),
-    Item::Option("ds_step_swap_lr"), Item::Option("ds_step_sync"), Item::Option("ds_sfx_step"),
-    Item::Option("ds_sfx_diag"), Item::Option("ds_sfx_floor"), Item::Option("ds_sfx_ratio"),
+    Item::Option("ds_step_swap_lr"), Item::Option("ds_step_sync"), Item::Option("ds_step_surface"),
+    Item::Option("ds_sfx_step"), Item::Option("ds_sfx_diag"), Item::Option("ds_sfx_floor"), Item::Option("ds_sfx_ratio"),
     Item::Option("ds_footstep_boost"), Item::Option("ds_footstep_thresh"),
 ]);
 const DS_RAIN: Group = group("Rain and speaker", &[

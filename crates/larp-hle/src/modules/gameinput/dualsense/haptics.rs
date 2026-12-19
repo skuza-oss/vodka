@@ -545,7 +545,7 @@ mod player {
 
     use super::super::super::lock;
     use super::super::speaker;
-    use super::super::{env, live, rain, synth};
+    use super::super::{env, live, rain, surface, synth};
     use super::{Band, PLAYING, RATE, RING, Recorder, stats};
 
     /// `PKEY_Device_FriendlyName`.
@@ -893,6 +893,7 @@ mod player {
             let mut fallback = StepFallback::new();
             let mut last_step_fire_ms: f64 = f64::NEG_INFINITY;
             let mut active_amp = 0.0f32;
+            let mut active_soft = false;
             let mut settle_due_ms: f64 = -1.0;
             let mut settle_amp: f32 = 0.0;
             let mut was_moving = false;
@@ -1045,6 +1046,7 @@ mod player {
                             if now_f - last_step_fire_ms >= 90.0 {
                                 step_age = 0;
                                 active_amp = amp;
+                                active_soft = surface::step_soft_now();
                                 step_side = side;
                                 last_step_fire_ms = now_f;
                             }
@@ -1058,6 +1060,7 @@ mod player {
                                 if now_f - last_step_fire_ms >= 90.0 {
                                     step_age = 0;
                                     active_amp = amp;
+                                    active_soft = surface::step_soft_now();
                                     step_side = side;
                                     last_step_fire_ms = now_f;
                                 }
@@ -1074,6 +1077,7 @@ mod player {
                             if now_f - last_step_fire_ms >= 90.0 {
                                 step_age = 0;
                                 active_amp = amp;
+                                active_soft = surface::step_soft_now();
                                 step_side = side;
                                 last_step_fire_ms = now_f;
                             }
@@ -1091,6 +1095,7 @@ mod player {
                         fallback.tick(false, now_f, expected_ms, pulse_amp, step_stereo);
                         if !on_foot {
                             step_age = -1;
+                            active_soft = false;
                             settle_due_ms = -1.0;
                             step_side = -1;
                             settle_side = -1;
@@ -1098,6 +1103,7 @@ mod player {
                         if settle_due_ms >= 0.0 && on_foot && now_f >= settle_due_ms {
                             step_age = 0;
                             active_amp = settle_amp;
+                            active_soft = surface::step_soft_now();
                             step_side = settle_side;
                             settle_due_ms = -1.0;
                         }
@@ -1209,7 +1215,7 @@ mod player {
                         if pulse_stream {
                             if step_age >= 0 && step_age < step_frames {
                                 let t = step_age as f32 / RATE as f32;
-                                let s = synth::step_sample(t, step_freq, active_amp);
+                                let s = synth::step_sample(t, step_freq, active_amp, active_soft);
                                 match step_side {
                                     0 => sl += s,
                                     1 => sr += s,

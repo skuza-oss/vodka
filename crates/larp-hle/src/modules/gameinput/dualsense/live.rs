@@ -55,6 +55,7 @@ pub(super) const KEYS: &[&str] = &[
     "LARP_DS_STEP_STEREO",
     "LARP_DS_STEP_SWAP_LR",
     "LARP_DS_STEP_SYNC",
+    "LARP_DS_STEP_SURFACE",
     "LARP_DS_SFX_STEP",
     "LARP_DS_SFX_DIAG",
     "LARP_DS_SFX_FLOOR",

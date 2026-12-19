@@ -117,11 +117,11 @@ const UNLOCK_MUTEX: usize = 0x4D9_DAB0;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
-struct ProbeVec([f32; 4]);
+pub(super) struct ProbeVec(pub [f32; 4]);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct EntityHandle([u64; 2]);
+pub(super) struct EntityHandle(pub [u64; 2]);
 
 type ShapeProbeFn = unsafe extern "system" fn(
     start: *const ProbeVec,
@@ -139,10 +139,10 @@ type ShapeResultFn = unsafe extern "system" fn(
     include_material: bool,
 ) -> u32;
 
-/// The local player's world position, read from the title's ped pool slot
-/// (`+0x70` local f32 xyz, `+0x7c` sector: low i16 x, high i16 y; world =
-/// local + 32 × sector).
-fn local_player_position(base: usize) -> Option<[f32; 3]> {
+/// The local player's ped pointer and world position, read from the title's
+/// ped pool slot (`+0x70` local f32 xyz, `+0x7c` sector: low i16 x, high i16 y;
+/// world = local + 32 × sector).
+pub(super) fn local_player_pose(base: usize) -> Option<(usize, [f32; 3])> {
     if base == 0 {
         return None;
     }
@@ -163,13 +163,17 @@ fn local_player_position(base: usize) -> Option<[f32; 3]> {
         let sx = f32::from((sector & 0xffff) as u16 as i16);
         let sy = f32::from((sector >> 16) as u16 as i16);
         let pos = [x + 32.0 * sx, y + 32.0 * sy, z];
-        pos.iter().all(|v| v.is_finite()).then_some(pos)
+        pos.iter().all(|v| v.is_finite()).then_some((player, pos))
     }
+}
+
+pub(super) fn local_player_position(base: usize) -> Option<[f32; 3]> {
+    local_player_pose(base).map(|(_, pos)| pos)
 }
 
 /// Runs `f` holding the title's global native mutex (the shape test stubs do
 /// the same). The lock is recursive for the title thread.
-unsafe fn with_native_lock<R>(base: usize, f: impl FnOnce() -> R) -> R {
+pub(super) unsafe fn with_native_lock<R>(base: usize, f: impl FnOnce() -> R) -> R {
     // SAFETY: mapped title functions for this exact build, with its mutex.
     unsafe {
         let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK_MUTEX);

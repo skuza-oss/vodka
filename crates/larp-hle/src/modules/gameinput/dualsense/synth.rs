@@ -166,13 +166,39 @@ fn step_thresh() -> f32 {
     *THRESH
 }
 
+/// Shape of the decaying synthetic footstep thump for one ground class.
+/// Hard ground keeps the original 4 ms attack / 28 ms decay at full level;
+/// soft ground (grass, mud, loose terrain) is quieter, slightly lower and
+/// has a gentler attack and shorter decay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StepProfile {
+    pub(super) freq_scale: f32,
+    pub(super) amp_scale: f32,
+    pub(super) attack: f32,
+    pub(super) decay: f32,
+}
+
+pub(super) const STEP_HARD: StepProfile = StepProfile {
+    freq_scale: 1.0,
+    amp_scale: 1.0,
+    attack: 0.004,
+    decay: 0.028,
+};
+
+pub(super) const STEP_SOFT: StepProfile = StepProfile {
+    freq_scale: 0.85,
+    amp_scale: 0.55,
+    attack: 0.008,
+    decay: 0.023,
+};
+
 /// One sample of the decaying footstep thump at `t` seconds into the step:
-/// 4 ms attack then exponential decay (28 ms time constant), `freq` Hz sine,
-/// peak `amp`.
-pub(super) fn step_sample(t: f32, freq: f32, amp: f32) -> f32 {
-    let attack = 0.004f32;
-    let env = (t / attack).min(1.0) * (-t / 0.028).exp();
-    (t * std::f32::consts::TAU * freq).sin() * env * amp
+/// `freq` Hz sine, scaled by `amp` and the profile for `soft` (false = hard
+/// ground default/fallback).
+pub(super) fn step_sample(t: f32, freq: f32, amp: f32, soft: bool) -> f32 {
+    let profile = if soft { STEP_SOFT } else { STEP_HARD };
+    let env = (t / profile.attack).min(1.0) * (-t / profile.decay).exp();
+    (t * std::f32::consts::TAU * (freq * profile.freq_scale).max(5.0)).sin() * env * amp * profile.amp_scale
 }
 
 // Exact-sync onset detector (`LARP_DS_STEP_SYNC=1`): while walking/running on
@@ -825,21 +851,54 @@ mod tests {
 
     #[test]
     fn step_pulse_is_a_decaying_low_frequency_thump() {
-        assert_eq!(step_sample(0.0, 50.0, 0.1), 0.0);
+        assert_eq!(step_sample(0.0, 50.0, 0.1, false), 0.0);
         let peak = (0..100)
-            .map(|i| step_sample(i as f32 * 0.001, 50.0, 0.1).abs())
+            .map(|i| step_sample(i as f32 * 0.001, 50.0, 0.1, false).abs())
             .fold(0.0f32, f32::max);
         assert!(peak > 0.03 && peak <= 0.1, "{peak}");
         let window_peak = |lo: f32, hi: f32| {
             let mut m = 0.0f32;
             let mut t = lo;
             while t < hi {
-                m = m.max(step_sample(t, 50.0, 0.1).abs());
+                m = m.max(step_sample(t, 50.0, 0.1, false).abs());
                 t += 0.0002;
             }
             m
         };
         assert!(window_peak(0.004, 0.014) > window_peak(0.055, 0.065));
+    }
+
+    #[test]
+    fn soft_step_is_quieter_duller_and_gentler_than_hard() {
+        assert_eq!(STEP_HARD.amp_scale, 1.0);
+        assert_eq!(STEP_HARD.freq_scale, 1.0);
+        assert!(STEP_SOFT.amp_scale < 0.7);
+        assert!(STEP_SOFT.freq_scale < 1.0);
+        assert!(STEP_SOFT.attack > STEP_HARD.attack);
+        assert!(STEP_SOFT.decay < STEP_HARD.decay);
+        let sample_peak = |soft: bool| {
+            let mut m = 0.0f32;
+            let mut t = 0.0f32;
+            while t < 0.1 {
+                m = m.max(step_sample(t, 50.0, 0.1, soft).abs());
+                t += 0.0001;
+            }
+            m
+        };
+        let hard = sample_peak(false);
+        let soft = sample_peak(true);
+        assert!(soft > hard * 0.35 && soft < hard * 0.7, "soft {soft} vs hard {hard}");
+        let energy = |soft: bool| {
+            let mut sum = 0.0f64;
+            let mut t = 0.0f32;
+            while t < 0.1 {
+                let s = f64::from(step_sample(t, 50.0, 0.1, soft));
+                sum += s * s;
+                t += 0.0001;
+            }
+            sum
+        };
+        assert!(energy(true) < energy(false) * 0.5);
     }
 
     #[test]
