@@ -345,6 +345,33 @@ pub(crate) fn driver_labels(vendor: u32, version: Option<u64>) -> (String, Optio
     (format!("{a}.{b}.{c}.{d}"), release)
 }
 
+/// Undo DXVK's `dxgi.hideNvidiaGpu` (on by default): under Wine its
+/// `dxgi.dll` reports an NVIDIA card as an RX 6700 XT (`0x1002:0x73df`) but
+/// keeps the real adapter name. Read as AMD, the host would get the RDNA 2
+/// shader workarounds and lose the NVIDIA paths (#2543). Only under Wine,
+/// and only when the name says NVIDIA, so a real AMD card is never touched.
+/// Apply it to every adapter description read before vendor checks.
+pub(crate) fn unspoof(desc: &mut windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1) {
+    unspoof_on(desc, crate::host::on_wine());
+}
+
+fn unspoof_on(desc: &mut windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1, wine: bool) {
+    if !wine || Vendor::from(desc.VendorId) != Vendor::Amd {
+        return;
+    }
+    let name = String::from_utf16_lossy(&desc.Description);
+    if name.trim_start().to_ascii_uppercase().starts_with("NVIDIA") {
+        tracing::warn!(
+            name = name.trim_end_matches('\0'),
+            device = format_args!("{:#06x}", desc.DeviceId),
+            "host device: DXGI reports an NVIDIA adapter as AMD (DXVK dxgi.hideNvidiaGpu); treating it as \
+             NVIDIA. Set dxgi.hideNvidiaGpu = False in dxvk.conf to silence this"
+        );
+        desc.VendorId = NVIDIA;
+        desc.DeviceId = 0;
+    }
+}
+
 static HOST: OnceLock<HostPolicy> = OnceLock::new();
 static STAND_IN: OnceLock<TranslationProfile> = OnceLock::new();
 static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1164,6 +1191,30 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn unspoofs_only_nvidia_names_under_wine() {
+        let named = |vendor: u32, name: &str| {
+            let mut desc = windows::Win32::Graphics::Dxgi::DXGI_ADAPTER_DESC1 {
+                VendorId: vendor,
+                DeviceId: 0x73df,
+                ..Default::default()
+            };
+            for (slot, unit) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+                *slot = unit;
+            }
+            desc
+        };
+        let mut spoofed = named(AMD, "NVIDIA GeForce RTX 5080 Laptop GPU");
+        unspoof_on(&mut spoofed, true);
+        assert_eq!((spoofed.VendorId, spoofed.DeviceId), (NVIDIA, 0));
+        let mut native = named(AMD, "NVIDIA GeForce RTX 5080 Laptop GPU");
+        unspoof_on(&mut native, false);
+        assert_eq!(native.VendorId, AMD);
+        let mut radeon = named(AMD, "AMD Radeon RX 6700 XT");
+        unspoof_on(&mut radeon, true);
+        assert_eq!(radeon.VendorId, AMD);
     }
 
     #[test]

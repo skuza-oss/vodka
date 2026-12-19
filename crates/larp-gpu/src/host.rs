@@ -2715,7 +2715,8 @@ fn select_device(usage: HostUse) -> Result<SelectedDevice, DeviceFailure> {
             })
             .filter_map(|adapter| {
                 // SAFETY: a live adapter from the enumeration above.
-                let desc = unsafe { adapter.GetDesc1() }.ok()?;
+                let mut desc = unsafe { adapter.GetDesc1() }.ok()?;
+                crate::vendor::unspoof(&mut desc);
                 hardware_adapter(&desc).then_some((adapter, desc))
             })
             .collect::<Vec<_>>()
@@ -2820,7 +2821,8 @@ pub(crate) fn amd_test_device() -> windows::core::Result<ID3D12Device> {
                 Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
                 result => result?,
             };
-            let desc = adapter.GetDesc1()?;
+            let mut desc = adapter.GetDesc1()?;
+            crate::vendor::unspoof(&mut desc);
             if crate::vendor::Vendor::from(desc.VendorId) != crate::vendor::Vendor::Amd
                 || !hardware_adapter(&desc)
                 || desc.Flags & DXGI_ADAPTER_FLAG_REMOTE.0 as u32 != 0
@@ -13536,7 +13538,9 @@ impl Host {
     /// The adapter selected for this device, never the title's emulated adapter.
     pub(crate) fn nr_adapter(&self) -> Option<DXGI_ADAPTER_DESC1> {
         // SAFETY: a live DXGI adapter, queried once when NR is requested.
-        unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
+        let mut desc = unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()?;
+        crate::vendor::unspoof(&mut desc);
+        Some(desc)
     }
 
     /// [`Host::run_own`] for a list of the layer's that reads the picture

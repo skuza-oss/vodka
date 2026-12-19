@@ -51,10 +51,11 @@ fn only_nvidia(target: LUID) -> Option<bool> {
         let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
         let mut found = false;
         for index in 0.. {
-            let desc = match factory.EnumAdapters1(index) {
+            let mut desc = match factory.EnumAdapters1(index) {
                 Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => return Some(found),
                 result => result.ok()?.GetDesc1().ok()?,
             };
+            crate::vendor::unspoof(&mut desc);
             if crate::vendor::Vendor::from(desc.VendorId) == crate::vendor::Vendor::Nvidia {
                 if found || desc.AdapterLuid != target {
                     return Some(false);
