@@ -25,8 +25,8 @@ use std::{path::Path, process::Command};
 pub(crate) fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     Command::new(path)
 }
-pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> bool {
-    false
+pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> super::NvProfileAttempt {
+    super::NvProfileAttempt::from_exit_code(None)
 }
 pub(crate) fn ensure_nvprofile(_: &Path, _: &Path, _: &mut crate::process::Output) {}
 pub(crate) fn setup_preview(_: &str, _: bool, _: &crate::config::Config) -> anyhow::Result<serde_json::Value> {
