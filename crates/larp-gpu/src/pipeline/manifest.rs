@@ -289,6 +289,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FSR_PATH",
     "LARP_XESS_PATH",
     "LARP_LATEWARP_PATH",
+    // How the process ends (lifecycle.rs exit path); no pipeline description follows from it.
+    "LARP_CLEAN_EXIT",
+    "LARP_CLEAN_EXIT_TIMEOUT_MS",
     // CPU scheduling, audio, streaming and promoted-stage cache knobs.
     "LARP_DISABLE_ECOQOS",
     "LARP_PROMOTED_STAGE_CACHE",
@@ -1095,7 +1098,7 @@ mod tests {
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_SHARPENING", "LARP_SHARPENER", "LARP_SHARPEN_RCAS_TILE",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",
-            "LARP_STRIPED_SWEEP", "LARP_UPLOAD_TAILS",
+            "LARP_STRIPED_SWEEP", "LARP_UPLOAD_TAILS", "LARP_CLEAN_EXIT", "LARP_CLEAN_EXIT_TIMEOUT_MS",
             "LARP_DISABLE_ECOQOS", "LARP_PROMOTED_STAGE_CACHE",
             "LARP_HEAP_PASS_DEFER_WAIT", "LARP_ENTRY_BUSY_DIRECT", "LARP_HEAP_SCATTER", "LARP_HEAP_GAP",
             "LARP_ASYNC_PRELUDE_SPLIT", "LARP_CARD_CLOCK",

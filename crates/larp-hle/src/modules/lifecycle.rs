@@ -333,9 +333,162 @@ fn end() {
     // Compiled host pipelines kept for the next run.
     larp_gpu::pipeline::save_pipeline_cache();
     larp_gpu::dlss::nr::clean_exit(0);
+    let switch = std::env::var_os("LARP_CLEAN_EXIT");
+    let wine = larp_gpu::runs_under_wine();
+    let frame_generation = larp_gpu::streamline::active() || larp_gpu::dlssfg::running().is_some();
+    let clean = clean_exit(switch.as_deref(), wine, frame_generation);
+    tracing::info!(
+        clean,
+        wine,
+        frame_generation,
+        switch = ?switch,
+        "title: process ends with {}",
+        if clean { "ExitProcess" } else { "TerminateProcess" }
+    );
+    if clean {
+        // `ExitProcess` can take a minute under Wine (#3844): hide the
+        // title's windows first so the game visibly closes at once, and
+        // arm a watchdog that falls back to `TerminateProcess`.
+        let hidden = hide_windows();
+        let timeout = clean_exit_timeout(std::env::var_os("LARP_CLEAN_EXIT_TIMEOUT_MS").as_deref());
+        tracing::info!(
+            hidden,
+            timeout_ms = timeout.map(|t| t.as_millis() as u64),
+            "title: windows hidden, ExitProcess watchdog armed"
+        );
+        if let Some(timeout) = timeout {
+            arm_exit_watchdog(timeout);
+        }
+    }
     larp_core::logging::shutdown();
+    if clean {
+        // SAFETY: ends this process normally. Under Wine only this runs the
+        // host's exit handlers, where NVIDIA's driver commits its shader
+        // disk cache (#3842); `TerminateProcess` loses it every run.
+        unsafe { windows_sys::Win32::System::Threading::ExitProcess(0) };
+    }
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+}
+
+/// Whether `end` ends the process with `ExitProcess` (DLL teardown and,
+/// under Wine, the host's exit handlers) instead of `TerminateProcess`.
+/// `LARP_CLEAN_EXIT=1`/`0` decides; otherwise only under Wine, and not
+/// while frame generation runs (its threads must not see DLL teardown).
+fn clean_exit(env: Option<&std::ffi::OsStr>, wine: bool, frame_generation: bool) -> bool {
+    match env.and_then(|v| v.to_str()).map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => wine && !frame_generation,
+    }
+}
+
+/// How long `ExitProcess` may take before the watchdog ends the process
+/// with `TerminateProcess`.
+const CLEAN_EXIT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The watchdog delay: `LARP_CLEAN_EXIT_TIMEOUT_MS` in milliseconds, `0`
+/// turns the watchdog off (`None`); unset or unparsable means the default.
+fn clean_exit_timeout(env: Option<&std::ffi::OsStr>) -> Option<Duration> {
+    match env.and_then(|v| v.to_str()).map(|v| v.trim().parse::<u64>()) {
+        Some(Ok(0)) => None,
+        Some(Ok(ms)) => Some(Duration::from_millis(ms)),
+        _ => Some(CLEAN_EXIT_TIMEOUT),
+    }
+}
+
+/// Ends the process with `TerminateProcess` if `ExitProcess` has not
+/// finished after `timeout`. This covers a stall before `ExitProcess` ends
+/// the other threads (e.g. waiting for the loader lock); a stall after that
+/// point also ends this thread, and only the hidden windows remain.
+fn arm_exit_watchdog(timeout: Duration) {
+    let spawned = std::thread::Builder::new()
+        .name("larp: exit watchdog".into())
+        .spawn(move || {
+            std::thread::sleep(timeout);
+            // Logging is shut down by now; stderr is all that is left.
+            eprintln!(
+                "larp: ExitProcess did not finish within {} ms, ending with TerminateProcess",
+                timeout.as_millis()
+            );
+            // SAFETY: ends this process, as `end` does without a clean exit.
+            unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(%e, "title: exit watchdog not started");
+    }
+}
+
+/// Hides this process's visible top-level windows. Windows of other threads
+/// are hidden asynchronously (their thread may be busy or blocked), so wait
+/// a moment, bounded, for them to go. Returns how many were visible.
+fn hide_windows() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+    unsafe extern "system" fn collect(hwnd: HWND, windows: LPARAM) -> i32 {
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from `EnumWindows`; `pid` is a local.
+        unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY: as above.
+        if pid == unsafe { GetCurrentProcessId() } && unsafe { wm::IsWindowVisible(hwnd) } != 0 {
+            // SAFETY: `windows` is the `Vec` `hide_windows` passes below.
+            unsafe { (*(windows as *mut Vec<HWND>)).push(hwnd) };
+        }
+        1
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only pushes into `windows`, which outlives the call.
+    unsafe { wm::EnumWindows(Some(collect), &mut windows as *mut Vec<HWND> as LPARAM) };
+    // SAFETY: plain calls on window handles of this process.
+    unsafe {
+        let me = GetCurrentThreadId();
+        for &hwnd in &windows {
+            if wm::GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) == me {
+                wm::ShowWindow(hwnd, wm::SW_HIDE);
+            } else {
+                wm::ShowWindowAsync(hwnd, wm::SW_HIDE);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(250);
+        while windows.iter().any(|&hwnd| wm::IsWindowVisible(hwnd) != 0)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    windows.len()
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::{CLEAN_EXIT_TIMEOUT, clean_exit, clean_exit_timeout};
+    use std::time::Duration;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn clean_exit_only_under_wine_without_frame_generation() {
+        assert!(clean_exit(None, true, false));
+        assert!(!clean_exit(None, true, true));
+        assert!(!clean_exit(None, false, false));
+        assert!(!clean_exit(Some(OsStr::new("")), false, false));
+    }
+
+    #[test]
+    fn clean_exit_switch_overrides_the_default() {
+        assert!(clean_exit(Some(OsStr::new("1")), false, true));
+        assert!(!clean_exit(Some(OsStr::new("0")), true, false));
+        assert!(clean_exit(Some(OsStr::new("junk")), true, false));
+    }
+
+    #[test]
+    fn clean_exit_timeout_parses_the_switch() {
+        assert_eq!(clean_exit_timeout(None), Some(CLEAN_EXIT_TIMEOUT));
+        assert_eq!(clean_exit_timeout(Some(OsStr::new("5000"))), Some(Duration::from_millis(5000)));
+        assert_eq!(clean_exit_timeout(Some(OsStr::new(" 1500 "))), Some(Duration::from_millis(1500)));
+        assert_eq!(clean_exit_timeout(Some(OsStr::new("0"))), None);
+        assert_eq!(clean_exit_timeout(Some(OsStr::new(""))), Some(CLEAN_EXIT_TIMEOUT));
+        assert_eq!(clean_exit_timeout(Some(OsStr::new("-1"))), Some(CLEAN_EXIT_TIMEOUT));
+        assert_eq!(clean_exit_timeout(Some(OsStr::new("20s"))), Some(CLEAN_EXIT_TIMEOUT));
+    }
 }
 
 pub(crate) fn module() -> HleModule {
