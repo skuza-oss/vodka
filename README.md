@@ -81,6 +81,8 @@ Turn on HDR in Windows, enable **HDR** in **Settings → Display**, then restart
 
 If the picture starts dim, change **Picture brightness** under **F10 → Display** and change it back. The game normally gets a one-frame black level adjustment shortly after the world appears to refresh its HDR settings. Set `LARP_HDR_REFRESH=0` to disable this startup workaround for troubleshooting.
 
+If ray-traced reflections look broken or corrupted (#3417), try setting `LARP_COPY_BARRIER_SYNC_ALL=1` before starting the launcher. It restores the older, fuller GPU wait before constant and buffer snapshot copies. This costs some performance, so it is off by default. Please report whether it helps.
+
 ### Linux launcher
 
 Windows and Linux use the same Tauri launcher. On Linux, install GTK 3 and WebKitGTK 4.1, extract `vodka-linux-x86_64.tar.gz` on a Linux filesystem and run `./vodka-launcher` inside the extracted `vodka` directory. In **System**, choose Proton with umu or an initialized Wine prefix for the Windows runtime, then select **Check setup**. Linux support is experimental. See the [Linux guide](linux/README.md) for dependencies, manual updates and command-line helpers.

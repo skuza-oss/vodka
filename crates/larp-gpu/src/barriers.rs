@@ -1498,11 +1498,40 @@ fn record_buffers(list: &HostList, barriers: &[Buffer]) {
     unsafe { list.list7.Barrier(&[group]) };
 }
 
+/// The `LARP_COPY_BARRIER_SYNC_ALL=1` setting for a raw env value: only `1`
+/// (after trimming) turns it on; unset or anything else keeps the scoped
+/// card-copy source barriers.
+fn copy_barrier_sync_all_setting(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim), Some("1"))
+}
+
+/// Whether card-copy source barriers use the pre-7e11294 `SYNC_ALL` /
+/// `ACCESS_COMMON` scope (default off; `LARP_COPY_BARRIER_SYNC_ALL=1` for
+/// A/B runs of broken RT reflections, #3417). The scoped barrier only waits
+/// for shader UAV writes, UAV clears and copies, so a shadow last written
+/// another way (acceleration-structure builds or copies, post-build info,
+/// resolves, ...) is not waited on.
+fn copy_barrier_sync_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| copy_barrier_sync_all_setting(std::env::var("LARP_COPY_BARRIER_SYNC_ALL").ok().as_deref()))
+}
+
+/// The sync/access scope on the card-copy source's far side: GPU buffer
+/// writers only, or everything (`SYNC_ALL` / `ACCESS_COMMON`) with `full`.
+fn card_copy_writer_scope(shader_sync: u32, full: bool) -> (u32, u32) {
+    if full {
+        (SYNC_ALL, ACCESS_COMMON)
+    } else {
+        (shader_sync | SYNC_CLEAR_UAV | SYNC_COPY, ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST)
+    }
+}
+
 fn card_copy_barriers_before(
     compute: bool,
     src: Option<*mut core::ffi::c_void>,
     dst: *mut core::ffi::c_void,
     dst_was_readable: bool,
+    full_source: bool,
 ) -> ([Buffer; 2], usize) {
     let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
     // Graphics root/table descriptors use DATA_STATIC_WHILE_SET_AT_EXECUTE, which
@@ -1511,8 +1540,7 @@ fn card_copy_barriers_before(
     // Scope source waits strictly to GPU buffer writers (UAV shaders, ClearUAV,
     // prior copies), never SYNC_ALL / ACCESS_COMMON, which drains graphics
     // RTV/DSV/OM/RT stages and flushes all caches on every snapshot copy.
-    let writer_sync = shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
-    let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+    let (writer_sync, writer_access) = card_copy_writer_scope(shader_sync, full_source);
     let mut barriers = [Buffer {
         sync: [0, 0],
         access: [0, 0],
@@ -1548,13 +1576,13 @@ fn card_copy_barriers_after(
     compute: bool,
     src: Option<*mut core::ffi::c_void>,
     dst: *mut core::ffi::c_void,
+    full_source: bool,
 ) -> ([Buffer; 2], usize) {
     let shader_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_ALL_SHADING };
     let dst_read_sync = if compute { SYNC_COMPUTE_SHADING } else { SYNC_DRAW | SYNC_ALL_SHADING };
     // CopyBufferRegion only reads `src`; only subsequent GPU buffer writes need
     // WAR ordering after `SYNC_COPY`, never a full-GPU SYNC_ALL / ACCESS_COMMON stall.
-    let writer_sync = shader_sync | SYNC_CLEAR_UAV | SYNC_COPY;
-    let writer_access = ACCESS_UNORDERED_ACCESS | ACCESS_COPY_DEST;
+    let (writer_sync, writer_access) = card_copy_writer_scope(shader_sync, full_source);
     let mut barriers = [Buffer {
         sync: [SYNC_COPY, dst_read_sync],
         access: [ACCESS_COPY_DEST, ACCESS_CONSTANT_BUFFER | ACCESS_SHADER_RESOURCE],
@@ -1596,6 +1624,7 @@ pub(crate) fn card_copy_before(
         src.map(Interface::as_raw),
         dst.as_raw(),
         dst_was_readable,
+        copy_barrier_sync_all(),
     );
     if count > 0 {
         record_buffers(list, &barriers[..count]);
@@ -1614,6 +1643,7 @@ pub(crate) fn card_copy_after(
         list.compute,
         src.map(Interface::as_raw),
         dst.as_raw(),
+        copy_barrier_sync_all(),
     );
     record_buffers(list, &barriers[..count]);
 }
@@ -3840,9 +3870,9 @@ mod copy_source_layout_tests {
         for compute in [false, true] {
             for source in [None, Some(src)] {
                 for (buffers, count) in [
-                    card_copy_barriers_before(compute, source, dst, false),
-                    card_copy_barriers_before(compute, source, dst, true),
-                    card_copy_barriers_after(compute, source, dst),
+                    card_copy_barriers_before(compute, source, dst, false, false),
+                    card_copy_barriers_before(compute, source, dst, true, false),
+                    card_copy_barriers_after(compute, source, dst, false),
                 ] {
                     for barrier in &buffers[..count] {
                         for side in 0..2 {
@@ -3853,6 +3883,30 @@ mod copy_source_layout_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn copy_barrier_sync_all_toggle_restores_pre_7e11294_source_scope() {
+        assert!(!copy_barrier_sync_all_setting(None));
+        assert!(!copy_barrier_sync_all_setting(Some("0")));
+        assert!(!copy_barrier_sync_all_setting(Some("")));
+        assert!(copy_barrier_sync_all_setting(Some("1")));
+        assert!(copy_barrier_sync_all_setting(Some(" 1 ")));
+        let src = 0x1000usize as *mut core::ffi::c_void;
+        let dst = 0x2000usize as *mut core::ffi::c_void;
+        for compute in [false, true] {
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, true, true);
+            assert_eq!(n, 2);
+            assert_eq!(before[1].resource, src);
+            assert_eq!(before[1].sync, [SYNC_ALL, SYNC_COPY]);
+            assert_eq!(before[1].access, [ACCESS_COMMON, ACCESS_COPY_SOURCE]);
+            let (after, n) = card_copy_barriers_after(compute, Some(src), dst, true);
+            assert_eq!(n, 2);
+            assert_eq!(after[1].sync, [SYNC_COPY, SYNC_ALL]);
+            assert_eq!(after[1].access, [ACCESS_COPY_SOURCE, ACCESS_COMMON]);
+            // The slab (dst) side stays scoped either way.
+            assert_eq!(after[0].sync[1] & SYNC_ALL, 0);
         }
     }
 
@@ -3893,14 +3947,14 @@ mod copy_source_layout_tests {
             let expected_writer_sync = expected_shader_sync | D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0 as u32 | SYNC_COPY;
 
             // Fresh slab + GPU shadow source: scoped buffer-writer -> COPY/COPY_SOURCE (no SYNC_ALL).
-            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, false);
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, false, false);
             assert_eq!(n, 1);
             assert_eq!(before[0].resource, src);
             assert_eq!(before[0].sync, [expected_writer_sync, SYNC_COPY]);
             assert_eq!(before[0].access, [writer_access, ACCESS_COPY_SOURCE]);
 
             // Already-readable slab + GPU shadow source: both dst and src synchronized without SYNC_ALL.
-            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, true);
+            let (before, n) = card_copy_barriers_before(compute, Some(src), dst, true, false);
             assert_eq!(n, 2);
             assert_eq!(before[0].resource, dst);
             assert_eq!(before[0].sync, [expected_dst_read_sync, SYNC_COPY]);
@@ -3910,15 +3964,15 @@ mod copy_source_layout_tests {
             assert_eq!(before[1].access, [writer_access, ACCESS_COPY_SOURCE]);
 
             // Zero-pad-only fill (no shadow source): nothing before on fresh slab, only dst on reused slab.
-            assert_eq!(card_copy_barriers_before(compute, None, dst, false).1, 0);
-            let (before, n) = card_copy_barriers_before(compute, None, dst, true);
+            assert_eq!(card_copy_barriers_before(compute, None, dst, false, false).1, 0);
+            let (before, n) = card_copy_barriers_before(compute, None, dst, true, false);
             assert_eq!(n, 1);
             assert_eq!(before[0].resource, dst);
             assert_eq!(before[0].sync, [expected_dst_read_sync, SYNC_COPY]);
             assert_eq!(before[0].access, [readable, ACCESS_COPY_DEST]);
 
             // After copy with shadow source: dst becomes readable and src gets WAR barrier for GPU buffer writers only.
-            let (after, n) = card_copy_barriers_after(compute, Some(src), dst);
+            let (after, n) = card_copy_barriers_after(compute, Some(src), dst, false);
             assert_eq!(n, 2);
             assert_eq!(after[0].resource, dst);
             assert_eq!(after[0].sync, [SYNC_COPY, expected_dst_read_sync]);
@@ -3928,7 +3982,7 @@ mod copy_source_layout_tests {
             assert_eq!(after[1].access, [ACCESS_COPY_SOURCE, writer_access]);
 
             // After zero-pad-only copy: only dst transitions to shader readable.
-            let (after, n) = card_copy_barriers_after(compute, None, dst);
+            let (after, n) = card_copy_barriers_after(compute, None, dst, false);
             assert_eq!(n, 1);
             assert_eq!(after[0].resource, dst);
             assert_eq!(after[0].sync, [SYNC_COPY, expected_dst_read_sync]);
