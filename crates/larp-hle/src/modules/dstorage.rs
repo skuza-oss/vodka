@@ -894,6 +894,7 @@ fn set_worker_priority(priority: i32, burst: bool) -> bool {
 /// Run the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) {
     crate::modules::placement::bind_background_ecores(true);
+    crate::modules::placement::prefer_background_ideal_core(reader);
     static PRIORITY: OnceLock<(i32, bool)> = OnceLock::new();
     let (primary, auto) = *PRIORITY.get_or_init(|| {
         let asked = std::env::var("LARP_DSTORAGE_PRIORITY").ok();
