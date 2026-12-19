@@ -1,4 +1,7 @@
 export default {
+  "Uncapped": "Sınırsız",
+  "Pre-rendered frames": "Önceden işlenen kareler",
+  "Drop extra frames": "Fazla kareleri atla",
   "Settings profile": "Ayar profili",
   "Manage profiles": "Profilleri yönet",
   "Choose the settings to use next time you play.": "Bir sonraki oyun oturumunda kullanılacak ayarları seç.",

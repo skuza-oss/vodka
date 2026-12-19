@@ -1,6 +1,9 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Uncapped": "제한 없음",
+  "Pre-rendered frames": "사전 렌더링 프레임",
+  "Drop extra frames": "초과 프레임 버리기",
   "Settings profile": "설정 프로필",
   "Manage profiles": "프로필 관리",
   "Choose the settings to use next time you play.": "다음에 게임을 시작할 때 사용할 설정을 선택하세요.",

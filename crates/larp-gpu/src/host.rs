@@ -17956,15 +17956,14 @@ impl Host {
                         p.meter.frame(p.hwnd);
                         return Some(false);
                     }
-                    // Hold the present until one of those in the air lands.
-                    let oldest = p
-                        .ahead
-                        .iter()
-                        .map(|(_, flown)| *flown)
-                        .filter(|flown| *flown > finished)
-                        .min()
-                        .unwrap_or(finished);
-                    relay_wait(WHY_PRERENDER, |_| FINISHED.load(Ordering::Acquire) >= oldest);
+                    // A live limit reduction can require more than one flight to land.
+                    if let Some(until) = crate::present_queue::wait_fence(
+                        p.ahead.iter().map(|(_, flown)| *flown),
+                        finished,
+                        limit,
+                    ) {
+                        relay_wait(WHY_PRERENDER, |_| FINISHED.load(Ordering::Acquire) >= until);
+                    }
                     finished = FINISHED.load(Ordering::Acquire);
                     air = in_air(finished);
                 }

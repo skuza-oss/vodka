@@ -1,5 +1,8 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "Uncapped": "Без ограничения",
+  "Pre-rendered frames": "Предварительно отрисованные кадры",
+  "Drop extra frames": "Отбрасывать лишние кадры",
   "Settings profile": "Профиль настроек",
   "Manage profiles": "Управление профилями",
   "Choose the settings to use next time you play.": "Выберите настройки для следующего запуска игры.",

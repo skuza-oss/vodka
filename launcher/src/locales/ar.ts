@@ -1,4 +1,7 @@
 export default {
+  "Uncapped": "بلا حد",
+  "Pre-rendered frames": "الإطارات المرسومة مسبقًا",
+  "Drop extra frames": "تخطّي الإطارات الزائدة",
   "Settings profile": "ملف إعدادات شخصي",
   "Manage profiles": "إدارة الملفات الشخصية",
   "Choose the settings to use next time you play.": "اختر الإعدادات التي ستستخدمها في المرة القادمة التي تلعب فيها.",

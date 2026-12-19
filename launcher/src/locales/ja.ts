@@ -1,6 +1,9 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "Uncapped": "上限なし",
+  "Pre-rendered frames": "事前レンダリングフレーム",
+  "Drop extra frames": "余分なフレームを破棄",
   "Settings profile": "設定プロファイル",
   "Manage profiles": "プロファイルを管理",
   "Choose the settings to use next time you play.": "次回のプレイで使用する設定を選択します。",

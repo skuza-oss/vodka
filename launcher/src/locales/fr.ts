@@ -1,6 +1,9 @@
 // Traduction française du lanceur VODKA.
 // La clé est le texte anglais source ; utilisez les mêmes arguments numérotés ({0}, {1}…) dans la traduction.
 export default {
+  "Uncapped": "Sans limite",
+  "Pre-rendered frames": "Images prérendues",
+  "Drop extra frames": "Ignorer les images excédentaires",
   "Settings profile": "Profil de réglages",
   "Manage profiles": "Gérer les profils",
   "Choose the settings to use next time you play.": "Choisissez les réglages à utiliser au prochain lancement du jeu.",

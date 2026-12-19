@@ -1,5 +1,8 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "Uncapped": "不限制",
+  "Pre-rendered frames": "预渲染帧数",
+  "Drop extra frames": "丢弃多余帧",
   "Settings profile": "设置方案",
   "Manage profiles": "管理方案",
   "Choose the settings to use next time you play.": "选择下次启动游戏时使用的设置。",

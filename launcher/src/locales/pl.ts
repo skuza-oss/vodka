@@ -1,4 +1,7 @@
 export default {
+  "Uncapped": "Bez limitu",
+  "Pre-rendered frames": "Klatki renderowane z wyprzedzeniem",
+  "Drop extra frames": "Odrzucaj nadmiarowe klatki",
   "Settings profile": "Profil ustawień",
   "Manage profiles": "Zarządzaj profilami",
   "Choose the settings to use next time you play.": "Wybierz ustawienia na następne uruchomienie gry.",

@@ -1,4 +1,7 @@
 export default {
+  "Uncapped": "Senza limite",
+  "Pre-rendered frames": "Fotogrammi prerenderizzati",
+  "Drop extra frames": "Scarta i fotogrammi in eccesso",
   "Settings profile": "Profilo delle impostazioni",
   "Manage profiles": "Gestisci profili",
   "Choose the settings to use next time you play.": "Scegli le impostazioni per la prossima sessione di gioco.",

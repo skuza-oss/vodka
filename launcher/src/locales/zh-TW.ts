@@ -1,6 +1,9 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "Uncapped": "不限制",
+  "Pre-rendered frames": "預先算繪影格數",
+  "Drop extra frames": "捨棄多餘影格",
   "Settings profile": "設定檔",
   "Manage profiles": "管理設定檔",
   "Choose the settings to use next time you play.": "選擇下次啟動遊戲時要使用的設定。",
