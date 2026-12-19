@@ -279,7 +279,7 @@ fn signature_separates_real_differences() {
     );
     macro_rules! bump {($($field:ident),*)=>{$({let mut t=s.clone();t.$field^=1;different(t);})*}}
     bump!(max_wave, float_bits, view_heap, view_title, loop_limit, shader_opt);
-    for field in 0..6 {
+    for field in 0..8 {
         let mut t = s.clone();
         match field {
             0 => t.facts.wine = true,
@@ -287,6 +287,8 @@ fn signature_separates_real_differences() {
             2 => t.facts.loop_exit = true,
             3 => t.facts.uniform_first_lane = true,
             4 => t.facts.promoted_cbv_shift = true,
+            5 => t.facts.loop_tails = true,
+            6 => t.facts.rdna2_tuning = true,
             _ => t.facts.kill_exclusions = &[2, 1, 2],
         }
         different(t);
@@ -474,6 +476,8 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_BINDLESS_WIDE"),
     ),
     ("emit/by_hash.rs", "sun_tile_pack", "ON", EnvCache("LARP_SUN_TILE_PACK")),
+    ("emit/by_hash.rs", "dead_old_of", "SET", EnvCache("LARP_DEAD_OLD")),
+    ("emit/bitcode/opt.rs", "cse_local_mode", "MODE", EnvCache("LARP_CSE_LOCAL")),
     (
         "emit/by_hash.rs",
         "water_taps_enabled",

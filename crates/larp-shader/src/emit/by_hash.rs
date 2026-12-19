@@ -474,6 +474,7 @@ impl OptProfile {
 }
 
 const PROFILES: &[(u64, OptProfile)] = include!("by_hash/profiles.rs");
+const PROFILES_RDNA2: &[(u64, OptProfile)] = include!("by_hash/profiles_rdna2.rs");
 
 struct EnvProfiles {
     file_digest: Option<[u8; 32]>,
@@ -559,6 +560,11 @@ pub(crate) fn opt_profile_of(h: u64) -> OptProfile {
     }
     if let Some(prof) = env.wildcard {
         return prof;
+    }
+    if super::translator_facts().rdna2_tuning {
+        if let Some(e) = PROFILES_RDNA2.iter().find(|e| e.0 == h) {
+            return e.1;
+        }
     }
     PROFILES
         .iter()
@@ -994,7 +1000,60 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(prof.tag());
         any = true;
     }
+    // (tag 13) `LARP_DEAD_OLD`: guarded writes whose kept lanes nothing reads are dropped
+    if dead_old_of(h) {
+        f.u64(13);
+        any = true;
+    }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
+}
+
+/// Programs whose dead old values (`super::dead_old`) are dropped by default on RDNA 2 with the
+/// rest of `rdna2_tuning`. Measured on an RX 6800 (RDNA 2, `LARP_CSE_LOCAL=bools` as in the V5
+/// play build):
+/// - `a53a7977fe762268` CS_IrradianceCache_Shade: 256 -> 162 VGPRs (rest of `rdna2_tuning`);
+///   shadow test in game: 202 of 202 dispatches the same.
+/// - `be14e72d86362031` CS_IrradianceCache_ShadeSecondary: 237 -> 200 VGPRs (4 -> 5 waves),
+///   DXIL 202,788 -> 192,240 B; dxsim 32 of 32 runs same stores, fewer dynamic steps.
+/// - `17af15c4015cb4b6` CS_Prop_BatchCull: 96 -> 80 VGPRs (10 -> 12 waves), DXIL -1,328 B;
+///   dxsim 32 of 32 runs same stores.
+/// - `55679a0547649d0b` InstanceCulling CS_Tree_BatchCull: 96 -> 80 VGPRs (10 -> 12 waves),
+///   DXIL -1,688 B; dxsim 29 of 29 comparable runs same stores (3 stopped on an unsupported op).
+/// The last three still need the in-game shadow test before they ship in a release.
+const DEAD_OLD_RDNA2: [u64; 4] = [
+    0xa53a_7977_fe76_2268,
+    0xbe14_e72d_8636_2031,
+    0x17af_15c4_015c_b4b6,
+    0x5567_9a05_4764_9d0b,
+];
+
+/// `LARP_DEAD_OLD`: `1` for every program, `0` for none, or a comma list of program hashes
+/// (hex); unset: [`DEAD_OLD_RDNA2`] where `rdna2_tuning` is on.
+pub(crate) fn dead_old_of(h: u64) -> bool {
+    static SET: std::sync::OnceLock<Option<Option<std::collections::HashSet<u64>>>> = std::sync::OnceLock::new();
+    let set = SET.get_or_init(|| {
+        let v = std::env::var("LARP_DEAD_OLD").ok()?;
+        let v = v.trim();
+        if v == "1" {
+            return Some(None);
+        }
+        if v == "0" {
+            return Some(Some(std::collections::HashSet::new()));
+        }
+        let hs: std::collections::HashSet<u64> = v
+            .split(',')
+            .filter_map(|x| {
+                let x = x.trim();
+                u64::from_str_radix(x.strip_prefix("0x").unwrap_or(x), 16).ok()
+            })
+            .collect();
+        (!hs.is_empty()).then_some(Some(hs))
+    });
+    match set {
+        None => super::translator_facts().rdna2_tuning && DEAD_OLD_RDNA2.contains(&h),
+        Some(None) => h != 0,
+        Some(Some(hs)) => hs.contains(&h),
+    }
 }
 
 fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {

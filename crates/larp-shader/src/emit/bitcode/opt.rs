@@ -1827,6 +1827,26 @@ impl Module {
             && args.get(2).is_some_and(|&idx| self.int_k(idx).is_some())
     }
 
+    /// `LARP_CSE_LOCAL` (test switch, 12/18): kinds of pure values kept block-local in every
+    /// profile: `handles` (binding handles and their annotations), `bools` (and/or/xor of
+    /// lane bits), `both`. Unset: none.
+    fn cse_local_extra(&self, i: u32) -> bool {
+        let mode = cse_local_mode();
+        if mode == 0 {
+            return false;
+        }
+        match &self.insts[i as usize].op {
+            Op::Call(f, _) if mode & 1 != 0 => {
+                let name = self.funcs[*f as usize].name.as_str();
+                name == "dx.op.createHandleFromBinding" || name == "dx.op.annotateHandle"
+            }
+            Op::Bin(Bin::And | Bin::Or | Bin::Xor, _, _) if mode & 2 != 0 => {
+                matches!(self.types[self.insts[i as usize].ty.0 as usize], TypeDef::Int(1))
+            }
+            _ => false,
+        }
+    }
+
     fn is_pressure_local_op(&self, i: u32) -> bool {
         match &self.insts[i as usize].op {
             Op::Call(f, args) => {
@@ -7242,7 +7262,7 @@ impl Module {
                         consts: &self.consts,
                         fast_fp: self.fast_fp,
                     };
-                    let keep_local = match cfg.cse {
+                    let keep_local = self.cse_local_extra(i) || match cfg.cse {
                         CseScope::AllCrossBlock => false,
                         CseScope::NoFixedCrossBlock => {
                             class == Effect::Reads || self.is_host_table_or_extract(i)
@@ -19391,5 +19411,71 @@ mod pr3145_tests {
             .collect();
         assert_eq!(rlfs.len(), 1, "uniform waveReadLaneFirst should fold, divergent must stay");
         assert_eq!(rlfs[0], rlf_div);
+    }
+}
+
+/// `LARP_CSE_LOCAL`: bit 0 handles, bit 1 lane booleans ([`Module::cse_local_extra`]), for
+/// every program, or with `@<hash>[,<hash>..]` after the kind only for those programs.
+/// Unset or empty defaults to `bools` where `rdna2_tuning` is on: the AMD driver miscompiles
+/// the cross-block i1 CSE form of `5a51983c7d66607b` (ShadeVerify flags failures and shades
+/// far too much work), while both forms are equivalent SSA and `bools` behaves as intended.
+/// `0`, `off`, `none`, `false` or `no` turn it off explicitly; any other kind value is off.
+pub(crate) fn cse_local_mode() -> u8 {
+    static MODE: std::sync::OnceLock<(u8, Option<Vec<u64>>)> = std::sync::OnceLock::new();
+    let (mode, only) = MODE.get_or_init(|| {
+        let v = std::env::var("LARP_CSE_LOCAL").ok();
+        let (mode, only) = cse_local_choice(v.as_deref(), crate::emit::key::translator_facts().rdna2_tuning);
+        (mode, (!only.is_empty()).then_some(only))
+    });
+    match only {
+        Some(hs) if !hs.contains(&crate::emit::by_hash::current_hash()) => 0,
+        _ => *mode,
+    }
+}
+
+/// The `LARP_CSE_LOCAL` value as `(mode, hashes)`: unset or empty is bit 1 (`bools`) on
+/// RDNA 2 tuning, off otherwise; an explicit value is parsed as before.
+fn cse_local_choice(value: Option<&str>, rdna2_tuning: bool) -> (u8, Vec<u64>) {
+    if value.is_none_or(|v| v.trim().is_empty()) {
+        return (u8::from(rdna2_tuning) * 2, Vec::new());
+    }
+    let v = value.unwrap_or_default().trim();
+    let (kind, hashes) = v.split_once('@').unwrap_or((v, ""));
+    let mode = match kind {
+        "handles" => 1,
+        "bools" => 2,
+        "both" => 3,
+        _ => 0,
+    };
+    let only: Vec<u64> = hashes
+        .split(',')
+        .filter_map(|h| u64::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok())
+        .collect();
+    (mode, only)
+}
+
+#[cfg(test)]
+mod cse_local_tests {
+    use super::cse_local_choice;
+
+    #[test]
+    fn cse_local_defaults_to_bools_on_rdna2_and_keeps_explicit_overrides() {
+        assert_eq!(cse_local_choice(None, true), (2, vec![]));
+        assert_eq!(cse_local_choice(None, false), (0, vec![]));
+        assert_eq!(cse_local_choice(Some(""), true), (2, vec![]));
+        assert_eq!(cse_local_choice(Some("0"), true), (0, vec![]));
+        for off in ["off", "none", "false", "no"] {
+            assert_eq!(cse_local_choice(Some(off), true), (0, vec![]));
+        }
+        assert_eq!(cse_local_choice(Some("handles"), true), (1, vec![]));
+        assert_eq!(cse_local_choice(Some("bools"), false), (2, vec![]));
+        assert_eq!(cse_local_choice(Some("both"), true), (3, vec![]));
+        assert_eq!(cse_local_choice(Some("typo"), true), (0, vec![]));
+        let h = 0xa53a_7977_fe76_2268u64;
+        assert_eq!(cse_local_choice(Some("bools@a53a7977fe762268"), true), (2, vec![h]));
+        assert_eq!(
+            cse_local_choice(Some("bools@0xa53a7977fe762268, garbage"), true),
+            (2, vec![h])
+        );
     }
 }
