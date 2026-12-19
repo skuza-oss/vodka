@@ -1988,4 +1988,8 @@ export default {
   "Mods are off": "MOD はオフです",
   "Add a mod": "MOD を追加",
   "Open mods folder": "MOD フォルダーを開く",
+  "CPU and RAM stability": "CPU と RAM の安定性",
+  "No hardware errors logged by Windows in the last 7 days.": "過去 7 日間に Windows が記録したハードウェア エラーはありません。",
+  "{0} hardware errors logged by Windows (WHEA-Logger) in the last 7 days. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) causes random crashes, often during shader preparation. Reset the BIOS to defaults or lower the CPU clock before changing drivers.": "過去 7 日間に Windows が {0} 件のハードウェア エラー (WHEA-Logger) を記録しました。不安定な CPU や RAM (オーバークロック、XMP/EXPO、PBO) は、特にシェーダー準備中のランダムなクラッシュの原因になります。ドライバーを変える前に、BIOS を既定値に戻すか CPU クロックを下げてください。",
+  "VODKA crashed and Windows logged CPU or RAM hardware errors (WHEA-Logger) today. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) is the likely cause, not the GPU driver: reset the BIOS to defaults or lower the CPU clock, then try again. Details: PC Setup.": "VODKA がクラッシュし、今日 Windows が CPU または RAM のハードウェア エラー (WHEA-Logger) を記録しました。原因は GPU ドライバーではなく、不安定な CPU や RAM (オーバークロック、XMP/EXPO、PBO) の可能性が高いです。BIOS を既定値に戻すか CPU クロックを下げてから再試行してください。詳細: PC セットアップ。"
 } satisfies Record<string, string>

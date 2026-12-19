@@ -1832,4 +1832,8 @@ export default {
   "Mods are off": "Mods sind aus",
   "Add a mod": "Mod hinzufügen",
   "Open mods folder": "Mod-Ordner öffnen",
+  "CPU and RAM stability": "CPU- und RAM-Stabilität",
+  "No hardware errors logged by Windows in the last 7 days.": "Windows hat in den letzten 7 Tagen keine Hardwarefehler protokolliert.",
+  "{0} hardware errors logged by Windows (WHEA-Logger) in the last 7 days. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) causes random crashes, often during shader preparation. Reset the BIOS to defaults or lower the CPU clock before changing drivers.": "Windows hat in den letzten 7 Tagen {0} Hardwarefehler protokolliert (WHEA-Logger). Instabile CPU oder RAM (Übertaktung, XMP/EXPO, PBO) verursachen zufällige Abstürze, oft bei der Shader-Vorbereitung. Setze das BIOS auf Standardwerte zurück oder senke den CPU-Takt, bevor du Treiber wechselst.",
+  "VODKA crashed and Windows logged CPU or RAM hardware errors (WHEA-Logger) today. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) is the likely cause, not the GPU driver: reset the BIOS to defaults or lower the CPU clock, then try again. Details: PC Setup.": "VODKA ist abgestürzt und Windows hat heute CPU- oder RAM-Hardwarefehler protokolliert (WHEA-Logger). Wahrscheinliche Ursache ist instabile CPU oder RAM (Übertaktung, XMP/EXPO, PBO), nicht der GPU-Treiber: Setze das BIOS auf Standardwerte zurück oder senke den CPU-Takt und versuche es erneut. Details: PC-Einrichtung."
 } satisfies Record<string, string>

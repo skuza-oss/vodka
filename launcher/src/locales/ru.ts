@@ -2074,4 +2074,8 @@ export default {
   "Mods are off": "Моды выключены",
   "Add a mod": "Добавить мод",
   "Open mods folder": "Открыть папку модов",
+  "CPU and RAM stability": "Стабильность ЦП и ОЗУ",
+  "No hardware errors logged by Windows in the last 7 days.": "За последние 7 дней Windows не зарегистрировала аппаратных ошибок.",
+  "{0} hardware errors logged by Windows (WHEA-Logger) in the last 7 days. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) causes random crashes, often during shader preparation. Reset the BIOS to defaults or lower the CPU clock before changing drivers.": "За последние 7 дней Windows зарегистрировала аппаратных ошибок: {0} (WHEA-Logger). Нестабильные ЦП или ОЗУ (разгон, XMP/EXPO, PBO) вызывают случайные вылеты, часто во время подготовки шейдеров. Сбросьте BIOS к настройкам по умолчанию или снизьте частоту ЦП, прежде чем менять драйверы.",
+  "VODKA crashed and Windows logged CPU or RAM hardware errors (WHEA-Logger) today. An unstable CPU or RAM (overclock, XMP/EXPO, PBO) is the likely cause, not the GPU driver: reset the BIOS to defaults or lower the CPU clock, then try again. Details: PC Setup.": "VODKA аварийно завершилась, а Windows сегодня зарегистрировала аппаратные ошибки ЦП или ОЗУ (WHEA-Logger). Вероятная причина — нестабильные ЦП или ОЗУ (разгон, XMP/EXPO, PBO), а не драйвер видеокарты: сбросьте BIOS к настройкам по умолчанию или снизьте частоту ЦП и повторите попытку. Подробнее: Настройка ПК."
 } satisfies Record<string, string>
