@@ -2494,17 +2494,62 @@ impl ProgressWindow {
     }
 }
 
+/// Whether the shader progress card is hidden: at start as
+/// `LARP_HIDE_PIPELINE_BANNER` or `LARP_PIPELINE_BANNER=off` say, then
+/// flipped by each [`toggle_banner`] (Shift+F9). Not saved: the launcher's
+/// option sets how the next run starts.
+fn banner_hidden() -> &'static AtomicBool {
+    static HIDDEN: OnceLock<AtomicBool> = OnceLock::new();
+    HIDDEN.get_or_init(|| {
+        let banner = std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default().trim().to_ascii_lowercase();
+        AtomicBool::new(hide_pipeline_banner() || matches!(banner.as_str(), "off" | "0"))
+    })
+}
+
+/// Whether [`toggle_banner`] was used: from then on the bar shows for any
+/// batch while it is shown, `LARP_PIPELINE_BANNER=startup` or not.
+static TOGGLED: AtomicBool = AtomicBool::new(false);
+
+/// The last [`toggle_banner`]: when, and whether it hid the bar. The
+/// progress thread says which for [`NOTE_FOR`], so that a press with
+/// nothing being made is not a silent one.
+static NOTE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+const NOTE_FOR: Duration = Duration::from_secs(2);
+
+/// Shows the shader progress card if it was hidden, hides it if it
+/// was shown, from the progress thread's next look (a quarter second).
+/// Startup holding and compilation go on either way.
+pub(crate) fn toggle_banner() {
+    let hidden = !banner_hidden().fetch_xor(true, Ordering::Relaxed);
+    TOGGLED.store(true, Ordering::Relaxed);
+    *NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), hidden));
+    tracing::info!(hidden, "pipelines: progress bar toggled (Shift+F9)");
+}
+
+/// What the progress thread shows at the top.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shown {
+    /// What is being done, the batch's count, the minutes left if known
+    /// and the memory pressure that limits the workers, if any.
+    Progress { text: ProgressText, made: u64, of: u64, left: Option<u64>, pressure: Option<Pressure> },
+    /// The bar was just shown (`false`) or hidden (`true`).
+    Note { hidden: bool },
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty, and that ends the hold.
 fn progress(baseline: ProgressCounts) {
     let banner = std::env::var("LARP_PIPELINE_BANNER").unwrap_or_default().trim().to_ascii_lowercase();
-    let hide_banner = hide_pipeline_banner();
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(move || {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown = None;
+        // What was finished, and when, as the rate for the minutes left
+        // began to be measured: in the startup hold once the list is
+        // queued (before, the queue is not yet all there).
+        let mut rate_from: Option<(u64, Instant)> = None;
+        let mut shown: Option<Shown> = None;
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
         loop {
@@ -2518,6 +2563,7 @@ fn progress(baseline: ProgressCounts) {
             let hold = HOLD.load(Ordering::Relaxed);
             // Report once per stall, even with the banner hidden.
             stall.check(waiting, finished, Instant::now(), || report_stall(waiting, finished));
+            let mut idle = false;
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && !phases_pending(&LISTING, &WAITING) && since.elapsed() >= HOLD_EMPTY {
@@ -2537,16 +2583,26 @@ fn progress(baseline: ProgressCounts) {
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);
-                    if shown.take().is_some() {
-                        crate::overlay::hide_top();
-                    }
-                    continue;
+                    rate_from = None;
+                    idle = true;
                 }
             } else {
                 empty_since = None;
             }
+            if !idle && rate_from.is_none() && !(hold && LISTING.load(Ordering::Acquire)) {
+                rate_from = Some((FINISHED.load(Ordering::Relaxed), Instant::now()));
+            }
+            let note = NOTE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .filter(|(at, _)| at.elapsed() < NOTE_FOR)
+                .map(|(_, hidden)| Shown::Note { hidden });
+            // Once Shift+F9 was used, the bar shows for any batch while it is
+            // shown, whatever `LARP_PIPELINE_BANNER` said at start.
+            let mode = if TOGGLED.load(Ordering::Relaxed) { "" } else { banner.as_str() };
             let at_phases = AT_PHASES.load(Ordering::Relaxed);
-            let visible = pipeline_banner_visible(&banner, hide_banner, hold, at_phases, waiting, of);
+            let hidden = banner_hidden().load(Ordering::Relaxed);
+            let visible = !idle && pipeline_banner_visible(mode, hidden, hold, at_phases, waiting, of);
             // Read the actual admission decision, including its recovery
             // thresholds. Never poll Windows or hold QUEUE during rendering.
             let pressure = if visible && waiting != 0 && bulk_building() {
@@ -2555,12 +2611,23 @@ fn progress(baseline: ProgressCounts) {
             } else {
                 None
             };
-            let state = (text, made, of, pressure);
-            if visible && shown != Some(state) {
-                shown = Some(state);
-                crate::overlay::show_progress(progress_panel(text, made, of, pressure));
-            } else if !visible && shown.take().is_some() {
-                crate::overlay::hide_top();
+            let want = note.or_else(|| {
+                visible.then(|| {
+                    let left = rate_from.and_then(|(from, at)| {
+                        minutes_left(FINISHED.load(Ordering::Relaxed).saturating_sub(from), waiting, at.elapsed())
+                    });
+                    Shown::Progress { text, made, of, left, pressure }
+                })
+            });
+            if want != shown {
+                match want {
+                    Some(Shown::Progress { text, made, of, left, pressure }) => {
+                        crate::overlay::show_progress(with_minutes_left(progress_panel(text, made, of, pressure), left));
+                    }
+                    Some(Shown::Note { hidden }) => crate::overlay::show_progress(note_panel(hidden)),
+                    None => crate::overlay::hide_top(),
+                }
+                shown = want;
             }
         }
     });
@@ -2568,6 +2635,36 @@ fn progress(baseline: ProgressCounts) {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         end_startup();
     }
+}
+
+/// Whole minutes left for the batch at the rate it has been made at,
+/// rounded up: `None` until it has run [`ESTIMATE_AFTER`] and made
+/// [`ESTIMATE_FROM`], as the first seconds' rate says little.
+fn minutes_left(made: u64, waiting: u64, elapsed: Duration) -> Option<u64> {
+    const ESTIMATE_AFTER: Duration = Duration::from_secs(5);
+    const ESTIMATE_FROM: u64 = 50;
+    if elapsed < ESTIMATE_AFTER || made < ESTIMATE_FROM || waiting == 0 {
+        return None;
+    }
+    let seconds = (waiting as f64 * elapsed.as_secs_f64() / made as f64).ceil() as u64;
+    Some(seconds.div_ceil(60).max(1))
+}
+
+/// Adds the minutes left ([`minutes_left`]) to a progress card that shows
+/// its bar, after what is being done, if anything.
+fn with_minutes_left(notice: larp_overlay::Notice, left: Option<u64>) -> larp_overlay::Notice {
+    let larp_overlay::Notice::Progress { headline, detail, done: done @ Some(_), warning } = notice else {
+        return notice;
+    };
+    let Some(minutes) = left else {
+        return larp_overlay::Notice::Progress { headline, detail, done, warning };
+    };
+    let estimate = if minutes > 99 { "over 99 min left".to_owned() } else { format!("about {minutes} min left") };
+    let detail = Some(match detail {
+        Some(doing) => format!("{doing} · {estimate}"),
+        None => format!("{}{}", estimate[..1].to_uppercase(), &estimate[1..]),
+    });
+    larp_overlay::Notice::Progress { headline, detail, done, warning }
 }
 
 fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Pressure>) -> larp_overlay::Notice {
@@ -2585,6 +2682,13 @@ fn progress_panel(text: ProgressText, made: u64, of: u64, pressure: Option<Press
         done: (text.meter && of != 0).then_some((made, of)),
         warning,
     }
+}
+
+/// The note a [`toggle_banner`] leaves for [`NOTE_FOR`]: whether the
+/// card now shows.
+fn note_panel(hidden: bool) -> larp_overlay::Notice {
+    let headline = if hidden { "Shader progress hidden" } else { "Shader progress shown" };
+    larp_overlay::Notice::Progress { headline: headline.into(), detail: Some("Shift+F9 to change".into()), done: None, warning: None }
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.
@@ -4546,6 +4650,42 @@ mod tests {
                 assert_eq!(notified(REQUESTED), bulk || worker < 3);
             }
         }
+    }
+
+    #[test]
+    fn minutes_left_waits_for_a_rate_then_rounds_up() {
+        let s = Duration::from_secs;
+        // Too early, too few made, or nothing left: no estimate.
+        assert_eq!(minutes_left(1_000, 1_000, s(4)), None);
+        assert_eq!(minutes_left(49, 1_000, s(60)), None);
+        assert_eq!(minutes_left(1_000, 0, s(60)), None);
+        // 1,000 made in 10 s, 3,000 left: 30 s, shown as 1 min.
+        assert_eq!(minutes_left(1_000, 3_000, s(10)), Some(1));
+        // 1,000 made in 60 s, 2,500 left: 150 s, 3 min.
+        assert_eq!(minutes_left(1_000, 2_500, s(60)), Some(3));
+        // 100,000 left at 100 a second: 17 min.
+        assert_eq!(minutes_left(6_000, 100_000, s(60)), Some(17));
+    }
+
+    #[test]
+    fn the_minutes_left_join_a_progress_card_with_its_bar() {
+        use larp_overlay::Notice;
+        let card = |detail: Option<&str>, done| Notice::Progress {
+            headline: "Compiling shaders".into(), detail: detail.map(str::to_owned), done, warning: None,
+        };
+        let detail = |notice: Notice| match notice {
+            Notice::Progress { detail, .. } => detail,
+            _ => panic!("not a progress card"),
+        };
+        assert_eq!(detail(with_minutes_left(card(None, Some((5, 9))), Some(3))).as_deref(), Some("About 3 min left"));
+        assert_eq!(
+            detail(with_minutes_left(card(Some("Compiling missing shaders"), Some((5, 9))), Some(250))).as_deref(),
+            Some("Compiling missing shaders · over 99 min left")
+        );
+        // No estimate yet, or no bar (checking the cache): left as it was.
+        assert_eq!(detail(with_minutes_left(card(None, Some((5, 9))), None)), None);
+        assert_eq!(detail(with_minutes_left(card(None, None), Some(3))), None);
+        assert!(matches!(note_panel(true), Notice::Progress { done: None, .. }));
     }
 
     #[test]
