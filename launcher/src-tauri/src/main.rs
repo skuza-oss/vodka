@@ -943,6 +943,25 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
     quick_play::start(app, play)
 }
 
+/// WebKitGTK's GPU compositor keeps ~200 MiB of VRAM alive in
+/// WebKitWebProcess for as long as the launcher is open, which includes the
+/// whole game session (#2497). The launcher UI is static, so render it on the
+/// CPU instead. Values the user already set win; `LARP_LAUNCHER_WEBKIT_GPU=1`
+/// keeps WebKit's GPU path.
+#[cfg(target_os = "linux")]
+fn webkit_software_rendering() {
+    if std::env::var_os("LARP_LAUNCHER_WEBKIT_GPU").is_some_and(|value| value == "1") {
+        return;
+    }
+    for name in ["WEBKIT_DISABLE_COMPOSITING_MODE", "WEBKIT_DISABLE_DMABUF_RENDERER"] {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: called at the top of main, before Tauri or any other
+            // thread starts.
+            unsafe { std::env::set_var(name, "1") };
+        }
+    }
+}
+
 fn main() {
     // The narrow elevated helper of PC Setup, before any window or
     // single-instance forwarding.
@@ -969,6 +988,8 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    #[cfg(target_os = "linux")]
+    webkit_software_rendering();
     // Keep the release identity in stripped ELF binaries under linker GC.
     #[cfg(target_os = "linux")]
     std::hint::black_box(concat!(
