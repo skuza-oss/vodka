@@ -1502,6 +1502,7 @@ struct Lower<'a> {
     half_outputs: HashMap<u8, (bool, Option<u8>)>,
     /// How lane masks become data.
     mask_data: MaskData,
+    vertex_lane_wrap: Option<bool>,
     /// The instruction being lowered may read lane masks as data.
     mask_ok: bool,
     /// Ballots of masks read as data, by low dword: (low, high).
@@ -1746,8 +1747,7 @@ enum MaskData {
     /// Pixel and vertex programs: ballots over the host's wave, whatever its
     /// size. Only uses that mean the same on any wave are allowed: counts,
     /// the first lane, the count below a lane, equality (the HLSL wave
-    /// operations the console compiler expands). Lane numbers stay host
-    /// lanes throughout (`v_mbcnt`, `v_readlane` at a computed lane).
+    /// operations the console compiler expands).
     Host,
     /// Mesh programs: their lanes and waves (LDS per console wave) are the
     /// console's but no host wave size can be declared.
@@ -4256,6 +4256,7 @@ impl<'a> Lower<'a> {
                 HwStage::Ps | HwStage::Vs => MaskData::Host,
                 _ => MaskData::None,
             },
+            vertex_lane_wrap: None,
             mask_ok: false,
             ballots: HashMap::new(),
             balloting: HashSet::new(),
@@ -7154,6 +7155,33 @@ impl<'a> Lower<'a> {
         let mask = self.s.m.i32(!(wave - 1));
         let base = self.s.m.bin(e, Bin::And, first, mask);
         self.s.m.bin(e, Bin::Add, base, lane)
+    }
+
+    fn can_wrap_vertex_lanes(&mut self) -> bool {
+        let x = self.x;
+        *self.vertex_lane_wrap.get_or_insert_with(|| {
+            x.native.stage == HwStage::Vs
+                && self.sections.is_empty()
+                && x.st.wide.is_empty()
+                && !lane_constant_masks(x.st)
+                && x.p.blocks.iter().flat_map(|b| &b.insts).all(|i| {
+                    let name = i.name();
+                    if name.starts_with("v_mbcnt")
+                        && !matches!(&i.fields, Fields::Valu(v)
+                            if matches!(v.src.first(), Some(&Operand::Const(193))))
+                    {
+                        return false;
+                    }
+                    !matches!(
+                        name,
+                        "v_readlane_b32" | "v_readfirstlane_b32" | "v_writelane_b32"
+                    ) && !name.starts_with("ds_swizzle")
+                        && !name.starts_with("v_permlane")
+                        && !name.contains("permute")
+                        && !matches!(&i.fields, Fields::Valu(v) if v.dpp.is_some())
+                        && !reads_mask_as_data(x.st, i)
+                })
+        })
     }
 
     /// This thread's console lane (0..63): its relabelled thread index (`thread_id`), whose host
@@ -15750,7 +15778,11 @@ impl<'a> Lower<'a> {
                     self.cross_lane(false)?;
                 }
                 let mut lane = self.console_lane();
-                if every_lane && self.s.pixel && !self.x.native.wave64 && host_max_wave() > 32 {
+                if every_lane
+                    && !self.x.native.wave64
+                    && host_max_wave() > 32
+                    && (self.s.pixel || self.can_wrap_vertex_lanes())
+                {
                     // #2573 (popgirl993): a wide pixel wave contains two console
                     // waves. Only literal -1 asks for the local lane number.
                     lane = m31(self, lane);
@@ -19933,19 +19965,32 @@ pub(super) mod int_image_load_tests {
         if hi {
             words.extend_from_slice(&vop3(0x366, 4, 193, if lo { 256 + 4 } else { 128 + add }, 128));
         }
-        words.extend_from_slice(&[vop1(0x006, 4, 256 + 4), 0xF800_180F, 0x0404_0404, S_ENDPGM]);
+        emit_lane_export(HwStage::Ps, wave64, words)
+    }
+
+    fn emit_lane_export(stage: HwStage, wave64: bool, mut words: Vec<u32>) -> Vec<u8> {
+        let pixel = stage == HwStage::Ps;
+        let export = if pixel { 0xF800_180F } else { 0xF800_08CF };
+        words.extend_from_slice(&[vop1(0x006, 4, 256 + 4), export, 0x0404_0404, S_ENDPGM]);
         let native = NativeProgram {
-            stage: HwStage::Ps,
+            stage,
             wave64,
             vgprs: 8,
             layout: Vec::new(),
             used: Vec::new(),
-            io: StageIo::Ps {
-                inputs: Vec::new(),
-                input_addr: 0,
-                db_shader_control: 0,
-                cb_shader_mask: 0xF,
-                patches: Vec::new(),
+            io: if pixel {
+                StageIo::Ps {
+                    inputs: Vec::new(),
+                    input_addr: 0,
+                    db_shader_control: 0,
+                    cb_shader_mask: 0xF,
+                    patches: Vec::new(),
+                }
+            } else {
+                StageIo::Vs {
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                }
             },
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -19955,15 +20000,15 @@ pub(super) mod int_image_load_tests {
             .expect("resource::track");
         let stage_io = io::raise(&p, &native).expect("io::raise");
         let target = super::SigElement {
-            name: "SV_Target".into(),
+            name: if pixel { "SV_Target" } else { "SV_Position" }.into(),
             index: 0,
-            kind: 16,
+            kind: if pixel { 16 } else { 3 },
             comp: 9,
-            interp: 0,
+            interp: if pixel { 0 } else { 4 },
             row: Some(0),
             col: 0,
             cols: 4,
-            usage: 15,
+            usage: if pixel { 15 } else { 0 },
             half: false,
         };
         let lowered = super::lower(&super::Parts {
@@ -19979,6 +20024,53 @@ pub(super) mod int_image_load_tests {
         })
         .expect("lower");
         lowered.dxil
+    }
+
+    fn vertex_lane_number(host32: bool, wave64: bool, add: u16, tail: &[u32]) -> Vec<u8> {
+        let mut words = vop3(0x365, 4, 193, 128 + add, 128).to_vec();
+        words.extend_from_slice(tail);
+        crate::with_translation_setting(&super::TEST_HOST_WAVE32, Some(host32), || {
+            emit_lane_export(HwStage::Vs, wave64, words)
+        })
+    }
+
+    #[test]
+    fn wave32_vertex_lane_number_wraps_only_on_wide_hosts() {
+        let high = vop3(0x366, 4, 193, 260, 128);
+        for tail in [&[][..], &high[..]] {
+            for add in [0, 7] {
+                for host32 in [true, false] {
+                    let guest32 = vertex_lane_number(host32, false, add, tail);
+                    let guest64 = vertex_lane_number(host32, true, add, tail);
+                    if host32 {
+                        assert_eq!(guest32, guest64);
+                    }
+                    let lanes = if host32 { 32 } else { 64 };
+                    for lane in 0u32..lanes {
+                        let original = if tail.is_empty() { lane.min(32) } else { lane };
+                        assert_eq!(lane_output(&guest32, lane), u32::from(add) + (lane & 31));
+                        assert_eq!(lane_output(&guest64, lane), u32::from(add) + original);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_vertex_lane_numbers_keep_host_indices() {
+        let mut ballot = vop3(0x365, 5, 126, 128, 128).to_vec();
+        ballot.push(vop2(0x26, 4, 5, 260));
+        let mut read = vec![vop1(0x002, 2, 260)];
+        read.extend(vop3(0x360, 3, 260, 2, 128));
+        read.push(vop1(0x001, 4, 3));
+        for (tail, op) in [
+            (ballot, "dx.op.waveActiveBallot"),
+            (read, "dx.op.waveReadLaneAt.i32"),
+        ] {
+            let guest32 = vertex_lane_number(false, false, 0, &tail);
+            assert!(dxil_names(&guest32).iter().any(|name| name == op));
+            assert!(guest32 == vertex_lane_number(false, true, 0, &tail), "{op}");
+        }
     }
 
     #[test]

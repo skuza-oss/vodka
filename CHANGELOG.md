@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep Wave32 vertex lane IDs in the range 0–31 on wider hosts when the shader uses literal lane counts without ballot data, lane reads or wave reductions. The existing pixel shader handling stays in place. Adapted from [LarpCity 00779b82](https://github.com/larpcity/larp/commit/00779b829190dbc81138a4289a465cd87181bc0d) by popgirl993.
+
 ## 0.8.1 - Launcher startup crash fix with mod proxies and native Ultrawide Auto resolution
 
 **Upgrade from v0.8.0.** Keep your shader cache. Zero shader or runtime changes (all 25,904 verified programs and existing driver pipelines stay 100% warm).
