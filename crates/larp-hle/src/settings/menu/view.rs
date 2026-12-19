@@ -118,6 +118,16 @@ fn shown_value(s: &State, opt: &Opt, number: Option<f64>) -> String {
 fn setting(s: &State, item: Item) -> Setting {
     let pending = s.menu.shown_index(item);
     match item {
+        Item::Preset(preset) => {
+            let (value, index, count) = change::preset_row(s, preset);
+            let changed = value == "custom";
+            Setting {
+                label: preset.label().into(),
+                control: Control::Stepper { value, index, count },
+                changed,
+                tag: None,
+            }
+        }
         Item::Option(key) => {
             let opt = option(s, key).unwrap();
             let def = opt.def;
@@ -189,10 +199,17 @@ fn fixed_info(title: &str, about: &str, var: &str) -> Info {
 fn info(s: &State, item: Item) -> Info {
     let report = match item {
         Item::Option(key) => framegen::report(s, key),
-        Item::Control(_) => Default::default(),
+        Item::Control(_) | Item::Preset(_) => Default::default(),
     };
     let mut facts = Vec::new();
     let (title, about, applies, default, reset) = match item {
+        Item::Preset(preset) => (
+            preset.label(),
+            preset.about().to_owned(),
+            "Now",
+            "custom".to_owned(),
+            false,
+        ),
         Item::Option(key) => {
             let opt = option(s, key).unwrap();
             let words = catalog::words(key);
@@ -237,6 +254,7 @@ fn info(s: &State, item: Item) -> Info {
 
 fn status(s: &State, item: Item) -> Option<Status> {
     let text = match item {
+        Item::Preset(_) => String::new(),
         Item::Control(_) if s.menu.rebind.is_some() => "Press a key or Mouse1 to Mouse5.".into(),
         Item::Control(_) => controls::active().err()?.to_owned(),
         Item::Option(key) => {

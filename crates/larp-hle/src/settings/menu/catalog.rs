@@ -15,10 +15,18 @@ pub(super) enum Tab {
     Controls,
     KeyBindings,
     Advanced,
+    DualSense,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 5] = [Self::Graphics, Self::Display, Self::Controls, Self::KeyBindings, Self::Advanced];
+    pub(super) const ALL: [Tab; 6] = [
+        Self::Graphics,
+        Self::Display,
+        Self::Controls,
+        Self::KeyBindings,
+        Self::Advanced,
+        Self::DualSense,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -27,6 +35,35 @@ impl Tab {
             Self::Controls => "Controls",
             Self::KeyBindings => "Key bindings",
             Self::Advanced => "Advanced",
+            Self::DualSense => "DualSense",
+        }
+    }
+}
+
+/// A profile row at the top of a page: applies a named set of console or
+/// DualSense values in one save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Preset {
+    Graphics,
+    DualSense,
+}
+
+impl Preset {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Graphics => "Console preset",
+            Self::DualSense => "DualSense preset",
+        }
+    }
+
+    pub(super) fn about(self) -> &'static str {
+        match self {
+            Self::Graphics => {
+                "Applies a console graphics profile (PS5 Pro, Series X or Series S) to the Graphics options."
+            }
+            Self::DualSense => {
+                "Applies the tuned Recommended DualSense values, or returns every DualSense option to its default."
+            }
         }
     }
 }
@@ -35,6 +72,7 @@ impl Tab {
 pub(super) enum Item {
     Option(&'static str),
     Control(Id),
+    Preset(Preset),
 }
 
 pub(super) struct Group {
@@ -48,13 +86,59 @@ const fn group(title: &'static str, items: &'static [Item]) -> Group {
     Group { title, items, note: None, major: false }
 }
 
+const GRAPHICS_PROFILE: Group = group("Console profile", &[Item::Preset(Preset::Graphics)]);
+const DUALSENSE_PROFILE: Group = group("DualSense profile", &[Item::Preset(Preset::DualSense)]);
+
+const DS_GEAR: Group = group("Gear-shift click", &[
+    Item::Option("ds_gear_click"), Item::Option("ds_gear_strength"), Item::Option("ds_gear_press_ms"),
+    Item::Option("ds_gear_release_ms"), Item::Option("ds_gear_snap_ms"), Item::Option("ds_gear_vib_ms"),
+    Item::Option("ds_gear_freq"), Item::Option("ds_gear_suspend_ms"),
+]);
+const DS_TRIGGER: Group = group("Trigger edits", &[
+    Item::Option("ds_trigger_resistance"), Item::Option("ds_trigger_max"),
+    Item::Option("ds_trigger_vibration"), Item::Option("ds_trigger_log"),
+]);
+const DS_CRASH: Group = group("Crash hybrid", &[
+    Item::Option("ds_crash_floor"), Item::Option("ds_crash_classic"), Item::Option("ds_crash_coil_amp"),
+    Item::Option("ds_crash_classic_gain"), Item::Option("ds_crash_freq_start"), Item::Option("ds_crash_freq_end"),
+]);
+const DS_MOTORS: Group = group("Motor and haptics tuning", &[
+    Item::Option("ds_rumble_gain"), Item::Option("ds_mirror_motors"), Item::Option("ds_rumble_shape"),
+    Item::Option("ds_gentle_rumble"), Item::Option("ds_vehicle_motor_mute"),
+    Item::Option("ds_vehicle_motor_floor"), Item::Option("ds_vehicle_motor_atten"),
+    Item::Option("ds_vehicle_haptics_floor"), Item::Option("ds_vehicle_haptics_atten"),
+    Item::Option("ds_vehicle_scale"), Item::Option("ds_onfoot_motor_floor"),
+    Item::Option("ds_onfoot_motor_atten"), Item::Option("ds_haptics_gain_db"), Item::Option("ds_haptics_log"),
+]);
+const DS_COIL: Group = group("Voice-coil bridge", &[
+    Item::Option("ds_coil_bass"), Item::Option("ds_coil_motor_amp"), Item::Option("ds_coil_freq"),
+]);
+const DS_STEPS: Group = group("Footsteps", &[
+    Item::Option("ds_gait_step"), Item::Option("ds_step_pulse"), Item::Option("ds_sprint_pulse"),
+    Item::Option("ds_sprint_thresh"), Item::Option("ds_step_freq"), Item::Option("ds_step_thresh"),
+    Item::Option("ds_step_settle_ms"), Item::Option("ds_step_settle_gain"), Item::Option("ds_step_stereo"),
+    Item::Option("ds_step_swap_lr"), Item::Option("ds_step_sync"), Item::Option("ds_step_surface"),
+    Item::Option("ds_sfx_step"), Item::Option("ds_sfx_diag"), Item::Option("ds_sfx_floor"), Item::Option("ds_sfx_ratio"),
+    Item::Option("ds_footstep_boost"), Item::Option("ds_footstep_thresh"),
+]);
+const DS_RAIN: Group = group("Rain and speaker", &[
+    Item::Option("ds_rain"), Item::Option("ds_rain_in_vehicle"), Item::Option("ds_rain_look_up"),
+    Item::Option("ds_speaker"),
+]);
+const DS_DIAG: Group = group("Diagnostics", &[
+    Item::Option("ds_rumble_log"), Item::Option("ds_haptics_peak_log"),
+]);
+
 pub(super) fn groups(tab: Tab) -> &'static [Group] {
     match tab {
-        Tab::Graphics => &[IMAGE, SMOOTHNESS, DETAIL, EFFECTS, EXPERIMENTAL],
+        Tab::Graphics => &[GRAPHICS_PROFILE, IMAGE, SMOOTHNESS, DETAIL, EFFECTS, EXPERIMENTAL],
         Tab::Display => &[SCREEN, BRIGHTNESS, CAMERA, OVERLAYS],
         Tab::Controls => CONTROLS,
         Tab::KeyBindings => BINDINGS,
         Tab::Advanced => &[RENDERING, OVERRIDES, SHADOWS, LIGHTING, WATER, TEXTURES, WORLD],
+        Tab::DualSense => &[
+            DUALSENSE_PROFILE, DS_GEAR, DS_TRIGGER, DS_CRASH, DS_MOTORS, DS_COIL, DS_STEPS, DS_RAIN, DS_DIAG,
+        ],
     }
 }
 
@@ -540,15 +624,21 @@ mod tests {
         for tab in Tab::ALL {
             let mut labels = std::collections::HashSet::new();
             for &item in groups(tab).iter().flat_map(|g| g.items) {
-                let at = expected.iter().position(|&i| i == item)
-                    .unwrap_or_else(|| panic!("unknown or repeated row {item:?} in {tab:?}"));
-                expected.swap_remove(at);
                 let (label, about) = match item {
+                    Item::Preset(preset) => (preset.label(), preset.about()),
                     Item::Option(key) => {
+                        let at = expected.iter().position(|&i| i == item)
+                            .unwrap_or_else(|| panic!("unknown or repeated row {item:?} in {tab:?}"));
+                        expected.swap_remove(at);
                         let w = words(key);
                         (w.label, w.about)
                     }
-                    Item::Control(id) => controls::words(id),
+                    Item::Control(id) => {
+                        let at = expected.iter().position(|&i| i == item)
+                            .unwrap_or_else(|| panic!("unknown or repeated row {item:?} in {tab:?}"));
+                        expected.swap_remove(at);
+                        controls::words(id)
+                    }
                 };
                 assert!((1..=34).contains(&label.chars().count()), "{tab:?}: {label}");
                 assert!((1..=200).contains(&about.chars().count()), "{label}: {about}");

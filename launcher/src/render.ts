@@ -280,9 +280,10 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
   if (state.config?.linux?.pins && Object.hasOwn(state.config.linux.pins, key)) {
     return { disabled: true, offHint: t('Pinned in Settings → Launcher') }
   }
-  if (state.config.launch.dsInput === 'sdl' && ['dsTriggers', 'dsTriggerStrength', 'dsLightbar'].includes(key)) {
-    return { disabled: true, offHint: t('SDL mode disables adaptive triggers and light bar. USB haptics still work.') }
-  }
+  // The DualSense options stay adjustable with PlayStation input on SDL: a
+  // DualSense on SDL gets the PS5 behaviour (`dualsense::ps5_route`), which
+  // applies Adaptive Triggers, Trigger Strength and Light Bar as the HID
+  // reader does.
   if (key === 'first_person_fov' && settingValue('first_person') !== 'on') {
     return { disabled: true, offHint: t('Turn on {0} first.', t('First-person view')) }
   }

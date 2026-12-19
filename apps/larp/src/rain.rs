@@ -24,6 +24,9 @@ const NEXT_TYPE_IDX: usize = 0x0AB4_6194;
 const INTERP: usize = 0x0AB4_6198;
 /// Negative values let the game sample the weather at the camera.
 const RAIN_FX_OVERRIDE: usize = 0x09E6_FFD0;
+/// The title's live local rain level (0 dry to 1), from its cloud/precipitation
+/// simulation (`CWeather::UpdateRain`; same value as `MISC::GET_RAIN_LEVEL`).
+const RAIN_LEVEL: usize = 0x0AB4_6204;
 
 /// A weather type's record.
 const TYPE_STRIDE: usize = 0x38;
@@ -595,6 +598,18 @@ fn valid_image(base: usize, size: usize, w: &Weather) -> bool {
 }
 
 impl Site {
+    /// The title's live local rain level (0 dry to 1), from its cloud and
+    /// precipitation simulation (the same value as `MISC::GET_RAIN_LEVEL`).
+    /// Unlike the weather schedule this follows the rain actually falling
+    /// around the camera, including local cells and the simulation's fade-in
+    /// after a weather change. Runs on the title's weather thread.
+    unsafe fn rain_haptics_level(&self) -> f32 {
+        // SAFETY: fixed f32 in the mapped title image; valid_image checked the
+        // surrounding globals at installation.
+        let level = f32::from_bits(unsafe { word(self.base + RAIN_LEVEL) });
+        if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
     /// True only when a story mission or cutscene atmosphere manager owns weather.
     /// Free-roam weather locks (`force_type_idx`, `override_type_idx`, `over_type_idx`,
     /// `freeze_weather`) are intentionally allowed so player/trainer weather selection
@@ -655,6 +670,8 @@ impl Site {
 /// `STATE` serializes only Rust-side bookkeeping, not foreign game writers.
 pub(crate) unsafe fn tick() {
     let Some(site) = SITE.get() else { return };
+    let rain_level = unsafe { site.rain_haptics_level() };
+    larp_hle::modules::gameinput::set_rain_haptics(rain_level);
     let enabled = larp_hle::settings::rain_fix().unwrap_or(site.default_on);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: SITE was validated at install and the caller keeps the records live.
