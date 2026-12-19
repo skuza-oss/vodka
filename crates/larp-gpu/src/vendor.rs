@@ -970,6 +970,8 @@ mod tests {
             assert_eq!(simulated.facts.wine, fixture.wine);
             use TranslationProfile::*;
             assert_eq!(simulated.facts.join_edges, matches!(profile, Amd | AmdRdna2 | AmdRdna4));
+            // #2402: LARP_PLAIN_INTS defaults off on AMD under Wine/Proton.
+            assert_eq!(simulated.plain_ints, matches!(profile, Amd | AmdRdna2 | AmdRdna4));
             assert!(!simulated.facts.loop_exit && !simulated.facts.uniform_first_lane);
             let excluded: &[u64] = if matches!(profile, Amd | AmdRdna4) { &[0xc5d4_ff74_b695_d1f2] } else { &[] };
             assert_eq!(simulated.facts.kill_exclusions, excluded);
@@ -1328,7 +1330,10 @@ mod tests {
             ),
             ("shader/emit/lower.rs", "fn amd_switch(name: &str) -> bool {"),
             ("shader/emit/lower.rs", "_ => host_is_amd(),"),
-            ("shader/emit/lower.rs", "amd_switch(\"LARP_PLAIN_INTS\")"),
+            (
+                "shader/emit/lower.rs",
+                "plain_ints_default(host_is_amd(), super::translator_facts().wine, env.as_deref())",
+            ),
             ("shader/emit/lower.rs", "amd_switch(\"LARP_COHERENT_VIEWS\")"),
             ("shader/emit/lower.rs", "amd_switch(\"LARP_BVH_FENCES\")"),
             ("shader/emit/lower.rs", "amd_switch(\"LARP_HEAP_FIRST_LANE\")"),
