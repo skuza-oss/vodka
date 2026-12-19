@@ -4341,6 +4341,167 @@ fn table_constants(
     Ok(Some(Constants::At(buffer.to_owned(), offset, None)))
 }
 
+// Entity masks under the title's own upscaler (TAAU).
+//
+// With FidelityFX/DLSS the title's TAA2 EntityMask pass writes an
+// output-sized mask pair, and the post-processing passes (the Gaussian
+// pyramid's analysis and synthesis, the masked LUT composite) read that
+// pair. With TAAU the TAA2U resolve writes a render-sized pair instead
+// (`larp_shader::emit::TAAU_ENTITY_MASKS`, its stores mapped onto those
+// texels by the translator), and the post-processing passes still bind
+// the output-sized pair, which nothing writes in this mode: on the host
+// it stays empty, and the masked objects (the shop's weapons) vanish.
+// These passes sample with normalized coordinates, so the render-sized
+// pair can stand in for it.
+//
+// The binding is by identity: the title keeps both pairs as long-lived
+// targets, so the resolve's pair stays the producer until the upscaler
+// changes ([`forget_entity_masks`], at the title's frame reset) or one of
+// its textures is released. Nothing here depends on which frame a list
+// is recorded in: the title records a frame's post-processing on other
+// threads, at times before the resolve of the same frame, and the GPU
+// runs them after it in submission order.
+
+/// The pair the resolve writes, and its output size.
+struct EntityMasks {
+    masks: [usize; 2],
+    /// The host copies seen with them: a texture made again at the same
+    /// address is another texture.
+    copies: [std::sync::Weak<crate::resource::HostTexture>; 2],
+    /// The resolve's colour output: the size of the pair it stands in for.
+    output: (u64, u32),
+}
+
+static ENTITY_MASKS: std::sync::Mutex<Option<EntityMasks>> = std::sync::Mutex::new(None);
+
+/// The upscaler may change (`crate::dlss::resetting`): until the resolve
+/// runs again, nothing stands in for the post-processing's pair.
+pub(crate) fn forget_entity_masks() {
+    ENTITY_MASKS.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// `larp_shader::emit::TAAU_RESOLVE` as pipelines name their programs.
+pub(crate) const TAAU_RESOLVE: &str = "22f4971293b8fdcc";
+
+/// The passes that read the output-sized pair: Gaussian pyramid analysis
+/// and synthesis with entity mask, and `PS_CompositeNMBMaskedLUTs`. Where
+/// they bind it is found by its size and format, not assumed. A stage
+/// notes it once (`crate::pipeline::host::Stage::entity_masks`).
+pub(crate) const MASK_CONSUMERS: [&str; 3] = ["e74dbeaae430a85e", "f28ad0bf8b158acc", "31d25b75128c30a0"];
+
+/// The two formats of the pair, in the resolve's order (R8G8B8A8_UNORM,
+/// R8G8_UNORM).
+const MASK_FORMATS: [u32; 2] = [28, 49];
+
+type MaskDesc = (u64, u32, u32, u32, u32);
+
+/// Which of the producer's pair `x`, a texture a consumer reads, stands
+/// for: one of the output size, one mip, in that mask's format. The pair
+/// is at most the output size (equal at a render scale of 1).
+fn mask_stand_in(producer: [MaskDesc; 2], output: (u64, u32), x: MaskDesc) -> Option<usize> {
+    let (ow, oh) = output;
+    let fits = producer.iter().zip(MASK_FORMATS).all(|(&(w, h, d, m, f), format)| {
+        w > 0 && h > 0 && w <= ow && h <= oh && (d, m, f) == (1, 1, format)
+    });
+    if !fits || producer[0].0 != producer[1].0 || producer[0].1 != producer[1].1 {
+        return None;
+    }
+    MASK_FORMATS.iter().position(|&f| x == (ow, oh, 1, 1, f))
+}
+
+/// Of the views a consumer reads that [`mask_stand_in`] matched (by mask:
+/// table root parameter, entry, texture, view words), the pair that plays
+/// the masks' role: exactly one view of each mask, in one table, the second
+/// two descriptors after the first, as every consumer binds them (the blur
+/// at s0+0/s0+16, the composite at s1+88/s1+104). Anything else (a scene
+/// or other input of the same size and format, more than one candidate)
+/// is left alone.
+fn mask_role<T: Copy>(found: &[Vec<(u8, u32, usize, T)>; 2]) -> Option<[(u8, u32, usize, T); 2]> {
+    let ([a], [b]) = (found[0].as_slice(), found[1].as_slice()) else {
+        return None;
+    };
+    (a.0 == b.0 && a.1.checked_add(2) == Some(b.1)).then_some([*a, *b])
+}
+
+#[test]
+fn mask_role_needs_one_adjacent_pair() {
+    let v = |slot, entry| (slot, entry, 0x10 * entry as usize, ());
+    assert!(mask_role(&[vec![v(0, 0)], vec![v(0, 2)]]).is_some());
+    assert!(mask_role(&[vec![v(1, 11)], vec![v(1, 13)]]).is_some());
+    // An SDR scene input in the first mask's format makes it ambiguous.
+    assert!(mask_role(&[vec![v(1, 11), v(1, 38)], vec![v(1, 13)]]).is_none());
+    assert!(mask_role(&[vec![v(1, 11)], vec![]]).is_none());
+    assert!(mask_role(&[vec![v(1, 11)], vec![v(0, 13)]]).is_none());
+    assert!(mask_role(&[vec![v(1, 11)], vec![v(1, 12)]]).is_none());
+    assert!(mask_role(&[vec![v(1, 13)], vec![v(1, 11)]]).is_none());
+}
+
+#[test]
+fn mask_stand_in_needs_a_scaled_pair_and_an_output_sized_view() {
+    let a = (1706, 960, 1, 1, 28);
+    let b = (1706, 960, 1, 1, 49);
+    let out = (2560, 1440);
+    assert_eq!(mask_stand_in([a, b], out, (2560, 1440, 1, 1, 28)), Some(0));
+    assert_eq!(mask_stand_in([a, b], out, (2560, 1440, 1, 1, 49)), Some(1));
+    // Other textures the passes read: the scene, the LUTs, other sizes.
+    assert_eq!(mask_stand_in([a, b], out, (2560, 1440, 1, 1, 10)), None);
+    assert_eq!(mask_stand_in([a, b], out, (1706, 960, 1, 1, 28)), None);
+    assert_eq!(mask_stand_in([a, b], out, (2560, 1440, 1, 2, 28)), None);
+    // Any ratio, one axis alone (1.5x, 2x, 3x, dynamic resolution).
+    for (w, h) in [(1280, 720), (853, 480), (2560, 1080), (2559, 1440)] {
+        let p = [(w, h, 1, 1, 28), (w, h, 1, 1, 49)];
+        assert_eq!(mask_stand_in(p, out, (2560, 1440, 1, 1, 49)), Some(1));
+    }
+    // A render scale of 1: the resolve's pair is still the one written.
+    let n = [(2560, 1440, 1, 1, 28), (2560, 1440, 1, 1, 49)];
+    assert_eq!(mask_stand_in(n, out, (2560, 1440, 1, 1, 28)), Some(0));
+    // A pair that is not the resolve's: swapped, mismatched or larger.
+    assert_eq!(mask_stand_in([b, a], out, (2560, 1440, 1, 1, 28)), None);
+    assert_eq!(mask_stand_in([a, (1280, 720, 1, 1, 49)], out, (2560, 1440, 1, 1, 28)), None);
+    let big = [(3840, 2160, 1, 1, 28), (3840, 2160, 1, 1, 49)];
+    assert_eq!(mask_stand_in(big, out, (2560, 1440, 1, 1, 28)), None);
+}
+
+/// A consumer draw's stand-in views: (table root parameter, entry, slot).
+#[derive(Clone, Copy, Default)]
+struct EntityMaskSlots {
+    swaps: [(u8, u32, u32); 4],
+    len: usize,
+}
+
+impl EntityMaskSlots {
+    fn push(&mut self, table: u8, entry: u32, slot: u32) -> bool {
+        let Some(s) = self.swaps.get_mut(self.len) else {
+            return false;
+        };
+        *s = (table, entry, slot);
+        self.len += 1;
+        true
+    }
+
+    fn slot(&self, table: u8, entry: u32) -> Option<u32> {
+        self.swaps[..self.len].iter().find(|s| (s.0, s.1) == (table, entry)).map(|s| s.2)
+    }
+}
+
+#[test]
+fn entity_mask_slots_answer_only_their_entries() {
+    let mut m = EntityMaskSlots::default();
+    assert!(m.push(1, 11, 22));
+    assert!(m.push(1, 13, 33));
+    assert_eq!(m.slot(1, 11), Some(22));
+    assert_eq!(m.slot(1, 13), Some(33));
+    assert_eq!(m.slot(1, 12), None);
+    assert_eq!(m.slot(0, 11), None);
+    assert!(m.push(0, 0, 1) && m.push(0, 2, 2));
+    assert!(!m.push(0, 4, 3));
+}
+
+#[test]
+fn taau_resolve_names_the_translator_hash() {
+    assert_eq!(TAAU_RESOLVE, format!("{:016x}", larp_shader::emit::TAAU_RESOLVE));
+}
+
 /// Diagnostics: the hash of the program of `pipeline` translated as `t`.
 #[cfg(feature = "diagnostics")]
 fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
@@ -7390,7 +7551,8 @@ impl State {
                 + stage.promoted_table_srvs.len()
                 + usize::from(stage.promoted_bundle.is_some())
                 + stage.promoted_cbvs.len();
-            let stage_cache_eligible = promoted_cache_on
+            // An entity mask consumer's views are chosen at each draw, never cached.
+            let stage_cache_eligible = promoted_cache_on && !stage.entity_masks
                 && promoted_read_only
                 && promoted_total_args > 0
                 && promoted_total_args <= PROMOTED_STAGE_MAX_ARGS
@@ -7499,6 +7661,15 @@ impl State {
                         self.staged_memo.observe_move(moved);
                         self.prepare_table_srv_cache(refresh_key, stage_seq, moved);
                     }
+                    let masks = if stage.entity_masks
+                        && (!stage.promoted_table_srvs.is_empty() || stage.promoted_bundle.is_some())
+                    {
+                        let table = stage.promoted_table_srvs.iter().map(|&(_, slot, entry, _, _)| (slot, entry));
+                        let bundle = stage.promoted_bundle.iter().flat_map(|b| &b.entries).map(|&(_, _, slot, entry, _)| (slot, entry));
+                        self.entity_mask_slots(list, host, heap_key, compute, table.chain(bundle))
+                    } else {
+                        None
+                    };
                     let mut seen_synced = true;
                     if !stage.promoted_table_srvs.is_empty() {
                         let mut tsrv_buf = [const { std::mem::MaybeUninit::<[u64; 4]>::uninit() }; PROMOTED_BATCH];
@@ -7531,6 +7702,12 @@ impl State {
                         for (idx, &(shift_idx, table_slot, entry, encoded_shape, param)) in
                             stage.promoted_table_srvs.iter().enumerate()
                         {
+                            if let Some(slot) = masks.and_then(|m| m.slot(table_slot, entry)) {
+                                let handle = host.gpu_handle(slot);
+                                // SAFETY: list-owned SRV in the currently bound heap.
+                                unsafe { self.sent.set(list, compute, param, Arg::Table, handle.ptr) };
+                                continue;
+                            }
                             let mut steady = true;
                             let pre_read = (idx < 32 && tsrv_valid & (1u32 << idx) != 0).then(|| tsrv_records[idx]);
                             let Some((handle, bias)) = self
@@ -7578,6 +7755,7 @@ impl State {
                             compute,
                             bundle,
                             ResourceType::Srv,
+                            masks,
                             &mut promoted_srv_shifts,
                             &mut seen_synced,
                             &mut steady,
@@ -7669,6 +7847,7 @@ impl State {
                             compute,
                             uav_bundle,
                             ResourceType::Uav,
+                            None,
                             &mut promoted_srv_shifts,
                             &mut uav_synced,
                             &mut unused_steady,
@@ -8661,6 +8840,9 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        if p.stages.iter().any(|s| s.taau_resolve) {
+            self.note_entity_masks();
+        }
         self.observe_rr_dispatch(p);
         let asked = [x, y, z];
         let groups = if threads { groups_of(p, asked) } else { asked };
@@ -9616,6 +9798,122 @@ impl State {
             View::Shader(r, _) | View::Unordered(r, ..) => Some(r),
             _ => None,
         }
+    }
+
+    /// After the TAAU resolve's bind: its mask pair and output size become
+    /// the producer ([`EntityMasks`]). A resolve that binds null mask views
+    /// (the title does on some frames) leaves the last pair standing: its
+    /// liveness is checked by the host copies at each consumer draw.
+    fn note_entity_masks(&self) {
+        let get = |(slot, index): (u8, u32)| self.resolve_table_resource(true, slot, index * 8);
+        let [a, b] = larp_shader::emit::TAAU_ENTITY_MASKS.map(get);
+        let pin = crate::resource::held_texture;
+        let Some(hc) = get(larp_shader::emit::TAAU_RESOLVED_COLOR).and_then(pin) else {
+            return;
+        };
+        let (Some(a), Some(b)) = (a.filter(|&a| a != 0), b.filter(|&b| b != 0)) else {
+            return;
+        };
+        let (Some(ha), Some(hb)) = (pin(a), pin(b)) else {
+            return;
+        };
+        let copy = |h: &crate::resource::Held| crate::resource::host_copy_made(h.get());
+        let (Some(ca), Some(cb)) = (copy(&ha), copy(&hb)) else {
+            return;
+        };
+        let (ow, oh, ..) = hc.description();
+        let mut noted = ENTITY_MASKS.lock().unwrap_or_else(|e| e.into_inner());
+        let same = noted.as_ref().is_some_and(|n| {
+            n.masks == [a, b]
+                && n.output == (ow, oh)
+                && n.copies[0].upgrade().is_some_and(|c| std::sync::Arc::ptr_eq(&c, &ca))
+                && n.copies[1].upgrade().is_some_and(|c| std::sync::Arc::ptr_eq(&c, &cb))
+        });
+        if same {
+            return;
+        }
+        *noted = Some(EntityMasks {
+            masks: [a, b],
+            copies: [std::sync::Arc::downgrade(&ca), std::sync::Arc::downgrade(&cb)],
+            output: (ow, oh),
+        });
+    }
+
+    /// For a consumer pass ([`MASK_CONSUMERS`]): stand-in views of the
+    /// resolve's pair for the promoted SRVs (`candidates`: table root
+    /// parameter, entry) that view the output-sized pair. `None` leaves the
+    /// title's views.
+    fn entity_mask_slots(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap_key: usize,
+        compute: bool,
+        candidates: impl Iterator<Item = (u8, u32)>,
+    ) -> Option<EntityMaskSlots> {
+        let noted = ENTITY_MASKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|n| (n.masks, n.copies.clone(), n.output));
+        // No pair: not TAAU (or no resolve yet).
+        let (masks, copies, output) = noted?;
+        let pin = crate::resource::held_texture;
+        let live = |i: usize| {
+            let held = pin(masks[i])?;
+            let copy = crate::resource::host_copy_made(held.get())?;
+            std::sync::Arc::ptr_eq(&copy, &copies[i].upgrade()?).then_some(held)
+        };
+        // Released or made again: until the next resolve notes its pair.
+        let (Some(ha), Some(hb)) = (live(0), live(1)) else {
+            return None;
+        };
+        let producer = [ha.description(), hb.description()];
+        static REDIRECTED: std::sync::Once = std::sync::Once::new();
+        let mut found: [Vec<(u8, u32, usize, Option<[u32; 10]>)>; 2] = [Vec::new(), Vec::new()];
+        for (table_slot, entry) in candidates {
+            let Some(&Root::Table(base)) = self.roots_ref(compute).get(usize::from(table_slot)) else {
+                continue;
+            };
+            let Some(View::Shader(x, words)) =
+                base.checked_add(u64::from(entry) * 32).and_then(crate::descriptor::view)
+            else {
+                continue;
+            };
+            let Some(held) = pin(x) else { continue };
+            if let Some(i) = mask_stand_in(producer, output, held.description()) {
+                found[i].push((table_slot, entry, x, words));
+            }
+        }
+        let Some(pair) = mask_role(&found) else {
+            if REDIRECTED.is_completed() {
+                once!(?producer, ?output,
+                    "TAAU entity masks: a consumer draw binds no single mask pair after a redirected one (said once)");
+            }
+            return None;
+        };
+        let mut out = EntityMaskSlots::default();
+        let consumer = pair.map(|(_, _, x, _)| x);
+        for (i, (table_slot, entry, x, words)) in pair.into_iter().enumerate() {
+            if x == masks[i] {
+                // The title binds the resolve's own pair: nothing to stand in.
+                continue;
+            }
+            // The passes sample normalized coordinates: the consumer's view
+            // (its format and component mapping) of the resolve's texture.
+            let view = View::Shader(masks[i], words);
+            let slot = self.single(heap_key, host).and_then(|slot| {
+                let made = self.finish_held_view(heap_key, slot, host.make_held(slot, &view)).ok()?;
+                matches!(made, HeldViewKind::Made).then_some(slot)
+            });
+            let slot = slot.filter(|_| readable(list, ResourceType::Srv, &view, None).is_ok())?;
+            out.push(table_slot, entry, slot);
+        }
+        REDIRECTED.call_once(|| {
+            tracing::debug!(?producer, ?output, consumer = format_args!("{:#x} {:#x}", consumer[0], consumer[1]),
+                "TAAU entity masks: post-processing reads the resolved pair");
+        });
+        Some(out)
     }
 
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
@@ -10591,12 +10889,13 @@ impl State {
         compute: bool,
         bundle: &crate::pipeline::host::BundlePlan,
         kind: ResourceType,
+        masks: Option<EntityMaskSlots>,
         shifts_out: &mut u32,
         seen_synced: &mut bool,
         steady_out: &mut bool,
     ) -> Option<u32> {
         let mut records_buf = [const { std::mem::MaybeUninit::<[u64; 4]>::uninit() }; BUNDLE_RECORDS];
-        let can_cache_records = kind == ResourceType::Srv && staged_here.is_some() && self.flags.bundle_record_cache;
+        let can_cache_records = masks.is_none() && kind == ResourceType::Srv && staged_here.is_some() && self.flags.bundle_record_cache;
         let records: &[[u64; 4]] = if (can_cache_records || bundle.entries.len() >= 2)
             && let Some(filled) = self.read_bundle_records_uninit(compute, heap, bundle, &mut records_buf)
         {
@@ -10628,6 +10927,9 @@ impl State {
             &mut shifts,
             steady_out,
             |table_slot, entry, encoded_shape, steady| {
+                if let Some(slot) = masks.and_then(|m| m.slot(table_slot, entry)) {
+                    return Some((slot, 0));
+                }
                 self.promoted_table_view_slot(
                     list, host, heap, heap_key, staged_here, compute, table_slot, entry, encoded_shape, kind,
                     true, pre_read.next(), seen_synced, steady,
