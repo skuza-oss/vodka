@@ -211,10 +211,12 @@ impl HostPolicy {
             (None, "n/a")
         };
         let setting = |key: &str| read(key).ok();
-        // Native AMD remains opt-in. Pool layout also checks both hardware tiers.
+        // Native AMD remains opt-in (`1`), and Wine NVIDIA remains opt-in (`force`).
+        // Pool layout still checks both hardware tiers (`poolheap::alias_tiled`).
         let tiled_alias_allowed = match setting("LARP_ALIAS_TILED").as_deref().map(str::trim) {
             Some("0") => false,
             Some("1") => !wine,
+            Some(v) if v.eq_ignore_ascii_case("force") => !amd,
             _ => !amd && !wine,
         };
         Self {
@@ -787,7 +789,13 @@ mod tests {
             for wine in [false, true] {
                 let default = pci == NVIDIA && !wine;
                 assert_eq!(defaults(pci, id, wine).tiled_alias_allowed, default);
-                for (value, expected) in [(" 1 ", !wine), ("0", false), ("unknown", default)] {
+                for (value, expected) in [
+                    (" 1 ", !wine),
+                    ("0", false),
+                    (" force ", pci != AMD),
+                    ("FORCE", pci != AMD),
+                    ("unknown", default),
+                ] {
                     let p = HostPolicy::detect(Vendor::from(pci), id, "", wine, || None, |key| {
                         (key == "LARP_ALIAS_TILED").then(|| value.to_owned()).ok_or(VarError::NotPresent)
                     });
