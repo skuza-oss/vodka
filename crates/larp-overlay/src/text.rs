@@ -59,8 +59,96 @@ impl Face {
     }
 }
 
+
+// Keep one backing buffer per file. All faces in a TTC borrow the same bytes.
+struct FontFile {
+    data: Vec<u8>,
+    indices: &'static [u32],
+}
+
+impl FontFile {
+    fn faces(&self) -> impl Iterator<Item = FontRef<'_>> {
+        self.indices.iter().filter_map(|&index| {
+            FontRef::try_from_slice_and_index(&self.data, index).ok()
+        })
+    }
+}
+
+fn fallback_fonts() -> &'static [FontRef<'static>] {
+    static FILES: LazyLock<Vec<FontFile>> = LazyLock::new(|| {
+        let mut files = Vec::new();
+        let mut try_file = |path: &str, indices: &'static [u32]| {
+            if let Ok(data) = std::fs::read(path) {
+                files.push(FontFile { data, indices });
+            }
+        };
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let fonts_dir = std::path::Path::new(&windir).join("Fonts");
+        let p = |name: &str| fonts_dir.join(name).to_string_lossy().into_owned();
+        // Latin extended / Cyrillic first; Chinese after.
+        try_file(&p("segoeui.ttf"), &[0]);
+        try_file(&p("malgun.ttf"), &[0]);
+        try_file(&p("msyh.ttc"), &[0, 1]);
+        try_file(&p("simsun.ttc"), &[0]);
+        try_file(&p("arial.ttf"), &[0]);
+        for path in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        ] {
+            try_file(path, &[0]);
+        }
+        for path in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        ] {
+            try_file(path, &[0, 1, 2, 3]);
+        }
+        files
+    });
+    static FONTS: LazyLock<Vec<FontRef<'static>>> =
+        LazyLock::new(|| FILES.iter().flat_map(FontFile::faces).collect());
+    &FONTS
+}
+
+#[test]
+fn fallback_faces_share_bytes_and_skip_invalid_indices() {
+    let file = FontFile {
+        data: include_bytes!("../assets/Regular.ttf").to_vec(),
+        indices: &[0, 1, 0],
+    };
+    let faces: Vec<_> = file.faces().collect();
+    assert_eq!(faces.len(), 2);
+    for face in faces {
+        assert_eq!(face.font_data().as_ptr(), file.data.as_ptr());
+    }
+}
+
+fn font_for(face: Face, slot: u8) -> &'static FontRef<'static> {
+    if slot == 0 {
+        return face.font();
+    }
+    fallback_fonts().get((slot - 1) as usize).unwrap_or_else(|| face.font())
+}
+
+/// Finds a font for `c`: the primary face, else the first fallback with the
+/// glyph, else the primary face's replacement.
+fn find_glyph(face: Face, c: char) -> (u8, GlyphId) {
+    let primary = face.font();
+    let gid = primary.glyph_id(c);
+    if gid.0 != 0 {
+        return (0, gid);
+    }
+    for (i, f) in fallback_fonts().iter().enumerate() {
+        let id = f.glyph_id(c);
+        if id.0 != 0 {
+            return ((i + 1) as u8, id);
+        }
+    }
+    (0, primary.glyph_id('?'))
+}
+
 enum Mark {
-    Glyph(GlyphId),
+    Glyph { font: u8, glyph: GlyphId },
     Arrow { left: bool },
 }
 
@@ -68,17 +156,17 @@ enum Mark {
 // at paint time, so changing the output scale cannot change a line break.
 #[derive(Clone, Copy)]
 struct Pen {
-    font: &'static FontRef<'static>,
+    face: Face,
     unit: f32,
     tracking: f32,
-    previous: Option<GlyphId>,
+    previous: Option<(u8, GlyphId)>,
     advance: f32,
 }
 
 impl Pen {
     fn new(style: TextStyle) -> Self {
         Self {
-            font: style.face.font(),
+            face: style.face,
             unit: style.size.max(0.0) / EM,
             tracking: if style.face == Face::ItalicBlack { -0.01 * EM } else { 0.0 },
             previous: None,
@@ -97,22 +185,25 @@ impl Pen {
             self.advance += EM;
             return (Mark::Arrow { left: c == '←' }, x);
         }
-        let mut id = self.font.glyph_id(c);
-        if id.0 == 0 {
-            id = self.font.glyph_id('?');
-        }
-        if let Some(previous) = self.previous.replace(id) {
-            self.advance += self.font.kern_unscaled(previous, id) + self.tracking;
+        let (slot, id) = find_glyph(self.face, c);
+        if let Some((prev_slot, prev)) = self.previous.replace((slot, id)) {
+            if prev_slot == slot {
+                self.advance += font_for(self.face, slot).kern_unscaled(prev, id) + self.tracking;
+            }
         }
         let x = self.width();
-        self.advance += self.font.h_advance_unscaled(id);
-        (Mark::Glyph(id), x)
+        let f = font_for(self.face, slot);
+        // Normalise fallback advances to the 1000-unit em the design uses.
+        let em_scale = if slot == 0 { 1.0 } else { EM / f.units_per_em().unwrap_or(EM) };
+        self.advance += f.h_advance_unscaled(id) * em_scale;
+        (Mark::Glyph { font: slot, glyph: id }, x)
     }
 }
 
 /// The width `text` takes, in design units. Digits are all equally wide,
 /// so a changing figure does not move what stands beside it.
 pub fn measure(text: &str, style: TextStyle) -> f32 {
+    let text = larp_core::i18n::ui(text);
     let mut pen = Pen::new(style);
     for c in text.chars() {
         pen.push(c);
@@ -123,6 +214,7 @@ pub fn measure(text: &str, style: TextStyle) -> f32 {
 /// `text` in lines no wider than `width`, broken at spaces. At most
 /// `most` lines; the last ends in an ellipsis when text is left over.
 pub fn wrap(text: &str, style: TextStyle, width: f32, most: usize) -> Vec<String> {
+    let text = larp_core::i18n::ui(text);
     let mut lines = Vec::new();
     let mut rest = text.trim();
     while !rest.is_empty() && lines.len() < most && width > 0.0 {
@@ -162,6 +254,7 @@ pub fn wrap(text: &str, style: TextStyle, width: f32, most: usize) -> Vec<String
 
 /// `text`, cut with an ellipsis to fit `width`.
 pub fn fit(text: &str, style: TextStyle, width: f32) -> String {
+    let text = larp_core::i18n::ui(text);
     if measure(text, style) <= width {
         return text.to_owned();
     }
@@ -187,6 +280,7 @@ pub fn baseline(middle: f32, style: TextStyle) -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     face: Face,
+    font: u8,
     size_bits: u32,
     glyph: GlyphId,
     quarter: u8,
@@ -202,9 +296,10 @@ struct Mask {
 
 impl Mask {
     fn rasterize(key: Key) -> Self {
-        let font = key.face.font();
-        // ab_glyph's scale is ascent minus descent, not the em size.
-        let scale = f32::from_bits(key.size_bits) * font.height_unscaled() / EM;
+        let font = font_for(key.face, key.font);
+        // ab_glyph's scale is the font's line height, not the em size.
+        let em = if key.font == 0 { EM } else { font.units_per_em().unwrap_or(EM) };
+        let scale = f32::from_bits(key.size_bits) * font.height_unscaled() / em;
         let glyph = key.glyph.with_scale_and_position(scale, point(f32::from(key.quarter) * 0.25, 0.0));
         let Some(outline) = font.outline_glyph(glyph) else {
             return Self::default(); // Spaces.
@@ -287,6 +382,7 @@ fn arrow(canvas: &mut Canvas, at: Point, size: f32, left: bool, colour: Rgb) {
 
 /// Draws `text` with its baseline's left end at `at`; its width.
 pub(crate) fn draw(canvas: &mut Canvas, at: Point, text: &str, style: TextStyle, colour: Rgb) -> f32 {
+    let text = larp_core::i18n::ui(text);
     let scale = canvas.scale();
     let pixels = style.size * scale;
     // Reject invalid sizes before allocating raster buffers.
@@ -300,10 +396,11 @@ pub(crate) fn draw(canvas: &mut Canvas, at: Point, text: &str, style: TextStyle,
             let (mark, offset) = pen.push(c);
             let x = at.x + offset;
             match mark {
-                Mark::Glyph(glyph) => {
+                Mark::Glyph { font, glyph } => {
                     let quarters = (x * scale * 4.0).round() as i32;
                     let key = Key {
                         face: style.face,
+                        font,
                         size_bits: pixels.to_bits(),
                         glyph,
                         quarter: quarters.rem_euclid(4) as u8,
