@@ -14,7 +14,10 @@
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+use windows_sys::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+    VirtualFree, VirtualProtect,
+};
 
 use crate::detour::{DetourError, call_site};
 
@@ -40,7 +43,9 @@ extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
 }
 
 extern "C" fn leave() -> usize {
-    let (site, back, first) = UNDER_WAY.with_borrow_mut(|calls| calls.pop()).expect("a call that was entered");
+    let (site, back, first) = UNDER_WAY
+        .with_borrow_mut(|calls| calls.pop())
+        .expect("a call that was entered");
     let site = SITES.lock().unwrap_or_else(|e| e.into_inner())[site];
     (site.after)(first, site.cookie);
     back
@@ -105,12 +110,22 @@ larp_after_thunk:
 /// `target` is a call instruction of mapped title code with the bytes
 /// `old`; the function it names returns to its caller (no jump out past
 /// it, no exception through it); no title code runs yet.
-pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), cookie: usize) -> Result<(), DetourError> {
+pub unsafe fn call_after(
+    target: usize,
+    old: &[u8; 5],
+    after: fn(usize, usize),
+    cookie: usize,
+) -> Result<(), DetourError> {
     const STUB: usize = 24;
-    let callee = (target + 5).wrapping_add_signed(i32::from_le_bytes([old[1], old[2], old[3], old[4]]) as isize);
+    let callee = (target + 5)
+        .wrapping_add_signed(i32::from_le_bytes([old[1], old[2], old[3], old[4]]) as isize);
     let site = {
         let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
-        sites.push(Site { callee, after, cookie });
+        sites.push(Site {
+            callee,
+            after,
+            cookie,
+        });
         sites.len() - 1
     };
     // `mov r11, site; mov rax, thunk; jmp rax`, in a page of its own.
@@ -123,13 +138,55 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
     // SAFETY: a fresh allocation of ours, written and then made executable;
     // the call is replaced as `call_site` requires, by contract.
     unsafe {
-        let stub = VirtualAlloc(std::ptr::null(), STUB, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+        let stub = VirtualAlloc(
+            std::ptr::null(),
+            STUB,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        ) as usize;
         if stub == 0 {
+            SITES.lock().unwrap_or_else(|e| e.into_inner()).pop();
             return Err(DetourError::NoRoom(target));
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB);
         let mut was = 0u32;
         VirtualProtect(stub as *const _, STUB, PAGE_EXECUTE_READ, &mut was);
-        call_site(target, old, stub)
+        match call_site(target, old, stub) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // SAFETY: the page allocated above, now whole and uncommitted.
+                VirtualFree(stub as *mut _, 0, MEM_RELEASE);
+                SITES.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sites_len() -> usize {
+        SITES.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    fn after(_first: usize, _cookie: usize) {}
+
+    #[test]
+    fn call_after_failing_call_site_frees_the_stub_and_drops_the_site() {
+        // `old` does not start with 0xE8, so `call_site` fails with
+        // `OtherCode` before it reads `target`.
+        let old = [0x90u8, 0, 0, 0, 0];
+        let before = sites_len();
+        // SAFETY: `call_site` rejects `old` on its first byte before it reads
+        // `target`, so the fake address is never touched.
+        let r = unsafe { call_after(0x1000, &old, after, 0) };
+        assert!(matches!(r, Err(DetourError::OtherCode(_))), "got {r:?}");
+        assert_eq!(
+            sites_len(),
+            before,
+            "the failed install left its site behind"
+        );
     }
 }
