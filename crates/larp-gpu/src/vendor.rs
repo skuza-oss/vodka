@@ -176,6 +176,8 @@ pub(crate) struct HostPolicy {
     pub whole_buffers: bool,
     pub limit_pager_budget: bool,
     pub drop_unbuilt_rt: bool,
+    // Frames whose tracing dispatches are held back after a stretch without (rt.rs `held`).
+    pub rt_hold_frames: u64,
     pub keep_blas_compaction: bool,
     pub compact_prebuilt_rt: bool,
     pub keep_updatable_rt_whole: bool,
@@ -245,6 +247,7 @@ impl HostPolicy {
             whole_buffers: setting("LARP_WINE_NO_SPARSE").map_or(nvidia_wine, |v| v.trim() != "0"),
             limit_pager_budget: nvidia_wine,
             drop_unbuilt_rt: drop_unbuilt_for(amd, setting("LARP_DROP_UNBUILT_RT").as_deref()),
+            rt_hold_frames: rt_hold_frames_for(amd, setting("LARP_RT_HOLD_FRAMES").as_deref()),
             keep_blas_compaction: amd,
             // Restrict the default to native NVIDIA. Clancy reported device
             // loss on the RX 9000 series during prebuilt copies.
@@ -300,6 +303,7 @@ impl HostPolicy {
             (self.whole_buffers, "whole-buffers"),
             (self.limit_pager_budget, "pager-cap"),
             (self.drop_unbuilt_rt, "drop-unbuilt-rt"),
+            (self.rt_hold_frames > 0, "rt-hold-frames"),
             (self.keep_blas_compaction, "blas-compaction"),
             (self.compact_prebuilt_rt, "compact-prebuilt-rt"),
             (self.keep_updatable_rt_whole, "whole-updatable-rt"),
@@ -534,6 +538,13 @@ fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
     }
 }
 
+/// `LARP_RT_HOLD_FRAMES` (a number; anything else is the default: 60 on an AMD host, else 0).
+/// Ported from vodka-rdna (aa1e59c): on an RX 7600 the device hung at the first frames that
+/// traced on entering the world.
+fn rt_hold_frames_for(amd: bool, asked: Option<&str>) -> u64 {
+    asked.and_then(|v| v.trim().parse().ok()).unwrap_or(if amd { 60 } else { 0 })
+}
+
 fn glass_override(value: Result<String, std::env::VarError>) -> (Option<bool>, &'static str) {
     match value.as_deref().map(str::trim) {
         Ok("1") => (Some(true), "1"),
@@ -594,6 +605,12 @@ mod tests {
         assert!(!drop_unbuilt_for(true, Some(" OFF ")));
         assert!(drop_unbuilt_for(false, Some("1")));
         assert!(!drop_unbuilt_for(false, Some("invalid")));
+        assert_eq!(rt_hold_frames_for(true, None), 60);
+        assert_eq!(rt_hold_frames_for(false, None), 0);
+        assert_eq!(rt_hold_frames_for(true, Some("0")), 0);
+        assert_eq!(rt_hold_frames_for(false, Some(" 120 ")), 120);
+        assert_eq!(rt_hold_frames_for(true, Some("garbage")), 60);
+        assert_eq!(rt_hold_frames_for(false, Some("-5")), 0);
     }
 
     #[test]
