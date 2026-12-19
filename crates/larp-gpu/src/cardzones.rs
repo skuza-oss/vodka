@@ -84,6 +84,8 @@
 //! close in [`PROBE_EVERY`] reads its timestamps back twice with a
 //! timestamp between, and the report scales what the first took.
 
+pub(crate) mod rays;
+
 use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -279,9 +281,12 @@ fn stamps(count: u32) -> Option<Stamps> {
 #[inline(always)]
 pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>) {
     let timed = times();
-    if !larp_tracy::ON && !timed {
-        return;
+    if (larp_tracy::ON || timed) && !crate::timeline::asked() {
+        mark_now(list, what, name, timed);
     }
+}
+
+fn mark_now(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'static, str>, timed: bool) {
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
@@ -293,7 +298,11 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
 /// [`mark`] for work of the layer's own, by its name.
 #[inline(always)]
 pub(crate) fn own(list: &HostList, name: &'static str) {
-    mark(list, name.as_ptr() as u64, || Cow::Borrowed(name));
+    // (For a timeline a list's start and end are enough.)
+    let timed = times();
+    if (larp_tracy::ON || timed) && (name == START || !crate::timeline::asked()) {
+        mark_now(list, name.as_ptr() as u64, || Cow::Borrowed(name), timed);
+    }
 }
 
 /// A mark of `zones`, the marks of `list`, open.
@@ -510,8 +519,10 @@ impl Sending {
     /// A submission about to go to host queue `queue`.
     fn now(host: &crate::host::Host, queue: usize) -> Self {
         static SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
+        let submission = SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1;
+        crate::timeline::event("sent", submission, queue as u64);
         Sending {
-            submission: SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1,
+            submission,
             clock: host.queue_clock(queue).map_or(0, |(now, _)| now),
             behind: WAITS[queue].swap(0, Ordering::Relaxed),
         }
@@ -694,6 +705,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             READ_BACKS[queue].lock().unwrap_or_else(|e| e.into_inner()).add(t[m.closed].saturating_sub(end));
             end = end.max(t[m.closed]);
         }
+        crate::timeline::card(t[0], end, sent.submission, &m.marks[m.marks.len() - 1].name);
         SPANS[queue].lock().unwrap_or_else(|e| e.into_inner()).spans.push(Span {
             start: t[0],
             end,
@@ -962,6 +974,7 @@ pub(crate) fn report() {
         }
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    rays::report(&all, frames);
     let heaviest: Vec<String> =
         all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
     let mut last_stage: Vec<(String, f64)> = last_stage.into_iter().collect();
@@ -1016,7 +1029,9 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
             }
             append_program(&mut text, names, s.shader.stage, &s.shader.hash, timed);
         }
-        Box::leak(text.into_boxed_str())
+        let name: &'static str = Box::leak(text.into_boxed_str());
+        rays::named(p, name);
+        name
     }))
 }
 

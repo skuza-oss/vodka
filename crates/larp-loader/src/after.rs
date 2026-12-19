@@ -34,6 +34,13 @@ thread_local! {
     static UNDER_WAY: RefCell<Vec<(usize, usize, usize)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Aims the functions called at where `to` says they are now.
+pub(crate) fn aim(to: fn(usize) -> usize) {
+    for site in SITES.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        site.callee = to(site.callee);
+    }
+}
+
 extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
     UNDER_WAY.with_borrow_mut(|calls| calls.push((site, back, first)));
     SITES.lock().unwrap_or_else(|e| e.into_inner())[site].callee
@@ -105,6 +112,7 @@ larp_after_thunk:
 /// `target` is a call instruction of mapped title code with the bytes
 /// `old`; the function it names returns to its caller (no jump out past
 /// it, no exception through it); no title code runs yet.
+#[track_caller]
 pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), cookie: usize) -> Result<(), DetourError> {
     const STUB: usize = 24;
     let callee = (target + 5).wrapping_add_signed(i32::from_le_bytes([old[1], old[2], old[3], old[4]]) as isize);

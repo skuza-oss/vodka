@@ -210,6 +210,13 @@ pub(crate) fn shed_dxil() {
         tracing::info!(count, freed_mb = format_args!("{:.1}", freed as f64 / (1024.0 * 1024.0)), "shader translations: shed DXIL blobs after warmup (reloaded from shader cache on demand)");
     }
 }
+impl Shader {
+    /// The name its container carries.
+    pub(crate) fn program_name(&self) -> Option<&str> {
+        crate::cullfirst::program_name(&self.container)
+    }
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     shared_shader(stage, blake3::hash(bytes), Cow::Borrowed(bytes))
@@ -1028,6 +1035,35 @@ pub(crate) fn pipeline_name(id: u64) -> Option<Arc<str>> {
     make::pipeline_name(id)
 }
 
+/// For the producer trace: a number for the programs of a title pipeline,
+/// the same for the same shaders (each container is kept once, for the
+/// run), and to `name` their stages, hashes and program names. 0 for none.
+pub(crate) fn programs(this: This, name: impl FnOnce(u64, Box<dyn FnOnce() -> String>)) -> u64 {
+    if this.is_null() {
+        return 0;
+    }
+    let shaders = &pipeline(this).shaders;
+    if shaders.is_empty() {
+        return 0;
+    }
+    let tag = shaders
+        .iter()
+        .fold(0u64, |h, s| (h.rotate_left(7) ^ Arc::as_ptr(s) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        & (u64::MAX >> 1)
+        | 1;
+    let shaders = shaders.clone();
+    name(
+        tag,
+        Box::new(move || {
+            let one = |s: &Arc<Shader>| {
+                format!("{}:{}:{}", s.stage, s.hash, crate::cullfirst::program_name(&s.container).unwrap_or("?"))
+            };
+            shaders.iter().map(one).collect::<Vec<_>>().join(" ")
+        }),
+    );
+    tag
+}
+
 /// The host pipeline of a title pipeline; `None` if one of its shaders does
 /// not translate, the host refuses it, or it is still being made (its first
 /// use starts that, see [`make`]).
@@ -1036,6 +1072,17 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     make::ready(&pipeline(this).host)
+}
+
+/// Why [`host_pipeline`] has none, for a report.
+pub(crate) fn missing(this: This) -> &'static str {
+    if this.is_null() {
+        "no pipeline is bound"
+    } else if make::decided(&pipeline(this).host) {
+        "its host pipeline cannot be made"
+    } else {
+        "its host pipeline is still being made"
+    }
 }
 
 /// Non-blocking peek of a title pipeline's host pipeline for read-only draw
@@ -1396,6 +1443,17 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 }
 extern "system" fn release(this: This) -> u32 {
     object::release_boxed::<Pipeline>(this)
+}
+
+/// The function table of these objects and what ends a reference to one
+/// (`object::let_go`).
+pub(crate) fn own() -> (*const *const (), extern "system" fn(This) -> u32) {
+    (FUNCTIONS.0.as_ptr(), release)
+}
+
+/// The tables the call map notes the calls of.
+pub(crate) fn map_tables() -> Vec<crate::callmap::TableAt> {
+    vec![("pipeline", FUNCTIONS.0.as_ptr(), 24)]
 }
 
 /// IUnknown 3, object 4, device child 1, pipeline 3.

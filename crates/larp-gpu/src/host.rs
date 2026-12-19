@@ -2118,6 +2118,16 @@ pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
 }
 
+/// Ends the run where the layer cannot go on, with the reason said by the
+/// runtime's report first (a line of the log alone may not be written any more).
+#[cold]
+pub(crate) fn give_up(why: &str) -> ! {
+    match ON_FAILURE.get() {
+        Some(report) => report(why),
+        None => std::process::abort(),
+    }
+}
+
 /// What the runtime prints with the diagnostics report, after the GPU side's
 /// lines (`larp-hle`: the storage module's counts, the settings
 /// manager's update), in the order they were added.
@@ -2518,8 +2528,11 @@ pub(crate) fn host() -> Option<&'static Host> {
     host_for(HostUse::Gameplay).ok()
 }
 
-fn parse_bg_mode(value: &str) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
+/// `no_work`: the driver is not to be left to itself
+/// (`crate::vendor`, `no_background_work`) unless the setting says so.
+fn parse_bg_mode(value: &str, no_work: bool) -> Option<D3D12_BACKGROUND_PROCESSING_MODE> {
     match value.trim() {
+        "" if no_work => Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK),
         "" | "default" => None,
         "allowed" => Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED),
         "no-work" => Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK),
@@ -2536,12 +2549,22 @@ pub(crate) fn apply_background_mode(host: &Host) {
     static APPLY: std::sync::Once = std::sync::Once::new();
     APPLY.call_once(|| {
         let value = std::env::var("LARP_D3D12_BG_MODE").unwrap_or_default();
-        let Some(mode) = parse_bg_mode(&value) else { return };
+        let guards = value.trim().is_empty() && crate::vendor::policy().no_background_work;
+        let Some(mode) = parse_bg_mode(&value, guards) else { return };
         let result = host.device.cast::<ID3D12Device6>().and_then(|device| {
             // SAFETY: a live device, no completion event or output pointer.
             unsafe { device.SetBackgroundProcessingMode(mode, D3D12_MEASUREMENTS_ACTION_KEEP_ALL, None, None) }
         });
         match result {
+            Ok(()) if guards => tracing::info!(
+                "driver: its background compiler is off, as with this version it can end the process while a pipeline is \
+                 bound (LARP_D3D12_BG_MODE=default leaves it on)"
+            ),
+            Err(error) if guards => tracing::warn!(
+                %error,
+                "driver: with this version its background compiler can end the process while a pipeline is bound. It can \
+                 only be turned off with Windows' Developer Mode on; another driver version may do as well"
+            ),
             Ok(()) => tracing::info!(mode = %value, "D3D12 background processing mode applied"),
             Err(error) => tracing::info!(
                 mode = %value,
@@ -2556,11 +2579,32 @@ pub(crate) fn apply_background_mode(host: &Host) {
 #[test]
 fn bg_mode_only_overrides_the_driver_for_explicit_modes() {
     for value in ["", "default", "invalid"] {
-        assert_eq!(parse_bg_mode(value), None);
+        assert_eq!(parse_bg_mode(value, false), None);
     }
-    assert_eq!(parse_bg_mode("allowed"), Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED));
-    assert_eq!(parse_bg_mode("no-work"), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK));
-    assert_eq!(parse_bg_mode("no-profiling"), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_PROFILING_BY_SYSTEM));
+    assert_eq!(parse_bg_mode("", true), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK));
+    assert_eq!(parse_bg_mode("default", true), None);
+    assert_eq!(parse_bg_mode("allowed", true), Some(D3D12_BACKGROUND_PROCESSING_MODE_ALLOWED));
+    assert_eq!(parse_bg_mode("no-work", false), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK));
+    assert_eq!(parse_bg_mode("no-profiling", false), Some(D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_PROFILING_BY_SYSTEM));
+}
+
+#[test]
+#[ignore = "needs a D3D12 device and Windows' Developer Mode"]
+fn the_drivers_background_compiler_can_be_turned_off() {
+    let mut device: Option<ID3D12Device6> = None;
+    // SAFETY: a device of this test's own; no event or output.
+    unsafe {
+        D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0, &mut device).expect("D3D12 device");
+        device
+            .unwrap()
+            .SetBackgroundProcessingMode(
+                D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
+                D3D12_MEASUREMENTS_ACTION_KEEP_ALL,
+                None,
+                None,
+            )
+            .expect("allowed");
+    }
 }
 
 /// Called before starting title code, after the usual upscaler probes.
@@ -4975,6 +5019,29 @@ const SCRATCH_FIRST: u64 = 256 << 10;
 const SPARE_MOST: u64 = 64 << 20;
 const SPARE_MOST_TIGHT: u64 = 32 << 20;
 
+/// `LARP_SCRATCH_KEEP_MB`: the most bytes of scratch chunks kept for reuse,
+/// in place of [`SPARE_MOST`] and [`SPARE_MOST_TIGHT`]. What stays unused is
+/// still let go by the trim.
+fn scratch_keep() -> Option<u64> {
+    static MOST: OnceLock<Option<u64>> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("LARP_SCRATCH_KEEP_MB").ok()?.trim().parse::<u64>().ok().map(|mb| mb.min(1024) << 20))
+}
+
+/// Scratch chunks made and freed since last asked, and the bytes of all
+/// alive now (`crate::flushlog`).
+static CHUNKS_MADE: AtomicU64 = AtomicU64::new(0);
+static CHUNKS_FREED: AtomicU64 = AtomicU64::new(0);
+static CHUNKS_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn scratch_figures() -> (u64, u64, u64, u64, u64) {
+    (
+        CHUNKS_MADE.swap(0, Ordering::Relaxed),
+        CHUNKS_FREED.swap(0, Ordering::Relaxed),
+        CHUNKS_US.swap(0, Ordering::Relaxed),
+        ALIVE[2].load(Ordering::Relaxed),
+        SPARE_CARD_BYTES.load(Ordering::Relaxed),
+    )
+}
+
 /// Initial slab size for `HostList::card_constants` (`256 KiB`), avoiding a
 /// permanent 1 MiB per-list allocation for lists with a few constant copies.
 const CARD_CONST_FIRST: u64 = 256 << 10;
@@ -5222,6 +5289,7 @@ impl<T> Spare<T> {
     fn with_budget(is_card: fn(&T) -> bool, tight: bool) -> Self {
         // Preallocate both stacks so returns never grow them under the lock.
         let cap = if tight { SPARE_MOST_TIGHT } else { SPARE_MOST };
+        let cap = if cfg!(test) { cap } else { scratch_keep().unwrap_or(cap) };
         Spare {
             first: Vec::with_capacity((cap / SCRATCH_FIRST) as usize),
             full: Vec::with_capacity((cap / SCRATCH_CHUNK) as usize),
@@ -5437,6 +5505,44 @@ fn trim_bind_on_worker(pressure: TrimPressure) {
 static SPARE: std::sync::LazyLock<Mutex<Spare<Chunk>>> =
     std::sync::LazyLock::new(|| Mutex::new(Spare::with_budget(|c: &Chunk| c.card, crate::cardmem::tight_budget())));
 
+/// The buffer of `crate::slotwords`' twin: as scratch memory, for the run.
+pub(crate) fn twin_buffer(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+    let host = host()?;
+    // `LARP_TWIN_MEMORY=card`: card memory the CPU writes across the bus. Else the PC's own
+    // memory, cached for the CPU, which the card reads across the bus: the writes are small
+    // and spread out, the reads a few bytes a draw.
+    let (buffer, data) = if std::env::var("LARP_TWIN_MEMORY").is_ok_and(|v| v.trim() == "card") {
+        scratch_buffer(host, size)?
+    } else {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size.max(1),
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: plain creation and mapping of a buffer the CPU caches.
+        unsafe {
+            host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer).ok()?;
+            buffer.as_ref()?.Map(0, None, Some(&mut data)).ok()?;
+        }
+        (buffer?, data.cast())
+    };
+    name(&buffer, || "slot numbers".into());
+    Some((buffer, data))
+}
+
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
     let spare = {
@@ -5454,7 +5560,10 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
+    let since = std::time::Instant::now();
     let (buffer, data) = scratch_buffer(host, size)?;
+    CHUNKS_US.fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    CHUNKS_MADE.fetch_add(1, Ordering::Relaxed);
     name(&buffer, || "list scratch".into());
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -5478,7 +5587,7 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
 /// without the pool.
 fn give_chunks(chunks: &mut Vec<(Chunk, u64)>) {
     if !chunks.is_empty() {
-        let cap = if crate::cardmem::tight_budget() { SPARE_MOST_TIGHT } else { SPARE_MOST };
+        let cap = scratch_keep().unwrap_or(if crate::cardmem::tight_budget() { SPARE_MOST_TIGHT } else { SPARE_MOST });
         SPARE.lock().unwrap_or_else(|e| e.into_inner()).cap = cap;
         give_chunks_to(chunks, &SPARE, &ALIVE);
     }
@@ -5496,6 +5605,7 @@ fn give_chunks_to<T>(chunks: &mut Vec<(T, u64)>, pool: &Mutex<Spare<T>>, alive: 
         }
     }
     if !chunks.is_empty() {
+        CHUNKS_FREED.fetch_add(chunks.len() as u64, Ordering::Relaxed);
         alive[1].fetch_sub(chunks.len() as u64, Ordering::Relaxed);
         // Match the atomic counter's wrapping arithmetic even for rejected sizes.
         let released = chunks.iter().fold(0u64, |sum, c| sum.wrapping_add(c.1));
@@ -6204,7 +6314,7 @@ mod scatter_range_tests {
         assert_eq!(submissions(), (0, 0), "run this test alone");
         // As in Shadow::on_element, place a second buffer one 64 KiB line
         // into the heap so the same bytes start on its 12-byte element grid.
-        let (dst, heap) = host.uav_buffer_in_heap(Pool::FedHeap, 2 * LINE).unwrap();
+        let (dst, heap) = host.uav_buffer_in_heap(Pool::FedHeap, 0, 2 * LINE).unwrap();
         let alias = host.uav_buffer_from(&heap, LINE, LINE).unwrap();
         crate::shadow::note_fed_element_alias();
         let barrier = scatter_alias_barrier(&dst);
@@ -11287,11 +11397,7 @@ impl Host {
                 |s| std::sync::Arc::as_ptr(&s.hosted) as usize,
                 || {
                     let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
-                    let state = if hosted.ready() {
-                        hosted.rest()
-                    } else {
-                        D3D12_RESOURCE_STATE_COPY_DEST
-                    };
+                    let state = if hosted.ready() { hosted.rest() } else { hosted.first() };
                     Some(Seen {
                         hosted: hosted.clone(),
                         texture,
@@ -14097,6 +14203,11 @@ impl Host {
                         continue;
                     }
                     crate::bufobj::lock_event(object);
+                    // Written by the title in card memory itself: its bytes are there
+                    // (`crate::nativebuf`).
+                    if object.native() != 0 {
+                        continue;
+                    }
                     if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
                         crate::bufobj::sent_at_submission(object.len as u64);
                     }
@@ -16074,7 +16185,10 @@ impl HostList {
     /// (Or at the list's close, on the recording thread, for a table's
     /// constant view whose source is in the transient pool:
     /// `crate::fillclose`.)
+    #[track_caller]
     pub(crate) fn defer_fill(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) -> FillDisposition {
+        crate::nativebuf::filled_from(src as u64, len, std::panic::Location::caller());
+        crate::ledger::copied(src as usize, len, std::panic::Location::caller());
         // A piece's address is not memory: its system copy is read
         // (`crate::pieces`).
         let original = src;
@@ -16084,6 +16198,7 @@ impl HostList {
             return FillDisposition::AtClose;
         }
         deferred.copies.push(Step::Fill(dst as usize, src as usize, len, from));
+        crate::faults::late::asked(dst, src, len, std::panic::Location::caller());
         if src == original { FillDisposition::DeferredOriginal } else { FillDisposition::Redirected }
     }
 
@@ -16898,6 +17013,7 @@ impl HostList {
                         crate::safecopy::count_step(made, crate::safecopy::how::CARD, len);
                         continue;
                     }
+                    crate::faults::late::runs(dst as *const u8, src as *const u8, len);
                     copies.begin(len);
                     let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Steps);
                     // Its source in place where views the runtime mapped
@@ -17303,9 +17419,15 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     let _zone = larp_tracy::zone_fine!("copy of title memory");
     // A title copy to or from a piece's address (`crate::pieces`) is made
     // on the card (`crate::list` `copy_owned`); here it is refused.
+    // (Unless the CPU has the piece's bytes as well.)
+    let (mut dst, mut src) = (dst, src);
     if title_dst && (crate::pieces::holds(dst as u64, len as u64) || crate::pieces::holds(src as u64, len as u64)) {
-        crate::pieces::refused(crate::pieces::Refused::TitleCopy, dst as u64, len as u64);
-        return;
+        let side = |at: u64| if crate::pieces::holds(at, 1) { crate::pieces::cpu_side(at) } else { Some(at as usize) };
+        let (Some(to), Some(from)) = (side(dst as u64), side(src as u64)) else {
+            crate::pieces::refused(crate::pieces::Refused::TitleCopy, dst as u64, len as u64);
+            return;
+        };
+        (dst, src) = (to as *mut u8, from as *const u8);
     }
     // Into a live piece's system copy: the piece does not see it (counted).
     #[cfg(feature = "diagnostics")]
@@ -17629,6 +17751,7 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 /// [`read_into`] with no count of reads inside buffers the GPU owns: for
 /// the one reader that is meant to read them, the upload of a taken
 /// buffer's bytes to its copy on the card (`crate::shadow`).
+#[track_caller]
 pub(crate) fn read_title(src: *const u8, dst: &mut [u8]) -> bool {
     #[cfg(feature = "diagnostics")]
     crate::regions::read_any(src as usize, dst.len());
@@ -17637,15 +17760,22 @@ pub(crate) fn read_title(src: *const u8, dst: &mut [u8]) -> bool {
 
 /// Copies `len` bytes from `src` to `dst` unless a source page is not
 /// readable.
+#[track_caller]
 fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     read_to(src, dst, len, true)
 }
 
 /// [`read`]; in place ([`crate::safecopy`]) only with `in_place` (the
 /// destination is memory of ours) and where the source is known readable.
+#[track_caller]
 fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    crate::ledger::copied(src as usize, len, std::panic::Location::caller());
+    // Bytes the title writes in card memory itself are read there.
+    if crate::nativebuf::read(src as usize, dst, len) {
+        return true;
+    }
     // In place, with no call into the system (`crate::safecopy`), where
     // the source is known readable; else the kernel, as before.
     if in_place && crate::safecopy::read(src, dst, len) {
@@ -18703,6 +18833,8 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
+        crate::ab::draws(draws);
+        crate::native::report();
         let text = format!(" | VODKA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
@@ -18865,7 +18997,8 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let photo = crate::capture::photo::claim_pending();
         let diagnostic_capture = crate::capture::wanted(frame);
-        let read_now = diagnostic_capture || crate::capture::listed(frame) || photo.is_some();
+        let keeps = crate::capture::kept::on();
+        let read_now = diagnostic_capture || crate::capture::listed(frame) || photo.is_some() || keeps;
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         let xefg = crate::xefg::presents();
         crate::sharpen::trim_disabled();
@@ -18983,6 +19116,10 @@ impl Host {
                     crate::capture::read_back(&self.device, list, &back)
                 })
                 .flatten();
+            if keeps {
+                to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                crate::capture::kept::record(&self.device, list, &back, frame);
+            }
             let scene_capture = (diagnostic_capture && !diagnostic_composed)
                 .then(|| crate::capture::read_back(&self.device, list, texture))
                 .flatten();
@@ -19768,6 +19905,18 @@ impl Host {
         self.mapped_buffer(pool, size, uav, None)
     }
 
+    /// A buffer in the PC's memory, cached by the CPU and mapped, which the
+    /// card reads and writes over the bus (`crate::native::address`).
+    pub(crate) fn cached_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        };
+        self.mapped_buffer_in(heap, pool, size, true, None)
+    }
+
     /// Taken slices use enhanced barriers and may copy between disjoint
     /// ranges of one resource. Only older devices need legacy creation.
     pub(crate) fn direct_slab_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -19785,6 +19934,17 @@ impl Host {
             return None;
         }
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
+        self.mapped_buffer_in(heap, pool, size, uav, enhanced)
+    }
+
+    fn mapped_buffer_in(
+        &self,
+        heap: D3D12_HEAP_PROPERTIES,
+        pool: Pool,
+        size: u64,
+        uav: bool,
+        enhanced: Option<ID3D12Device10>,
+    ) -> Option<(ID3D12Resource, *mut u8)> {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: size.max(1),
@@ -19974,19 +20134,20 @@ impl Host {
     }
 
     /// A buffer as [`Host::uav_buffer`]'s of `size` bytes (a multiple of
-    /// 64 KiB) placed over the whole of a heap of its own in the card's
-    /// memory, with the heap: the buffer's bytes are the heap's, so a
-    /// further buffer placed in the heap shows the same bytes from another
-    /// first byte ([`Host::uav_buffer_from`]). Zeroed, as a committed buffer
-    /// is: the heap is new and made zeroed. The heap is counted in `pool`
-    /// (`crate::hostmem`).
+    /// 64 KiB) placed at `lead` bytes (a multiple of 64 KiB) over a heap of
+    /// `lead + size` bytes in the card's memory, with the heap: the buffer's
+    /// bytes are the heap's, so a further buffer placed in the heap shows the
+    /// same bytes from another first byte ([`Host::uav_buffer_from`]).
+    /// Zeroed, as a committed buffer is: the heap is new and made zeroed.
+    /// The heap is counted in `pool` (`crate::hostmem`).
     #[track_caller]
-    pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
-        crate::made::at("card buffer", size);
+    pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, lead: u64, size: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
+        let heap_size = lead.checked_add(size)?.max(1);
+        crate::made::at("card buffer", heap_size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
-        MADE[5].fetch_add(size, Ordering::Relaxed);
+        MADE[5].fetch_add(heap_size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: size.max(1),
+            SizeInBytes: heap_size,
             Properties: D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_DEFAULT,
                 ..Default::default()
@@ -20000,12 +20161,15 @@ impl Host {
         let heap = match made.ok().and(heap) {
             Some(heap) => heap,
             None => {
-                tracing::warn!(size, "host buffers: no heap in the card's memory for an unordered-access buffer");
+                tracing::warn!(
+                    size = heap_size,
+                    "host buffers: no heap in the card's memory for an unordered-access buffer"
+                );
                 return None;
             }
         };
         crate::hostmem::heap(pool, &heap);
-        let buffer = self.uav_buffer_from(&heap, 0, size)?;
+        let buffer = self.uav_buffer_from(&heap, lead, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
     }
@@ -20020,16 +20184,18 @@ impl Host {
     pub(crate) fn uav_buffer_in_mapped_heap(
         &self,
         pool: Pool,
+        lead: u64,
         size: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
         if !crate::heapfeed::mapped_heap_allowed(self.card_mapped_supported()) {
             return None;
         }
-        crate::made::at("card buffer", size);
+        let heap_size = lead.checked_add(size)?.max(1);
+        crate::made::at("card buffer", heap_size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
-        MADE[5].fetch_add(size, Ordering::Relaxed);
+        MADE[5].fetch_add(heap_size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
-            SizeInBytes: size.max(1),
+            SizeInBytes: heap_size,
             Properties: D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
                 ..Default::default()
@@ -20041,16 +20207,22 @@ impl Host {
         // SAFETY: plain creation.
         let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
         let Some(heap) = made.ok().and(heap) else {
-            tracing::warn!(size, "host buffers: no heap in card memory the CPU maps for an unordered-access buffer");
+            tracing::warn!(
+                size = heap_size,
+                "host buffers: no heap in card memory the CPU maps for an unordered-access buffer"
+            );
             return None;
         };
-        let buffer = self.uav_buffer_from(&heap, 0, size)?;
+        let buffer = self.uav_buffer_from(&heap, lead, size)?;
         let read = D3D12_RANGE::default();
         let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
         // SAFETY: a live buffer in a CPU-visible heap; nothing read back:
         // the range is empty, so the mapping is write-only over PCIe.
         if unsafe { buffer.Map(0, Some(&raw const read), Some(&mut data)) }.is_err() || data.is_null() {
-            tracing::warn!(size, "host buffers: a buffer in card memory the CPU maps could not be mapped");
+            tracing::warn!(
+                size = heap_size,
+                "host buffers: a buffer in card memory the CPU maps could not be mapped"
+            );
             return None;
         }
         crate::hostmem::heap(pool, &heap);

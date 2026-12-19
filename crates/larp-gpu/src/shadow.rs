@@ -189,19 +189,29 @@ pub(crate) struct Shadow {
     pub(crate) place: crate::cardmem::placeline::Mark,
 }
 
-/// The host heap a copy's buffer is placed over, whole, and the buffers
-/// placed in it from a later 64 KiB line on ([`Shadow::on_element`]): the
+/// 64 KiB placement line size for placed heap buffers.
+const LINE_BYTES: u64 = 1 << 16;
+
+/// Lead 64 KiB lines reserved before the fed graphics heap's main buffer so
+/// 12-byte typed SRVs at any 4-byte-aligned offset (including offsets `< 128 KiB`)
+/// can be placed on an earlier line (`Shadow::on_element`).
+const FED_LEAD_LINES: u64 = 2;
+
+/// The host heap a copy's buffer is placed over, and the buffers
+/// placed in it from another 64 KiB line on ([`Shadow::on_element`]): the
 /// fed heap's own heap, or a loose window's heap of its own (with spare
 /// lines for the aliases, issue #266).
 struct Lines {
     heap: windows::Win32::Graphics::Direct3D12::ID3D12Heap,
-    /// The heap's bytes: the copy's buffer's.
+    /// Offset in `heap` where the copy's main buffer begins (multiple of 64 KiB).
+    lead: u64,
+    /// The heap's bytes visible to the copy: `lead` + the copy's buffer's.
     bytes: u64,
     /// Where the CPU maps the copy's buffer, when it is in card memory
     /// the CPU maps (`LARP_HEAP_DIRECT`, `crate::heapfeed`); 0 otherwise.
     mapped: usize,
-    /// By line: the buffer from that line to the heap's end. Made at the
-    /// first view that needs the line and kept while the copy stands.
+    /// By heap placement offset `from`: the buffer from `from` to `bytes`.
+    /// Made at the first view that needs the line and kept while the copy stands.
     made: Mutex<Vec<(u64, ID3D12Resource)>>,
 }
 
@@ -2683,6 +2693,15 @@ impl Shadow {
         });
         let taken = !window && crate::regions::in_taken(start as usize, len as usize);
         let readback = taken.then(|| crate::copyback::readbacks::of(start as usize, len as usize)).flatten();
+        // One the CPU writes as well, often: where it can, with the bytes
+        // title memory has so far (`crate::nativebuf`).
+        let mut direct = None;
+        let often = !window && pooled.is_none() && crate::wcheap::written_often(start as usize);
+        let pooled = pooled.or_else(|| {
+            let (buffer, map, range) = often.then(|| crate::nativebuf::mapped(size)).flatten()?;
+            direct = Some(Box::new(objdirect::Direct::placed(map, range)));
+            Some(buffer)
+        });
         // Pool aliases keep their own placement. Readback copies use
         // resource-relative ranges starting at zero.
         let mut shadow = if pooled.is_none() && taken
@@ -2708,6 +2727,7 @@ impl Shadow {
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
             let mut shadow = Self::new_with_tracking(buffer, std::ptr::null_mut(), gpu, start, len, false);
             shadow.slab = slab;
+            shadow.object_direct = direct;
             shadow
         };
         *shadow.watched.get_mut() = NOT_WATCHED;
@@ -2716,6 +2736,7 @@ impl Shadow {
         shadow.taken = taken;
         shadow.readback = readback;
         let width = shadow.copy_width();
+        shadow.native_fill();
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         OWNED_LIVE[1].fetch_add(width, Ordering::Relaxed);
         if window {
@@ -2732,6 +2753,22 @@ impl Shadow {
             "host copy: of memory the GPU owns, made in the card's memory"
         );
         Some(shadow)
+    }
+
+    /// A taken buffer's copy the title writes in place
+    /// (`crate::nativebuf`): all of it from title memory. Only where no
+    /// submission has the copy yet, or the title wrote title memory.
+    fn native_fill(&self) {
+        let Some(direct) = self.object_direct.as_deref().filter(|_| self.uploaded.is_none()) else { return };
+        let Some(map) = direct.settled() else { return };
+        // SAFETY: the copy is mapped whole, and lives while it is borrowed.
+        let into = unsafe { std::slice::from_raw_parts_mut(map as *mut u8, self.len as usize) };
+        if !crate::host::read_title(self.start as *const u8, into) {
+            into.fill(0);
+        }
+        // SAFETY: a fence.
+        unsafe { std::arch::x86_64::_mm_sfence() };
+        direct.written();
     }
 
     /// Whether the memory is the GPU's (`crate::regions::owned`): the
@@ -2753,19 +2790,21 @@ impl Shadow {
     /// its bytes go up from title memory through the feed. Not counted with
     /// the copies of memory the GPU owns.
     fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
-        let size = len.next_multiple_of(1 << 16);
+        let size = len.next_multiple_of(LINE_BYTES);
+        let lead = FED_LEAD_LINES * LINE_BYTES;
+        let heap_bytes = lead.checked_add(size)?;
         let host = host()?;
         // `LARP_HEAP_DIRECT=1` (opt-in, default off): in card memory the CPU
         // maps, announcements written in place (`crate::heapfeed`); else, or
         // where that cannot be had, the card's own memory fed through the
         // copy queue.
         let mapped = crate::heapfeed::direct_wanted()
-            .then(|| host.uav_buffer_in_mapped_heap(crate::hostmem::Pool::FedHeap, size))
+            .then(|| host.uav_buffer_in_mapped_heap(crate::hostmem::Pool::FedHeap, lead, size))
             .flatten();
         let (buffer, heap, mapped) = match mapped {
             Some((buffer, heap, data)) => (buffer, heap, data as usize),
             None => {
-                let (buffer, heap) = host.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size)?;
+                let (buffer, heap) = host.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, lead, size)?;
                 (buffer, heap, 0)
             }
         };
@@ -2775,7 +2814,13 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.fed = true;
-        shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()), mapped });
+        shadow.lines = Some(Lines {
+            heap,
+            lead,
+            bytes: heap_bytes,
+            made: Mutex::new(Vec::new()),
+            mapped,
+        });
         Some(shadow)
     }
 
@@ -2818,31 +2863,22 @@ impl Shadow {
     /// within one submission: the host is taken to read a buffer's bytes
     /// where they lie.
     ///
-    /// A view in the heap's first line (or its first two, where its bytes
-    /// lie 8 past an element) has no line below it to start from, and is
-    /// left null. Loose windows carry a heap of their own with the same
-    /// alias lines ([`window_mirror`], issue #266). Any other copy without
-    /// one is a buffer of its own with no heap to place in: its views off
-    /// its elements are left null. Unordered views off an element are not
+    /// With `FED_LEAD_LINES` (2 × 64 KiB = 128 KiB) of lead space before the
+    /// fed heap's main buffer (`65,536 mod 12 = 4`), any 4-byte-aligned
+    /// 12-byte view—including offsets in the copy's first 128 KiB—lands on an
+    /// element of either the 1st or 2nd lead line without ever reading the
+    /// lead padding. Loose windows carry a heap of their own with the same
+    /// forward alias lines ([`window_mirror`], issue #266). Any other copy
+    /// without one is a buffer of its own with no heap to place in: its views
+    /// off its elements are left null. Unordered views off an element are not
     /// made here at all (`crate::descriptor::host` `buffer_uav`).
     pub(crate) fn on_element(&self, address: u64, element: u64) -> Option<(ID3D12Resource, u64, u64)> {
         let lines = self.lines.as_ref()?;
-        if element == 0 {
-            return None;
-        }
         let offset = address.checked_sub(self.start)?;
-        let line = 1u64 << 16;
-        // 65,536 mod `element` repeats within `element` lines; line 0 is the
-        // copy's own buffer.
-        let k = (1..element).find(|&k| k * line <= offset && (offset - k * line).is_multiple_of(element))?;
-        let from = k * line;
-        if from >= lines.bytes {
-            return None;
-        }
-        let bytes = lines.bytes - from;
+        let (from, rel_offset, bytes) = element_grid_line(lines.lead, lines.bytes, offset, element)?;
         let mut made = lines.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(buffer) = made.iter().find(|m| m.0 == k) {
-            return Some((buffer.1.clone(), offset - from, bytes));
+        if let Some(buffer) = made.iter().find(|m| m.0 == from) {
+            return Some((buffer.1.clone(), rel_offset, bytes));
         }
         let buffer = host()?.uav_buffer_from(&lines.heap, from, bytes)?;
         crate::host::name(&buffer, || {
@@ -2857,8 +2893,8 @@ impl Shadow {
         if self.fed {
             note_fed_element_alias();
         }
-        made.push((k, buffer.clone()));
-        Some((buffer, offset - from, bytes))
+        made.push((from, buffer.clone()));
+        Some((buffer, rel_offset, bytes))
     }
 
     /// Whether this is the fed heap ([`Shadow::fed_copy`]).
@@ -2900,7 +2936,8 @@ impl Shadow {
         // The opt-in in-place writer requires a private mapping based at
         // zero. Never give objdirect a mapping of the entire shared slab.
         let in_place = crate::bufobj::direct_wanted();
-        let mut shadow = if !in_place && len <= crate::directslab::MAX_PAYLOAD
+        let native = object.wants_native();
+        let mut shadow = if !in_place && !native && len <= crate::directslab::MAX_PAYLOAD
             && crate::regions::pool_at(object.start).is_none()
             && let Some(slice) = crate::directslab::alloc(
                 crate::directslab::PoolKind::Uploaded,
@@ -2911,13 +2948,19 @@ impl Shadow {
             Self::direct_copy(start, len, slice)
         } else {
             let size = len.next_multiple_of(1 << 16);
-            let direct = if in_place {
-                host()?.card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true).filter(|(_, map)| !map.is_null())
+            let placed = if native { crate::nativebuf::mapped(size) } else { None };
+            let direct = if let Some((buffer, map, range)) = placed {
+                Some((buffer, objdirect::Direct::placed(map, range)))
+            } else if in_place {
+                host()?
+                    .card_mapped_buffer_as(crate::hostmem::Pool::Copies, size, true)
+                    .filter(|(_, map)| !map.is_null())
+                    .map(|(buffer, map)| (buffer, objdirect::Direct::new(map)))
             } else {
                 None
             };
             let (buffer, object_direct, slab) = match direct {
-                Some((buffer, map)) => (buffer, Some(Box::new(objdirect::Direct::new(map))), None),
+                Some((buffer, direct)) => (buffer, Some(Box::new(direct)), None),
                 None => match crate::ownedslab::shadow_buffer(size, false) {
                     Some((buffer, placed)) => (buffer, None, Some(placed)),
                     None => (host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?, None, None),
@@ -4636,6 +4679,65 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
     }
 }
 
+/// The copy of `object` that the title writes itself from now on
+/// (`crate::nativebuf`) and where the CPU maps it: made now if it has none,
+/// with the bytes its memory has. None if it has one the CPU cannot write,
+/// or an upload of it is still to land.
+pub(crate) fn native_copy(object: &Arc<crate::bufobj::Object>) -> Option<(usize, Arc<Shadow>)> {
+    let of_it = |c: &Arc<Shadow>| c.uploaded.as_ref().is_some_and(|o| Arc::ptr_eq(o, object));
+    let mut copy = find(object.start as u64, object.len as u64).filter(of_it)?;
+    if copy.object_direct.is_none() {
+        // Its copy was made before its first lock, where the CPU cannot write. The title's
+        // memory has all its bytes still: another copy takes them, and the lists that read
+        // the old one keep it.
+        forget_copy(object, &copy);
+        copy = find(object.start as u64, object.len as u64).filter(of_it)?;
+    }
+    let map = copy.object_direct.as_deref()?.settled()?;
+    Some((map, copy))
+}
+
+/// `object`'s entry has no copy again if it has `copy` still, and the views
+/// over it are made again at their next use.
+fn forget_copy(object: &Arc<crate::bufobj::Object>, copy: &Arc<Shadow>) {
+    let start = object.start as u64;
+    let gone: Vec<Arc<Shadow>> = {
+        let mut map = buffers_mut();
+        map.range_mut((start, 0)..=(start, usize::MAX))
+            .filter(|(_, e)| e.object.as_ref().is_some_and(|o| Arc::ptr_eq(o, object)))
+            .filter_map(|(_, e)| e.shadow.take_if(|s| Arc::ptr_eq(s, copy)))
+            .collect()
+    };
+    if !gone.is_empty() {
+        crate::descriptor::stage::changed(start, start + object.len as u64);
+    }
+    gone.into_iter().for_each(crate::host::retire);
+}
+
+/// The copy of the taken buffer `[start, start + len)` the title writes in
+/// place, and where the CPU maps it: made now if `make` and it has none.
+pub(crate) fn native_taken(start: usize, len: usize, make: bool) -> Option<(usize, Arc<Shadow>)> {
+    let copy = if make {
+        find(start as u64, len as u64)?
+    } else {
+        let map = buffers();
+        map.range((start as u64, 0)..=(start as u64, usize::MAX)).map(|(_, e)| e).find(|e| e.taken)?.shadow.clone()?
+    };
+    let map = copy.object_direct.as_deref().filter(|_| copy.taken && copy.start == start as u64)?.settled()?;
+    Some((map, copy))
+}
+
+/// Whether a submission in flight may read what was last written there.
+pub(crate) fn native_in_flight(copy: &Arc<Shadow>) -> bool {
+    copy.object_direct.as_deref().is_some_and(objdirect::Direct::in_flight)
+}
+
+pub(crate) fn native_written(copy: &Arc<Shadow>) {
+    if let Some(direct) = copy.object_direct.as_deref() {
+        direct.written();
+    }
+}
+
 /// A write lock on the buffer object `object` (`crate::bufobj`) closed:
 /// the whole object goes up from title memory to its copy, ordered before
 /// the next submission ([`owned_sends`]); before its first use nothing
@@ -4865,6 +4967,11 @@ fn first_sends(
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: Arc<Shadow>, why: Upload) {
+    // Written in place by the title, but for a lock from before it was.
+    if shadow.taken && shadow.object_direct.is_some() {
+        shadow.native_fill();
+        return;
+    }
     // `LARP_OBJECT_DIRECT`: a close's bytes written in place where the marks
     // allow it (falls through to the queued upload otherwise).
     if matches!(why, Upload::Written)
@@ -5188,6 +5295,9 @@ pub(crate) fn try_find_with_span(
             kept.retain(|k| k.opened == opened);
         }
     });
+    if crate::pieces::written_address(address as usize).is_some() {
+        crate::native::asked_by_pointer(address, std::panic::Location::caller());
+    }
     Ok(lookup(address, len, end)?.map(|s| (s, address, address.saturating_add(1), end)))
 }
 
@@ -5227,6 +5337,9 @@ pub(crate) fn try_found(address: u64, len: u64) -> Result<Option<Found>, UploadU
             kept.retain(|k| k.opened == opened);
         }
     });
+    if crate::pieces::written_address(address as usize).is_some() {
+        crate::native::asked_by_pointer(address, std::panic::Location::caller());
+    }
     Ok(lookup(address, len, end)?.map(Found::Shared))
 }
 
@@ -5762,6 +5875,13 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
             // (read here: a close may have said so since the plan) and a
             // buffer object: their bytes go up once, ahead of the next
             // submission, reserved before another thread can find the copy.
+            let native = copy.taken && copy.object_direct.is_some();
+            if native && entry.upload {
+                // Written in title memory since the copy was filled: no
+                // list has it yet.
+                copy.native_fill();
+                entry.upload = false;
+            }
             let first = copy.uploaded.is_some() || (entry.taken && entry.upload && copy.taken);
             // Reserve the first mapped write before publishing the copy.
             // A close will serialize on its own lock, and the submission
@@ -6381,6 +6501,7 @@ fn heap_window_buffer(start: u64, len: u64) -> Option<(ID3D12Resource, *mut u8, 
     crate::host::MADE[3].fetch_add(size, Ordering::Relaxed);
     let lines = Lines {
         heap,
+        lead: 0,
         // The copy's own bytes: aliases past them would read the spare
         // lines, never the copy (as the fed heap's: no undefined bytes).
         bytes: size,
@@ -7984,5 +8105,78 @@ mod range_bookkeeping_tests {
         list.reserve_exact(most + 1);
         drop(list);
         assert_eq!(Scratch::take(&WATCH_SCRATCH).capacity(), 0);
+    }
+}
+
+/// Computes `(heap_from, rel_offset, view_bytes)` for a placed buffer on a
+/// 64 KiB line of `heap` such that `lead + offset - heap_from` is a multiple of
+/// `element`, preferring the `lead` lines before the copy's main buffer.
+fn element_grid_line(lead: u64, heap_bytes: u64, offset: u64, element: u64) -> Option<(u64, u64, u64)> {
+    if element == 0 {
+        return None;
+    }
+    let heap_pos = lead.checked_add(offset)?;
+    if heap_pos >= heap_bytes {
+        return None;
+    }
+    let lead_lines = lead / LINE_BYTES;
+    if let Some(back) = (1..=lead_lines).find(|&b| (heap_pos - (lead - b * LINE_BYTES)).is_multiple_of(element)) {
+        let from = lead - back * LINE_BYTES;
+        return Some((from, heap_pos - from, heap_bytes - from));
+    }
+    let k = (1..element).find(|&k| {
+        k.checked_mul(LINE_BYTES)
+            .and_then(|d| lead.checked_add(d))
+            .is_some_and(|from| from <= heap_pos && from < heap_bytes && (heap_pos - from).is_multiple_of(element))
+    })?;
+    let from = lead + k * LINE_BYTES;
+    Some((from, heap_pos - from, heap_bytes - from))
+}
+
+#[cfg(test)]
+mod element_grid_tests {
+    use super::*;
+
+    #[test]
+    fn element_grid_line_handles_low_unaligned_element_12_offsets() {
+        let lead = FED_LEAD_LINES * LINE_BYTES;
+        let copy_size = 0xae0_0000; // 174 MiB, typical fed heap size
+        let heap_bytes = lead + copy_size;
+
+        // Every 4-byte-aligned offset from #266 and live v0.7.1 logs (incl. 78176 < 128 KiB).
+        for offset in [4u64, 8, 16720, 18880, 20624, 36800, 42400, 46832, 78176, 86000, 92816] {
+            let (from, rel, view_bytes) = element_grid_line(lead, heap_bytes, offset, 12)
+                .unwrap_or_else(|| panic!("expected element=12 grid line for offset={offset}"));
+            assert_eq!(from % LINE_BYTES, 0);
+            assert!(from < lead, "expected lead line for offset={offset}, got from={from:#x}");
+            assert_eq!(from + rel, lead + offset);
+            assert_eq!(rel % 12, 0);
+            assert_eq!(from + view_bytes, heap_bytes);
+            assert!(rel < view_bytes);
+        }
+
+        // Non-4-byte-aligned offset and zero element return None.
+        assert_eq!(element_grid_line(lead, heap_bytes, 2, 12), None);
+        assert_eq!(element_grid_line(lead, heap_bytes, 16720, 0), None);
+        // Out-of-bounds offset returns None.
+        assert_eq!(element_grid_line(lead, heap_bytes, copy_size, 12), None);
+
+        // Larger element size that needs >2 lines falls back to forward lines when offset is high enough.
+        let (from, rel, _) =
+            element_grid_line(lead, heap_bytes, 4 * LINE_BYTES + 8, 20).expect("forward line for element=20");
+        assert!(from > lead);
+        assert_eq!(from + rel, lead + 4 * LINE_BYTES + 8);
+        assert_eq!(rel % 20, 0);
+
+        // Loose window (`lead = 0`) keeps forward-line behavior: offsets needing a line
+        // below line 1/2 (such as 4 and 78176 from v0.7.1 logs) return None; higher ones succeed.
+        assert_eq!(element_grid_line(0, 0x40_0000, 4, 12), None);
+        assert_eq!(element_grid_line(0, 0x40_0000, 78176, 12), None);
+        let (from, rel, view_bytes) =
+            element_grid_line(0, 0x40_0000, 2 * LINE_BYTES + 78176, 12).expect("forward line for lead=0");
+        assert_eq!(from, LINE_BYTES);
+        assert_eq!(from + rel, 2 * LINE_BYTES + 78176);
+        assert_eq!(rel % 12, 0);
+        assert_eq!(from + view_bytes, 0x40_0000);
     }
 }

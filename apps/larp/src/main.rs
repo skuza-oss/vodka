@@ -4,10 +4,29 @@
 //! the user's cache directory (outside the repository).
 
 mod agility;
+mod asyncpool;
+mod asyncuse;
 mod census;
 mod copyback;
+mod creation;
+mod defaults;
 mod evidence;
 mod first_person_fov;
+mod compute;
+mod copies;
+mod draws;
+mod drawstate;
+#[cfg(test)]
+mod enginetest;
+mod flush;
+mod frameviews;
+mod graphics;
+mod listsync;
+mod raytracing;
+mod freecheck;
+mod savewait;
+mod storage;
+mod matcb;
 mod heap_events;
 mod hooks;
 mod inspect;
@@ -17,8 +36,14 @@ mod pieces;
 mod rain;
 mod record_room;
 mod run;
+mod scene;
+mod seam;
 mod shader;
+mod submit;
 mod subrender;
+mod targets;
+mod task;
+mod textures;
 mod shader_manifest;
 mod translate;
 mod weather;
@@ -233,6 +258,18 @@ enum Command {
         #[arg(long)]
         jobs: Option<usize>,
     },
+    /// Untile and pack a game folder's textures for DirectStorage, once.
+    PrepareTextures {
+        game: PathBuf,
+        /// Where the packs go (about a tenth more than the archives).
+        #[arg(long)]
+        out: PathBuf,
+        /// Only archives whose path holds this.
+        #[arg(long, default_value = "")]
+        only: String,
+        #[arg(long)]
+        jobs: Option<usize>,
+    },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -407,6 +444,22 @@ fn main() -> Result<()> {
             shader_manifest::run(paths, out, check, jobs, validation_cache)
         }
         Command::ShaderKey { diff, require_equal } => shader_manifest::key(diff, require_equal),
+        Command::PrepareTextures { game, out, only, jobs } => {
+            let s = larp_hle::texpack::run(&game, &out, &only, jobs, false).map_err(anyhow::Error::msg)?;
+            println!(
+                "{} archives, {} packed before; {} textures, {} left out; {} MB made of {} MB",
+                s.archives,
+                s.kept,
+                s.textures,
+                s.left_out,
+                s.packed_bytes / 1_000_000,
+                s.source_bytes / 1_000_000
+            );
+            match s.stopped {
+                Some(why) => anyhow::bail!("stopped: {why}"),
+                None => Ok(()),
+            }
+        }
         Command::PrepareShaders {
             paths,
             console,

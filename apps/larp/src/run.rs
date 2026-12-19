@@ -44,6 +44,15 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
+    crate::defaults::set(&hash);
+    // The same title with its code at other addresses, made of this very file.
+    if let Some(path) = std::env::var_os("LARP_REBUILT_IMAGE").filter(|p| !p.is_empty()) {
+        let path = Path::new(&path);
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        prepared = larp_loader::rebuilt::prepare_rebuilt(&bytes, prepared.original_hash)
+            .with_context(|| format!("LARP_REBUILT_IMAGE={}", path.display()))?;
+        println!("rebuilt image  {}", path.display());
+    }
     match larp_game::identify(&hash) {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
@@ -290,6 +299,12 @@ pub fn run(
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
+    larp_hle::producers::start(image.base(), image.info().size_of_image as usize);
+    larp_hle::ledger::start(image.base(), image.info().size_of_image as usize);
+    larp_hle::callmap::start(image.base(), image.info().size_of_image as usize, &larp_hle::modules::xg::map_tables());
+    larp_hle::listcost::start(image.base(), image.info().size_of_image as usize);
+    larp_hle::flushlog::start(image.base(), image.info().size_of_image as usize);
+    larp_loader::rebuilt::parts(PARTS);
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
@@ -313,6 +328,21 @@ pub fn run(
     crate::hooks::reflex(&hash, image.base());
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
+    crate::flush::install(&hash, image.base());
+    crate::compute::install(&hash, image.base());
+    crate::raytracing::install(&hash, image.base());
+    crate::textures::install(&hash, image.base());
+    crate::graphics::install(&hash, image.base());
+    crate::submit::install(&hash, image.base());
+    crate::asyncuse::install(&hash, image.base());
+    crate::frameviews::install(&hash, image.base());
+    crate::seam::install(&hash, image.base());
+    crate::scene::install(&hash, image.base());
+    crate::flush::install_ledger(&hash, image.base());
+    crate::matcb::install(&hash, image.base());
+    crate::freecheck::install(&hash, image.base());
+    crate::savewait::install(&hash, image.base());
+    crate::storage::install(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     let rr_at_start = dlss(&hash, &image)?;
     // The upscaler is optional. The GPU is required for CPU-addressed
@@ -323,6 +353,8 @@ pub fn run(
         launch.device_ready()?;
     }
     crate::translate::activate_startup_journal(temp.with_file_name("crashes.log"))?;
+    // Once: the title's textures for DirectStorage, with the pipelines' preparation.
+    larp_hle::texpack::start(title_dir.to_path_buf());
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
@@ -399,6 +431,7 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     }
     let mut console_prebuild = 0;
     for (symbol, entry) in imports {
+        let entry = larp_hle::callmap::import(symbol, entry);
         let original = image.hook_import(DLL, symbol, entry)?;
         if symbol == PREBUILD {
             console_prebuild = original.unwrap_or(0);
@@ -485,6 +518,30 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     Ok(hooked && dlss::rr_at_start() && larp_hle::rr::asked())
 }
+
+/// Which files put our own functions in the place of the engine's, by part: so
+/// that a rebuilt image can be shown to need no hook for one
+/// (`LARP_REBUILT_LINKS=platform`).
+const PARTS: &[(&str, &[&str])] = &[
+    (
+        "platform",
+        &[
+            "compute.rs",
+            "copies.rs",
+            "draws.rs",
+            "drawstate.rs",
+            "frameviews.rs",
+            "graphics.rs",
+            "listsync.rs",
+            "raytracing.rs",
+            "seam.rs",
+            "submit.rs",
+            "targets.rs",
+            "textures.rs",
+        ],
+    ),
+    ("storage", &["storage.rs"]),
+];
 
 fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
     let Some(build) = larp_game::identify(hash) else {

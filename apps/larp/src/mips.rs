@@ -230,6 +230,29 @@ impl At {
             layer::not_read(u64::from(size));
         }
     }
+    /// Loads the open change of `handle` from the texture pack of the
+    /// texinfo's archive (`larp_gpu::texload`); false: the title reads.
+    fn load_packed(&self, handle: u64, texinfo: usize) -> bool {
+        if !larp_gpu::texload::on() {
+            return false;
+        }
+        // Asked at every load: the title may put another archive at an index,
+        // and another file at the place of one it let go.
+        // SAFETY: the title's texinfo; `tex_mip_file_object_q(file index)`
+        // gives its archive, whose first field is the storage file.
+        let (position, pack) = unsafe {
+            // (The smallest levels lie at the texture's start.)
+            let last = self.class(texinfo).entries().wrapping_sub(1);
+            let archive = self.call1(self.m.calls.file_object, u64::from(get::<u8>(texinfo + 4))) as usize;
+            let file = if archive == 0 { 0 } else { get::<usize>(archive) };
+            (
+                self.call2(self.m.calls.file_offset, texinfo as u64, u64::from(last)),
+                larp_hle::modules::dstorage::texture_pack_of(file),
+            )
+        };
+        // (Not open yet: the title reads, and the next load asks again.)
+        pack.flatten().is_some_and(|open| layer::load_packed(handle, &open, position))
+    }
     fn take_storage(&self, texture: u64, from: u64) {
         // SAFETY: `tex_take_storage_or_release_deferred_q(texture, from)`.
         unsafe { self.call2(self.m.calls.take_storage, texture, from) };
@@ -267,7 +290,12 @@ impl At {
         // SAFETY: the title's description at `desc`; `out` 56 bytes.
         unsafe { self.call4(self.m.calls.d3d_desc, out.at_mut() as u64, desc as u64, u64::from(bind), 1) };
     }
+    /// Whether the texture's views are of its resource object: it has its
+    /// layouts kept, or is native (`larp_gpu::native::texture`).
     fn tracked(&self, texture: usize) -> bool {
+        if larp_hle::native::texture::holds(texture_address(texture)) {
+            return true;
+        }
         // SAFETY: the title's texture and its global.
         unsafe { get::<u16>(texture + 0x12).wrapping_sub(1) < get::<u16>(self.g(self.m.globals.tracked)) }
     }
@@ -493,7 +521,7 @@ fn warn(kind: Warn, what: impl FnOnce() -> String) {
 /// itself stops at a breakpoint. Said, then the process stops.
 fn unreached(address: u64, what: &str) -> ! {
     tracing::error!("mips: the title's branch at {address:#x} was reached ({what}), which is not transcribed; stopping");
-    std::process::abort()
+    larp_loader::stop(&format!("mips: the title's branch at {address:#x} was reached ({what}), which is not transcribed"))
 }
 
 /// The size each small whole handle was counted at.
@@ -613,6 +641,7 @@ extern "system" fn residency_update(job: u64) -> u64 {
     let t = at();
     let job = job as usize;
     let mut counter: i32 = 0;
+    larp_gpu::texload::job_begins();
     // SAFETY: the title's job, its ring and entries, its lists; under the
     // title's lock.
     unsafe {
@@ -726,7 +755,8 @@ extern "system" fn residency_update(job: u64) -> u64 {
         put::<usize>(last, job);
         put::<usize>(tail, job);
         let seq = t.call0(t.m.calls.issued_seq);
-        put::<u64>(job + 0x58, seq);
+        // (All ones until the levels that come from the texture packs are in.)
+        larp_gpu::texload::job_issued(job + 0x58, seq);
         seq
     }
 }
@@ -795,7 +825,10 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
         let first = class.first(entry.wanted());
         let bytes = u32::from(class.pages(first)) << 12;
         // 0x1443C4BD8
-        t.read_for(handle, layer::wants_reads(handle), texinfo, first, 0, 0, bytes);
+        let wants = layer::wants_reads(handle);
+        if !(wants && t.load_packed(handle, texinfo)) {
+            t.read_for(handle, wants, texinfo, first, 0, 0, bytes);
+        }
         layer::issued(handle);
         return;
     }
@@ -814,6 +847,10 @@ fn commit_levels(t: &At, texinfo: usize, entry: Entry) {
     };
     // The layer may have the new level set on the card: then no read.
     let wants = layer::wants_reads(handle);
+    if wants && t.load_packed(handle, texinfo) {
+        layer::issued(handle);
+        return;
+    }
     // 0x1443C4962
     let next = class.first(held + 1);
     let start = if held == 0 { 0 } else { class.offset(next) };
@@ -1149,7 +1186,7 @@ fn texture_address(texture: usize) -> u64 {
     unsafe {
         let resource = get::<usize>(texture + 0x20);
         if resource != 0 {
-            let address: extern "system" fn(usize) -> u64 = std::mem::transmute(get::<usize>(get::<usize>(resource) + 0x58));
+            let address: extern "system" fn(usize) -> u64 = std::mem::transmute(larp_hle::native::method(resource, 0x58));
             address(resource)
         } else {
             get(texture + 0x18)
@@ -1363,7 +1400,7 @@ extern "system" fn write_view(view: u64, texture: u64, params: u64) -> u64 {
                 warn(Warn::ViewOfHandle, || format!("an alias-format view of texture {tex:#x}, whose memory is a handle"));
             }
             let describe: extern "system" fn(usize, usize) -> u64 =
-                std::mem::transmute(get::<usize>(get::<usize>(object) + 0x50));
+                std::mem::transmute(larp_hle::native::method(object, 0x50));
             describe(object, resource.at_mut());
         }
         resource.u32(0x20, alias);
@@ -1795,7 +1832,9 @@ extern "system" fn release(texture: u64) -> u64 {
                 private
             };
             // 0x144FB04E2
-            if private && get::<u8>(tex + 0x45) & 4 != 0 {
+            // (A native one's address is a name of ours, given back with the
+            // parts below.)
+            if private && get::<u8>(tex + 0x45) & 4 != 0 && !larp_hle::native::texture::holds(address) {
                 // 0x144FB04F0, 0x144FB0500: VirtualFree(address, 0,
                 // MEM_RELEASE) through the title's import.
                 let at = t.call2(c.cpu_address_of, memory, get::<u64>(tex + 0x20));
@@ -2203,7 +2242,7 @@ extern "system" fn ramp_address(memory: u64, resource: u64) -> u64 {
     let handle = if resource != 0 {
         // SAFETY: the title's resource object; its address method (vt+0x58).
         unsafe {
-            let address: extern "system" fn(u64) -> u64 = std::mem::transmute(get::<usize>(get::<usize>(resource as usize) + 0x58));
+            let address: extern "system" fn(u64) -> u64 = std::mem::transmute(larp_hle::native::method(resource as usize, 0x58));
             address(resource)
         }
     } else {

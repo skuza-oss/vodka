@@ -449,6 +449,8 @@ pub(crate) struct Hosted {
     sent: AtomicU64,
     /// Copies into it queued and not drained yet.
     queued: std::sync::atomic::AtomicU32,
+    /// Loads of DirectStorage's into it under way (`crate::texload`).
+    loads: std::sync::atomic::AtomicU32,
     /// Its entry left the registry (released, or replaced by a later event
     /// at its address): a slot held for it is decided again ([`due`]). A
     /// mip handle's texture may be the entry of several handles at once, and
@@ -472,6 +474,9 @@ pub(crate) struct Hosted {
     /// Only watched resources allocate view history. Never shared across
     /// a move, even when the texture description and levels are identical.
     views: Option<Box<ViewHistory>>,
+    /// The state it is made in: the copy-destination state, or COMMON where
+    /// DirectStorage may write it (`crate::texload`).
+    first: D3D12_RESOURCE_STATES,
     /// The heap of the layer's pools its texture was placed in
     /// (`crate::texheap::heap_of`), once made; 0: none of them (a heap of
     /// its own, or not made yet). (LarpCity PR #5691.)
@@ -695,11 +700,13 @@ impl Hosted {
             unlanded: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
+            loads: Default::default(),
             left: AtomicBool::new(false),
             entries: Default::default(),
             early: Early::new(),
             early_state: Default::default(),
             rest: SHADER_READ,
+            first: D3D12_RESOURCE_STATE_COPY_DEST,
             heap: AtomicU64::new(0),
             views: view_age_watched().then(Box::default),
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
@@ -709,7 +716,11 @@ impl Hosted {
     /// For the levels of a mip handle's `shape` (`crate::mips`): described,
     /// not made yet. `None`: the description is no texture's.
     pub(crate) fn for_handle(shape: &Shape) -> Option<Arc<Hosted>> {
-        Hosted::make(shape, MIP_HANDLE).map(Arc::new)
+        let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
+        if crate::texload::on() {
+            hosted.first = D3D12_RESOURCE_STATE_COMMON;
+        }
+        Some(Arc::new(hosted))
     }
 
     /// For a loaded handle's texture of `shape` (`crate::mips`): as
@@ -720,6 +731,11 @@ impl Hosted {
         let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
         hosted.rest = D3D12_RESOURCE_STATES(SHADER_READ.0 | D3D12_RESOURCE_STATE_COPY_SOURCE.0);
         Some(Arc::new(hosted))
+    }
+
+    /// The state it has until its first drain.
+    pub(crate) fn first(&self) -> D3D12_RESOURCE_STATES {
+        self.first
     }
 
     /// The state each drain leaves it in ([`Hosted::rest`]).
@@ -754,6 +770,7 @@ impl Hosted {
     fn remade(&self, heap: u64) -> Self {
         let mut moved = Self::described(self.desc, self.title, self.kind);
         moved.rest = self.rest;
+        moved.first = self.first;
         moved.heap.store(heap, Relaxed);
         moved.present.store(self.present.load(Relaxed), Relaxed);
         moved
@@ -851,7 +868,7 @@ impl Hosted {
 
     fn make_texture(&self, by: Maker) -> Option<(ID3D12Resource, u64)> {
         let _zone = larp_tracy::zone!("texture events: a host texture for the placement");
-        let (texture, bytes) = crate::resource::placed_host_texture(&self.title)?;
+        let (texture, bytes) = crate::resource::placed_host_texture(&self.title, self.first.0 as u32)?;
         // SAFETY: a live resource. Its allocation size was already returned by the allocator.
         let made = unsafe { texture.GetDesc() };
         // What the footprints go by ([`footprints`]).
@@ -923,6 +940,19 @@ impl Hosted {
 
     pub(crate) fn unlanded(&self) -> bool {
         self.unlanded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A load of DirectStorage's into it begins, or has ended.
+    pub(crate) fn load(&self, begins: bool) {
+        if begins {
+            self.loads.fetch_add(1, Relaxed);
+        } else {
+            self.loads.fetch_sub(1, Relaxed);
+        }
+    }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.loads.load(Relaxed) != 0
     }
 
     pub(crate) fn set_unlanded(&self, value: bool) {
@@ -4502,6 +4532,12 @@ pub(crate) fn object_unmapped(resource: crate::object::This) {
     if uploaded == 0 {
         add(UNMAP_NO_HOST, 1);
     }
+}
+
+/// The engine's texture object at `address` was made with its bytes there
+/// (`crate::native::texture`): they go up as an event's. Whether they did.
+pub(crate) fn filled_at_creation(address: u64) -> bool {
+    crate::resource::with_textures_at(address, |found| feed(address, found, Fill::Unmap, &UNMAP_COUNTS, 0)) != 0
 }
 
 /// The last Unmap of texture `resource` after a lock whose mode may write

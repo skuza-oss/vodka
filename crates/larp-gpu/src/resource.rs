@@ -1929,6 +1929,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         host.casts = casts;
     }
     COPIES_MADE.fetch_add(1, Relaxed);
+    crate::native::ready::texture_made(this);
     let host = std::sync::Arc::new(host);
     // A texture of the title's events: filled whole from title memory
     // now (what its last event left there), ahead of the next
@@ -2606,6 +2607,7 @@ fn host_texture(
         let _zone = larp_tracy::zone!("host texture: placed in a heap");
         let state = D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32);
         let (texture, bytes) = crate::texheap::texture(host, (&raw const d).cast(), state)?;
+        crate::faults::fresh(&host.device, &texture, state);
         name(&texture, false);
         crate::host::note_texture(what, &texture);
         if let Some(out) = placed_bytes {
@@ -2782,13 +2784,21 @@ fn host_texture(
 }
 
 /// A texture's console memory and description; `None` for buffers and for
-/// an object at a loaded handle, which has no memory.
+/// an object at a loaded handle or at a name (`crate::native::texture`),
+/// which have no memory.
 pub(crate) fn texture_memory(this: This) -> Option<(*const u8, ResourceDesc)> {
+    let desc = texture_desc(this)?;
+    let data = resource(this).data();
+    (!crate::native::texture::bare(data as u64)).then(|| (data.cast_const(), desc))
+}
+
+/// The description of a texture object that is not at a loaded handle.
+pub(crate) fn texture_desc(this: This) -> Option<ResourceDesc> {
     if this.is_null() {
         return None;
     }
     let r = resource(this);
-    (r.desc.dimension != BUFFER && !matches!(r.backing, Backing::Handle(_))).then(|| (r.data().cast_const(), r.desc))
+    (r.desc.dimension != BUFFER && !matches!(r.backing, Backing::Handle(_))).then_some(r.desc)
 }
 
 /// A buffer's host memory and size; `None` for textures.
@@ -3016,6 +3026,7 @@ fn committed(
         tracing::warn!(?desc, "no size for this resource");
         return E_INVALIDARG;
     };
+    entered("committed", 0, &desc);
     tracing::trace!(
         dimension = desc.dimension,
         size = info.size,
@@ -3084,6 +3095,17 @@ pub(crate) extern "system" fn create_committed3(
     committed(heap, heap_flags, desc, layout, clear, casts, iid, out)
 }
 
+/// The title made a resource object (`crate::ledger`).
+fn entered(kind: &'static str, address: u64, desc: &ResourceDesc) {
+    if crate::ledger::on() {
+        let size = footprint(desc).map_or(0, |i| i.size);
+        crate::ledger::made(kind, address, size, || {
+            let what = ["unknown", "buffer", "1D", "2D", "3D"].get(desc.dimension as usize).copied().unwrap_or("?");
+            format!("{what}, format {}, flags {:#x}", desc.format, desc.flags)
+        });
+    }
+}
+
 /// Device method 0x428, one of the `ID3D12Device9` to `ID3D12Device11`
 /// additions. From the title's call: a resource at a virtual
 /// address the title mapped itself, `(address, desc1, initial barrier
@@ -3109,6 +3131,10 @@ pub(crate) extern "system" fn create_at_address(
     }
     if crate::mips::is_handle(address) {
         return at_handle(address, desc, layout, clear, iid, out);
+    }
+    entered("placed", address, &desc);
+    if desc.dimension == BUFFER {
+        crate::native::texture::buffer_at(address, desc.width);
     }
     // A texture object of the title's in the streaming arena: in a
     // resource's chunk, where a loaded texture's object is at its handle,
@@ -3158,6 +3184,22 @@ pub(crate) extern "system" fn create_at_address(
         evented_from_creation(object as This, Creation::Address);
     }
     made
+}
+
+/// A texture of the engine's at `address`, a name with no memory behind it
+/// (`crate::native::texture`): its object, with the host texture made.
+pub(crate) fn create_native(address: u64, desc: &[u32; 14], layout: u32, clear: Option<&[u32; 5]>, iid: *const Iid) -> Option<This> {
+    let clear = clear.map_or(std::ptr::null(), |c| std::ptr::from_ref(c).cast());
+    let mut out = std::ptr::null();
+    let made = create_at_address(crate::device::device(), address, desc.as_ptr().cast(), layout, clear, iid, &mut out);
+    if made != S_OK || out.is_null() {
+        return None;
+    }
+    if hosted(out, true).is_none() {
+        resource_release(out);
+        return None;
+    }
+    Some(out)
 }
 
 fn new_address_resource(address: u64, desc: ResourceDesc, layout: u32, clear: *const c_void) -> Box<Resource> {
@@ -3425,13 +3467,15 @@ pub(crate) fn placed_host_desc(desc: &[u32; 14]) -> Option<windows::Win32::Graph
 }
 
 /// A host texture for a texture the title placed in memory, with the
-/// resource description `desc` (words), made in the copy destination state.
-pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u64)> {
-    const COPY_DEST: u32 = 0x400;
+/// resource description `desc` (words), made in the legacy state `state`.
+pub(crate) fn placed_host_texture(
+    desc: &[u32; 14],
+    state: u32,
+) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, u64)> {
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     let mut bytes = 0;
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _)| (t, bytes))
+    host_texture(&d, state, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _)| (t, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a
@@ -3887,6 +3931,7 @@ extern "system" fn map(this: This, _sub: u32, read: *const c_void, out: *mut *mu
         unsafe { out.write(data) };
         // A texture's map opens (its Unmap is the event, `crate::texevents`).
         if resource(this).desc.dimension != BUFFER {
+            crate::native::texture::locked(this, resource(this).data() as u64);
             crate::texevents::object_mapped(this);
         }
         // A read lock of a texture the GPU writes: answered with its
@@ -3990,6 +4035,23 @@ extern "system" fn heap_properties(
     S_OK
 }
 
+/// The function table of these objects and what ends a reference to one
+/// (`object::let_go`).
+pub(crate) fn own() -> (*const *const (), extern "system" fn(This) -> u32) {
+    (RESOURCE_FUNCTIONS.0.as_ptr(), resource_release)
+}
+
+/// The function table of these objects and what ends a reference to one
+/// (`object::let_go`).
+pub(crate) fn own_heap() -> (*const *const (), extern "system" fn(This) -> u32) {
+    (HEAP_FUNCTIONS.0.as_ptr(), heap_release)
+}
+
+/// The tables the call map notes the calls of.
+pub(crate) fn map_tables() -> Vec<crate::callmap::TableAt> {
+    vec![("heap", HEAP_FUNCTIONS.0.as_ptr(), 24), ("resource", RESOURCE_FUNCTIONS.0.as_ptr(), 32)]
+}
+
 /// IUnknown 3, object 4, device child 1, heap 1.
 static HEAP_FUNCTIONS: Table<24> = {
     let mut f = object::d3d12_object(object::missing_table::<HEAP, 24>());
@@ -4002,7 +4064,8 @@ static HEAP_FUNCTIONS: Table<24> = {
 
 /// IUnknown 3, object 4, device child 1, resource 10 (7 as on PC, then 3
 /// console ones).
-static RESOURCE_FUNCTIONS: Table<32> = {
+static RESOURCE_FUNCTIONS: Table<32> = Table(resource_functions());
+const fn resource_functions() -> [*const (); 32] {
     let mut f = object::d3d12_object(object::missing_table::<RESOURCE, 32>());
     f[0] = resource_query as *const ();
     f[2] = resource_release as *const ();
@@ -4012,8 +4075,14 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     f[10] = resource_desc as *const (); // 0x50
     f[11] = gpu_address as *const (); // 0x58
     f[14] = heap_properties as *const (); // 0x70
-    Table(f)
-};
+    f
+}
+
+/// [`crate::native::method`] of a resource.
+pub(crate) fn own_method(table: *const *const (), slot: usize) -> Option<*const ()> {
+    const OWN: [*const (); 32] = resource_functions();
+    (table == RESOURCE_FUNCTIONS.0.as_ptr()).then(|| OWN[slot])
+}
 
 #[cfg(test)]
 pub(crate) mod placed_unmap_tests {

@@ -36,6 +36,8 @@ use windows_sys::Win32::System::Threading::{
     THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
 };
 
+mod ahead;
+pub mod direct;
 mod inflate_cache;
 mod scratch;
 mod stats;
@@ -312,6 +314,8 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    /// The file as DirectStorage has it open ([`ahead`]), from its first read on.
+    direct: OnceLock<Option<larp_gpu::dstor::ahead::Source>>,
 }
 
 impl File {
@@ -326,6 +330,7 @@ impl File {
             readers: Mutex::new(Vec::new()),
             no_readers: AtomicBool::new(false),
             id,
+            direct: OnceLock::new(),
         }
     }
 
@@ -1161,6 +1166,7 @@ impl Lanes {
         };
         // Reuse the lane's allocation across batches (larpcity/larp #1984).
         let mut batch = lane.unsubmitted.lock().unwrap_or_else(|e| e.into_inner());
+        ahead::start(&batch.commands);
         tracing::trace!(commands = batch.commands.len(), "dstorage: submit");
         for command in batch.commands.drain(..) {
             let seq = self.next_seq;
@@ -1408,6 +1414,7 @@ impl QueuedRequest {
     /// before status completion is published).
     fn release_file(&mut self) {
         if let Some(file) = self.request.file_source() {
+            ahead::forget(&self.request);
             self.request.source = std::ptr::null();
             release(file);
         }
@@ -1508,12 +1515,32 @@ impl Status {
 
 extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     // SAFETY: the title passes its request (null tolerated).
-    let Some(&request) = (unsafe { request.as_ref() }) else {
+    let Some(&request) = (unsafe { request.as_ref() }).inspect(|r| direct::heard(*r)) else {
         return;
     };
     let into = request
         .address_destination()
         .map(|(at, len)| larp_gpu::mips::destination(at, len));
+    direct::tally::read(&request, into.as_ref());
+    if larp_gpu::producers::on() {
+        let kind = match &into {
+            None => "pages",
+            Some(Destination::Title) => "title memory",
+            Some(Destination::Buffer(_)) => "layer buffer",
+            Some(Destination::Refused) => "refused",
+        };
+        let file = request.file_source().and_then(|_| file_id(&request)).and_then(store::FileId::basename).unwrap_or("memory");
+        let tag = file
+            .bytes()
+            .chain(kind.bytes())
+            .fold(request.options ^ 0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        larp_gpu::producers::storage(
+            tag,
+            || format!("options={:#x} zlib={} bcpack={} file={file} to={kind}", request.options, request.options & ZLIB, (request.options & BCPACK) >> 1),
+            u64::from(request.source_size),
+            u64::from(request.destination_size),
+        );
+    }
     queue(this, Command::Read(QueuedRequest::new(request), into));
 }
 
@@ -1621,6 +1648,7 @@ extern "system" fn submit(this: QueueRef) {
         return;
     };
     scheduler.submit_explicit(id);
+    direct::tally::submitted();
 }
 
 impl Scheduler {
@@ -2006,6 +2034,46 @@ fn inflate_zlib(source: &[u8], out: &mut [u8]) -> Result<usize, &'static str> {
     })
 }
 
+/// The texture pack of the archive behind a file object the title holds
+/// (`larp_gpu::texload::find`). `None`: the packs are not open yet.
+///
+/// # Safety
+/// `file` is 0 or an `IDStorageFile` this module made and the title holds.
+pub unsafe fn texture_pack_of(file: usize) -> Option<Option<std::sync::Arc<larp_gpu::texload::Open>>> {
+    if file == 0 {
+        return Some(None);
+    }
+    // SAFETY: by the caller.
+    let Some(id) = (unsafe { &*(file as *const Instance<File>) }).state.id.as_ref() else { return Some(None) };
+    let (path, len, time) = id.named();
+    larp_gpu::texload::find(path, len, time)
+}
+
+/// Unpacks a block of a texture archive into `out`, with the decoding bits
+/// `options` of a request; what it does not reach is zeroed.
+pub(crate) fn unpack_block(options: u32, source: &[u8], out: &mut [u8]) -> Result<(), String> {
+    let (options, size) = (u64::from(options), out.len());
+    let bc = ((options & BCPACK) >> 1) as u8;
+    let n = match (options & ZLIB != 0, bc) {
+        // (The title reads as many bytes as it wants of one not packed:
+        // what follows is padding.)
+        (false, 0) => {
+            let n = source.len().min(size);
+            out[..n].copy_from_slice(&source[..n]);
+            n
+        }
+        (true, 0) => inflate_into(source, out).map_err(|hr| format!("not inflated: {hr:#010x}"))?,
+        (false, _) => {
+            let tables = bcpack_tables().map_err(|hr| format!("no BCPack tables: {hr:#010x}"))?;
+            bcpack::decode(bc, source, out, tables).map_err(|e| format!("BCPack: {e}"))?;
+            size
+        }
+        _ => return Err(format!("a block packed with {options:#x}")),
+    };
+    out[n..].fill(0);
+    Ok(())
+}
+
 /// The BCPack format's constant tables, parsed once for the process. If
 /// they do not parse every BCPack request fails: one warning, then debug.
 fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
@@ -2091,6 +2159,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
         out.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), out.len()) });
+        return Ok(());
+    }
+    if ahead::take(request, out) {
         return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.

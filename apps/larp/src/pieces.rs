@@ -127,6 +127,28 @@ extern "system" fn create(buf: usize, init: usize) -> u64 {
     }
     // SAFETY: as above.
     let ok = unsafe { create_buffer(buf, init) };
+    if ok && larp_hle::native::level() > 0 {
+        // SAFETY: as above.
+        let (count, stride, bind, flags, memory) = unsafe {
+            (get::<u32>(buf + 8), get::<u16>(buf + 0xC), get::<u16>(buf + 0xE), get::<u8>(buf + 0x10), get::<usize>(buf + 0x18))
+        };
+        larp_hle::native::made(memory, bind, flags, allocates, u64::from(count) * u64::from(stride & 0xFFF));
+    }
+    if ok && larp_hle::ledger::on() {
+        // SAFETY: as above.
+        let (count, stride, bind, flags, memory) = unsafe {
+            (get::<u32>(buf + 8), get::<u16>(buf + 0xC), get::<u16>(buf + 0xE), get::<u8>(buf + 0x10), get::<u64>(buf + 0x18))
+        };
+        let size = u64::from(count) * u64::from(stride & 0xFFF);
+        larp_hle::ledger::made("engine buffer", memory, size, || {
+            let from = match (allocates, data) {
+                (true, true) => "its own memory, filled once",
+                (true, false) => "its own memory",
+                (false, _) => "memory it is given",
+            };
+            format!("bind {bind:#x}, memory {flags:#x}, {from}")
+        });
+    }
     if wcheap {
         if ok {
             // SAFETY: as above.
@@ -170,15 +192,34 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
         desc[48..52].copy_from_slice(&flags.to_le_bytes());
         let memory = if init == 0 || get::<u64>(init + 0x10) == 0 {
             let mem_flags = get::<u8>(buf + 0x10);
+            // What the buffer begins with, if the title says.
+            let data: &[u8] = if init != 0 && get::<u64>(init) != 0 {
+                std::slice::from_raw_parts(get::<u64>(init) as *const u8, get::<u64>(init + 8) as usize)
+            } else {
+                &[]
+            };
+            use larp_hle::native::Place;
+            let native = match larp_hle::native::place(bind, mem_flags, larp_hle::native::level()) {
+                Some(place @ (Place::Mapped | Place::Cached)) => {
+                    let cached = place == Place::Cached;
+                    larp_hle::pieces::make_written(buf, get::<usize>(buf), size as usize, bind, cached).map(|(cpu, _)| cpu as u64)
+                }
+                Some(Place::Card) => larp_hle::pieces::make_card(buf, get::<usize>(buf), size as usize, bind, data),
+                None => None,
+            };
+            let card = native.is_some_and(|at| larp_hle::pieces::holds(at, 1));
             // SAFETY: the title's allocator, four integer arguments.
             let alloc: extern "system" fn(u64, u64, u64, u64) -> u64 = std::mem::transmute(a.f(c.alloc_gpu_memory));
-            let memory = alloc(u64::from(mem_flags >> 3 & 3), u64::from(mem_flags & 3), u64::from(size), 16);
+            let memory = match native {
+                Some(at) => at,
+                None => alloc(u64::from(mem_flags >> 3 & 3), u64::from(mem_flags & 3), u64::from(size), 16),
+            };
             if memory == 0 {
                 return false;
             }
             put::<u8>(buf + 0x10, get::<u8>(buf + 0x10) | 4);
-            if init != 0 && get::<u64>(init) != 0 {
-                std::ptr::copy_nonoverlapping(get::<u64>(init) as *const u8, memory as *mut u8, get::<u64>(init + 8) as usize);
+            if !data.is_empty() && !card {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), memory as *mut u8, data.len());
             }
             memory
         } else {
@@ -186,7 +227,9 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
         };
         // Where the GPU reads the bytes, and where the CPU has them.
         let mut piece = None;
-        let (gpu, system) = if larp_hle::pieces::holds(memory, 1) {
+        let (gpu, system) = if let Some(address) = larp_hle::pieces::written_address(memory as usize) {
+            (address, memory)
+        } else if larp_hle::pieces::holds(memory, 1) {
             (memory, larp_hle::pieces::system(memory).unwrap_or(memory))
         } else {
             piece = larp_hle::pieces::make(buf, get::<usize>(buf), memory as usize, size as usize, bind);
@@ -200,12 +243,14 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
             // resource at an address (device, address, description,
             // layout, clear value, interface, out).
             let make: extern "system" fn(usize, u64, *const u8, u32, usize, usize, usize) -> i32 =
-                std::mem::transmute(get::<usize>(get::<usize>(device) + 0x428));
+                std::mem::transmute(larp_hle::native::method(device, 0x428));
             let hr = make(device, gpu, desc.as_ptr(), u32::MAX, 0, a.f(a.p.globals.resource_iid), buf + 0x20);
             a.check(hr);
             if hr < 0 {
                 let mem_flags = get::<u16>(buf + 0x10);
-                if mem_flags & 4 != 0 {
+                if larp_hle::pieces::own_freed(memory as usize) {
+                    put::<u16>(buf + 0x10, mem_flags & !4);
+                } else if mem_flags & 4 != 0 {
                     // SAFETY: the title's free, two arguments.
                     let free: extern "system" fn(u64, u64) -> u64 = std::mem::transmute(a.f(c.free_gpu_memory));
                     free(u64::from(mem_flags & 3), memory);
@@ -392,9 +437,17 @@ extern "system" fn lock(lock: usize) -> u64 {
     // SAFETY: the lock the title passed and its resource, alive for this
     // call.
     let ok = unsafe { lock_resource(lock) };
-    if ok && WCHEAP_LOCKS.load(Ordering::Relaxed) {
+    // SAFETY: the lock's pointer, as the title's function sets it.
+    let native = ok && larp_hle::pieces::written_address(unsafe { get::<usize>(lock) }).is_some();
+    if ok && !native && WCHEAP_LOCKS.load(Ordering::Relaxed) {
         // SAFETY: as above.
-        larp_hle::wcheap::locked(unsafe { crate::hooks::lock_at(lock as *const u8) });
+        let seen = unsafe { crate::hooks::lock_at(lock as *const u8) };
+        larp_hle::wcheap::locked(seen);
+        // A buffer the title writes in card memory itself: its pointer there.
+        if let Some(at) = larp_hle::nativebuf::lock(&seen) {
+            // SAFETY: the lock's pointer, as the title's function sets it.
+            unsafe { put::<u64>(lock, at as u64) };
+        }
     }
     u64::from(ok)
 }
@@ -436,7 +489,7 @@ unsafe fn lock_resource(lock: usize) -> bool {
             let slice_pitch = bytes_of(level + 0x10) as u32;
             let range: [u64; 2] = [u64::from(offset as u32), u64::from((size as u32).wrapping_add(offset as u32))];
             let map: extern "system" fn(usize, u32, *const u64, usize) -> i32 =
-                std::mem::transmute(get::<usize>(get::<usize>(resource) + 0x40));
+                std::mem::transmute(larp_hle::native::method(resource, 0x40));
             let hr = map(resource, 0, range.as_ptr(), lock);
             a.check(hr);
             if hr < 0 {
@@ -459,8 +512,9 @@ unsafe fn lock_resource(lock: usize) -> bool {
             return true;
         }
         let resource = get::<usize>(r + 0x20);
-        // No resource object: its memory, where the CPU has the bytes.
-        if resource == 0 {
+        // No resource object, or a buffer the CPU writes where the card reads
+        // it: its memory, where the CPU has the bytes.
+        if resource == 0 || larp_hle::pieces::written_address(get::<usize>(r + 0x18)).is_some() {
             put::<u64>(lock, get::<u64>(r + 0x18).wrapping_add(added));
             put::<u64>(lock + 8, 0);
             put::<u32>(lock + 0x18, bytes);
@@ -470,7 +524,7 @@ unsafe fn lock_resource(lock: usize) -> bool {
         // A resource object: the whole buffer mapped.
         let range: [u64; 2] = [0, u64::from(bytes)];
         let map: extern "system" fn(usize, u32, *const u64, usize) -> i32 =
-            std::mem::transmute(get::<usize>(get::<usize>(resource) + 0x40));
+            std::mem::transmute(larp_hle::native::method(resource, 0x40));
         let hr = map(resource, get::<u32>(lock + 0x38), range.as_ptr(), lock);
         a.check(hr);
         if hr < 0 {
