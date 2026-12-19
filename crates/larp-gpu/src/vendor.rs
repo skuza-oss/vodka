@@ -1255,6 +1255,7 @@ mod tests {
             ("host.rs", "let wine = on_wine();"),
             ("nvprofile.rs", "if crate::host::on_wine() {"),
             ("pipeline/blobs.rs", "if !crate::host::on_wine() {"),
+            ("pipeline/blobs.rs", "if crate::host::on_wine() {"),
             (
                 "pipeline/blobs.rs",
                 "if DIR.get().is_none() || !crate::host::on_wine() {",
