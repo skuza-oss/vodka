@@ -45,6 +45,10 @@ pub(crate) fn release_shader_name(name: &str) -> bool {
     )
 }
 
+fn is_binding_metadata(name: &str) -> bool {
+    matches!(shader_extension(name), Some("cbvs" | "srvs" | "tsrvs" | "tuavs"))
+}
+
 /// Audits `dir` for foreign shader-pack files (e.g. Victory/ReVictory or LarpCity packs
 /// mixed into VODKA's `shader-replace/`).
 pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
@@ -148,8 +152,23 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         && !audit.missing.is_empty()
     {
         let missing = audit.missing.len();
+        // Only binding sidecars missing: the shaders are there, but Prepare Shaders cannot
+        // recreate the metadata the promoted replacements need.
+        let metadata_only = audit.missing.iter().all(|name| is_binding_metadata(name));
         let names = audit.missing.into_iter().collect::<Vec<_>>().join(", ");
         // @HombaGay420 (#3806): identify the pack scanned for the selected runtime.
+        if metadata_only {
+            return Check::new(
+                "shaders",
+                title,
+                Status::Warn,
+                format!(
+                    "Incomplete shader binding metadata ({missing} missing) in {}. Extract shader-replace from the matching release archive \
+                     next to the selected vodka.exe. Prepare Shaders cannot recreate these files. Missing files: {names}",
+                    dir.display()
+                ),
+            );
+        }
         return Check::new(
             "shaders",
             title,
@@ -219,6 +238,7 @@ mod tests {
             assert_eq!(check.status, Status::Warn);
             assert!(check.detail.contains("1 missing") && check.fix.is_none());
             assert!(check.detail.contains(name.as_str()));
+            assert!(check.detail.contains("binding metadata"), "{}", check.detail);
             // #3799: name the scanned folder, which follows the selected vodka.exe.
             assert!(check.detail.contains(&dir.display().to_string()), "{}", check.detail);
             fs::write(dir.join(name), b"fixture").unwrap();
@@ -249,6 +269,8 @@ mod tests {
         let listed = format!("Missing files: {}.", missing.join(", "));
         assert!(check.detail.contains(&listed), "{}", check.detail);
         assert!(check.detail.contains("were not restored"), "{}", check.detail);
+        // Shaders are missing too, so this is not reported as metadata only.
+        assert!(!check.detail.contains("binding metadata"), "{}", check.detail);
     }
 
     #[test]
