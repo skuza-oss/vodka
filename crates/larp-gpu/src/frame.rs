@@ -138,9 +138,14 @@ impl FrameClock {
     }
 
     fn apply(&mut self, configured: Option<u32>, title: Option<u32>, frame: u64) {
+        let was_unlimited = self.configured_fps == Some(0);
         self.configured_fps = configured;
         let Some(fps) = configured.or(title).filter(|&f| f > 0) else {
             self.live = None;
+            if was_unlimited && configured.is_none() {
+                // A synthetic tick can be far ahead of wall time.
+                self.restart(SIXTIETH);
+            }
             return;
         };
         let interval = interval_of(fps);
@@ -360,6 +365,10 @@ pub(crate) extern "system" fn wait(
     let index = (kind as usize).min(LAST.len() - 1);
     let (start, interval, plan) = {
         let mut clock = clock();
+        // frame_rate = unlimited skips blocking waits like the replay probe:
+        // polls keep their time-out and token behaviour, and a blocking wait
+        // still consumes one tick.
+        let pacing = Pacing { replay: pacing.replay || clock.configured_fps == Some(0), ..pacing };
         let now = Instant::now();
         let timer = clock.timer_at(now);
         let interval = timer.interval;
@@ -449,6 +458,35 @@ mod tests {
     use super::*;
 
     const PACED: Pacing = Pacing { replay: false, rebase: true, catch_up: false };
+
+    #[test]
+    fn leaving_unlimited_restarts_pacing_even_without_a_title_cap() {
+        let mut clock = FrameClock::default();
+        clock.apply(Some(0), None, 100);
+        assert!(clock.live.is_none());
+        clock.apply(None, None, 101);
+        assert_eq!(clock.timer.as_ref().unwrap().interval, SIXTIETH);
+        clock.apply(Some(0), None, 102);
+        clock.apply(Some(40), None, 103);
+        assert_eq!(clock.timer.as_ref().unwrap().interval, Duration::from_millis(25));
+    }
+
+    #[test]
+    fn unlimited_leaves_poll_timeouts_and_normal_waits_alone() {
+        const UNLIMITED: Pacing = Pacing { replay: true, ..PACED };
+        let ms = Duration::from_millis;
+        // A blocking wait before its tick: paced it sleeps, unlimited it
+        // takes the tick at once.
+        let paced = plan(ms(1), ms(10), 0, 0, ms(100), PACED).unwrap();
+        assert_eq!((paced.tick, paced.hr, paced.poll, paced.planned), (1, S_OK, false, ms(9)));
+        let free = plan(ms(1), ms(10), 0, 0, ms(100), UNLIMITED).unwrap();
+        assert_eq!((free.tick, free.hr, free.poll, free.planned), (1, S_OK, false, ms(0)));
+        // A poll keeps its time-out either way.
+        for pacing in [PACED, UNLIMITED] {
+            let p = plan(ms(1), ms(10), 0, 0, ms(2), pacing).unwrap();
+            assert_eq!((p.tick, p.hr, p.poll, p.planned), (1, TIMEOUT, true, ms(2)));
+        }
+    }
 
     #[test]
     fn deadlines_survive_preemption_and_coarse_overshoot() {

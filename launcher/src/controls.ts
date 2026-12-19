@@ -667,6 +667,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '40', label: '40' },
     { value: '60', label: '60' },
     { value: '120', label: '120' },
+    { value: 'unlimited', label: 'Unlimited' },
   ],
   perf_alerts: [
     { value: 'auto', label: 'Auto', matches: ['default', 'auto'] },
