@@ -41,6 +41,9 @@ const OUTPUT_ENTRY: [u8; 17] = [
 /// u16 of the audio engine object at 0x14aa31d00).
 pub(super) const MANAGER: usize = 0xa92_4088;
 const PAD_HAPTICS: usize = 0xaa3_6944;
+/// Global holding the `SFX Mix` group's u16 index (16-channel gameplay SFX
+/// group; from the mixer init function RVA 0x5cb1ab0).
+const SFX_MIX: usize = 0xaa3_6932;
 /// In the manager: the group count (u32) and the groups (a pointer).
 pub(super) const GROUP_COUNT: usize = 0x14;
 pub(super) const GROUPS: usize = 0x18;
@@ -97,11 +100,12 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The `PadHaptics` group, once the title has made it.
+/// The mix group whose u16 index lives at `base + id_offset`, once the title
+/// has made it.
 ///
 /// # Safety
 /// The title image is mapped at `base`.
-unsafe fn pad_haptics(base: usize) -> Option<usize> {
+unsafe fn group_with_id(base: usize, id_offset: usize) -> Option<usize> {
     // SAFETY: the image's globals; the manager and its groups live while
     // its mixer runs.
     unsafe {
@@ -109,21 +113,38 @@ unsafe fn pad_haptics(base: usize) -> Option<usize> {
         if manager == 0 {
             return None;
         }
-        let id = std::ptr::read_volatile((base + PAD_HAPTICS) as *const u16);
+        let id = std::ptr::read_volatile((base + id_offset) as *const u16);
         let count = std::ptr::read_volatile((manager + GROUP_COUNT) as *const u32);
         let groups = std::ptr::read_volatile((manager + GROUPS) as *const usize);
         (id != 0xffff && u32::from(id) < count && groups != 0).then(|| groups + usize::from(id) * GROUP_SIZE)
     }
 }
 
+/// The `PadHaptics` group, once the title has made it.
+///
+/// # Safety
+/// The title image is mapped at `base`.
+unsafe fn pad_haptics(base: usize) -> Option<usize> {
+    unsafe { group_with_id(base, PAD_HAPTICS) }
+}
+
+/// The `SFX Mix` group (16 channels of gameplay SFX, no Music/Speech).
+///
+/// # Safety
+/// The title image is mapped at `base`.
+unsafe fn sfx_mix(base: usize) -> Option<usize> {
+    unsafe { group_with_id(base, SFX_MIX) }
+}
+
 /// In front of the output step: the `PadHaptics` group's frame into the
 /// ring, and the `Pad` group's into the speaker's, then the step as it was.
 extern "system" fn output_step(group: usize) -> usize {
     if super::active() && PLAYING.load(Ordering::Relaxed) {
+        let feedback = super::super::Feedback::current();
         // SAFETY: the title's group, on its mixer thread, after its mix.
         unsafe {
             if pad_haptics(BASE.load(Ordering::Relaxed)) == Some(group) {
-                if super::settings::get().haptics && super::super::Feedback::current().enabled() {
+                if super::settings::get().haptics && feedback.enabled() {
                     take(group);
                 } else {
                     // The launcher's DualSense Haptics off, or the in-game
@@ -131,6 +152,12 @@ extern "system" fn output_step(group: usize) -> usize {
                     // actuators, and what waits is dropped, as on the HID
                     // reader. The speaker is sound, and plays on.
                     lock(&RING).clear();
+                }
+            } else if (super::synth::sfx_step_enabled() || super::synth::sfx_diag_enabled())
+                && sfx_mix(BASE.load(Ordering::Relaxed)) == Some(group)
+            {
+                if feedback.enabled() {
+                    take_sfx(group);
                 }
             } else if super::speaker::is_pad(group) {
                 super::speaker::take(group);
@@ -166,6 +193,11 @@ unsafe fn take(group: usize) {
         if super::logging() {
             stats::input(left, right);
         }
+        let peak = left
+            .iter()
+            .zip(right)
+            .fold(0.0f32, |m, (&l, &r)| m.max(l.abs()).max(r.abs()));
+        super::synth::note_haptics_block(peak / super::synth::TITLE_PS5_GAIN);
         let mut ring = lock(&RING);
         ring.extend(left.iter().zip(right).map(|(&l, &r)| [l, r]));
         let over = ring.len().saturating_sub(BACKLOG);
@@ -173,6 +205,56 @@ unsafe fn take(group: usize) {
             ring.drain(..over);
             stats::DROPPED.fetch_add(over as u64, Ordering::Relaxed);
         }
+    }
+}
+
+/// Inspects the `SFX Mix` group's 16 channels on the mixer thread: computes
+/// broadband RMS, high-frequency first-difference energy and peak over the
+/// 256-frame block (no allocation, no locks), optionally logs a diagnostic
+/// line, and while on foot + moving runs the footstep onset detector.
+///
+/// # Safety
+/// `group` is the title's `SFX Mix` group, during its output step.
+unsafe fn take_sfx(group: usize) {
+    // SAFETY: fields of the title's group; its channel buffers hold FRAME floats.
+    unsafe {
+        let channels = std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize;
+        let channels = channels.min(16);
+        if channels == 0 {
+            return;
+        }
+        let mut energy = 0.0f32;
+        let mut hf = 0.0f32;
+        let mut peak = 0.0f32;
+        let mut used = 0usize;
+        for c in 0..channels {
+            let p = std::ptr::read_volatile(
+                (group + GROUP_BUFFERS + c * std::mem::size_of::<usize>()) as *const *const f32,
+            );
+            if p.is_null() {
+                continue;
+            }
+            let buf = std::slice::from_raw_parts(p, FRAME);
+            let mut prev = buf[0];
+            for &x in buf {
+                energy += x * x;
+                let d = x - prev;
+                hf += d * d;
+                prev = x;
+                let a = x.abs();
+                if a > peak {
+                    peak = a;
+                }
+            }
+            used += 1;
+        }
+        if used == 0 {
+            return;
+        }
+        let n = (used * FRAME) as f32;
+        let rms = (energy / n).sqrt();
+        let hf = (hf / n).sqrt();
+        super::synth::note_sfx_block(rms, hf, peak);
     }
 }
 
@@ -463,6 +545,7 @@ mod player {
 
     use super::super::super::lock;
     use super::super::speaker;
+    use super::super::{env, live, rain, synth};
     use super::{Band, PLAYING, RATE, RING, Recorder, stats};
 
     /// `PKEY_Device_FriendlyName`.
@@ -654,8 +737,122 @@ mod player {
         }
     }
 
-    /// Plays until the pad goes or the process ends; false when the
-    /// endpoint's format is not one it plays.
+    /// Audio fallback used whenever the animation-gait channels are not
+    /// advancing (e.g. stair locomotion): an SFX-Mix onset PLL with a free
+    /// cadence timer. It runs beside the gait detector only after gait has
+    /// been silent while moving.
+    struct StepFallback {
+        have_phase: bool,
+        period_ms: f64,
+        next_step_ms: f64,
+        last_pulse_ms: f64,
+        last_accepted_onset_ms: f64,
+        pulsed_this_cycle: bool,
+        step_seen: u64,
+        side: i8,
+    }
+
+    impl StepFallback {
+        fn new() -> Self {
+            Self {
+                have_phase: false,
+                period_ms: 0.0,
+                next_step_ms: 0.0,
+                last_pulse_ms: f64::NEG_INFINITY,
+                last_accepted_onset_ms: 0.0,
+                pulsed_this_cycle: false,
+                step_seen: synth::step_sync_seq(),
+                side: 0,
+            }
+        }
+
+        /// Swallows detected onsets while the gait path is driving.
+        fn parked(&mut self) {
+            self.have_phase = false;
+            self.next_step_ms = 0.0;
+            self.last_pulse_ms = f64::NEG_INFINITY;
+            self.last_accepted_onset_ms = 0.0;
+            self.pulsed_this_cycle = false;
+            self.step_seen = synth::step_sync_seq();
+        }
+
+        /// Advances the fallback; returns (amplitude, side) when a step fires.
+        fn tick(&mut self, moving: bool, now_f: f64, expected_ms: f64, pulse_amp: f32, stereo: bool) -> Option<(f32, i8)> {
+            if !moving {
+                self.have_phase = false;
+                self.next_step_ms = 0.0;
+                self.last_pulse_ms = f64::NEG_INFINITY;
+                self.pulsed_this_cycle = false;
+                self.step_seen = synth::step_sync_seq();
+                return None;
+            }
+            if !self.have_phase {
+                self.have_phase = true;
+                self.period_ms = expected_ms;
+                self.next_step_ms = now_f + expected_ms;
+                self.last_accepted_onset_ms = 0.0;
+                self.last_pulse_ms = f64::NEG_INFINITY;
+                self.pulsed_this_cycle = false;
+                self.step_seen = synth::step_sync_seq();
+            }
+            let mut fired = None;
+            if synth::sfx_step_enabled() {
+                let seq = synth::step_sync_seq();
+                if seq != self.step_seen {
+                    self.step_seen = seq;
+                    let onset_ms = synth::sfx_last_onset_ms() as f64;
+                    if onset_ms > 0.0 {
+                        let dt = onset_ms - self.last_accepted_onset_ms;
+                        let fresh = self.last_accepted_onset_ms == 0.0 || dt > expected_ms * 1.7;
+                        let predicted = self.next_step_ms;
+                        let delta = onset_ms - predicted;
+                        let near = delta >= -(self.period_ms.max(expected_ms * 0.8) * 0.35)
+                            && delta <= self.period_ms.max(expected_ms * 0.8) * 0.60;
+                        if fresh || near {
+                            if !fresh {
+                                let measured = if dt >= expected_ms * 0.45 && dt <= expected_ms * 1.8 {
+                                    dt
+                                } else {
+                                    self.period_ms
+                                };
+                                self.period_ms = (self.period_ms * 0.60 + measured * 0.40)
+                                    .clamp(expected_ms * 0.55, expected_ms * 1.75);
+                            } else {
+                                self.period_ms = expected_ms;
+                            }
+                            self.last_accepted_onset_ms = onset_ms;
+                            if !self.pulsed_this_cycle && onset_ms - self.last_pulse_ms >= self.period_ms * 0.55 {
+                                fired = Some((pulse_amp, synth::next_fallback_side(&mut self.side, stereo)));
+                                self.last_pulse_ms = onset_ms;
+                            }
+                            self.pulsed_this_cycle = false;
+                            self.next_step_ms = onset_ms + self.period_ms;
+                        }
+                    }
+                }
+            }
+            if now_f >= self.next_step_ms {
+                if fired.is_none() && now_f - self.last_pulse_ms >= self.period_ms * 0.35 {
+                    fired = Some((pulse_amp, synth::next_fallback_side(&mut self.side, stereo)));
+                    self.last_pulse_ms = now_f;
+                    self.pulsed_this_cycle = true;
+                }
+                let mut n = 0;
+                while self.next_step_ms <= now_f && n < 4 {
+                    self.next_step_ms += self.period_ms;
+                    n += 1;
+                }
+                if self.last_accepted_onset_ms == 0.0
+                    || now_f - self.last_accepted_onset_ms > expected_ms * 1.6
+                {
+                    self.period_ms += (expected_ms - self.period_ms) * 0.2;
+                }
+            }
+            fired
+        }
+    }
+
+    /// Plays until the pad goes or the process ends; false when the endpoint's format is not one it plays.
     unsafe fn play(device: &IMMDevice, name: &str) -> windows::core::Result<bool> {
         // SAFETY: COM calls with what is built here; the render buffer is
         // written between `GetBuffer` and `ReleaseBuffer` only.
@@ -688,6 +885,41 @@ mod player {
             let mut input = vec![[0f32; 2]; size as usize];
             let mut spoken = vec![0f32; size as usize];
             let mut out = vec![0f32; size as usize * channels];
+            let mut synth_buf = vec![[0f32; 2]; size as usize];
+            // Synthetic effect settings are reloaded each loop iteration
+            // so F10 -> DualSense changes apply live.
+            let step_frames: i64 = (i64::from(RATE) * 70) / 1000;
+            let mut step_age: i64 = -1;
+            let mut fallback = StepFallback::new();
+            let mut last_step_fire_ms: f64 = f64::NEG_INFINITY;
+            let mut active_amp = 0.0f32;
+            let mut settle_due_ms: f64 = -1.0;
+            let mut settle_amp: f32 = 0.0;
+            let mut was_moving = false;
+            // Animation gait peak detector (component 0x14 +0x0c4/+0x0d4).
+            let mut gait_prev = [0.0f32; 2];
+            let mut gait_rising = [false; 2];
+            let mut gait_last_ms = [f64::NEG_INFINITY; 2];
+            let mut gait_last_any_ms = f64::NEG_INFINITY;
+            // Real movement gate for footsteps: crouching or taking cover can
+            // swing the leg-swing channels even while the character stays put.
+            let mut last_moving_ms: f64 = f64::NEG_INFINITY;
+            let mut pos_last: Option<[f32; 2]> = None;
+            let mut pos_last_ms: u64 = 0;
+            let mut pos_speed: f32 = 0.0;
+            // Stereo footstep side: -1 both, 0 left coil, 1 right coil.
+            let mut step_side: i8 = -1;
+            let mut settle_side: i8 = -1;
+            let mut bass_env = 0.0f32;
+            let mut bass_phase = 0.0f32;
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_nanos() as u64);
+            let mut patter = rain::Patter::new(seed);
+            let mut logged = Instant::now();
+            let mut logged_seq: u64 = synth::step_sync_seq();
+            let mut logged_sfx: u64 = synth::sfx_onset_count();
+            let (mut played, mut starved) = (0u64, 0u64);
             loop {
                 std::thread::sleep(Duration::from_millis(2));
                 if super::super::RELEASING.load(Ordering::Acquire) || !super::super::active() {
@@ -697,6 +929,185 @@ mod player {
                 speaker::route(true);
                 let padding = client.GetCurrentPadding()?;
                 let room = TARGET.min(size).saturating_sub(padding) as usize;
+                if room == 0 {
+                    continue;
+                }
+                let synth_env = synth::SynthEnv::load();
+                let pad_env = synth::PadGainEnv::load();
+                let step_amp = synth_env.step_amp;
+                let sprint_amp = synth_env.sprint_amp;
+                let sprint_thresh = synth_env.sprint_thresh;
+                let step_freq = synth_env.step_freq;
+                let step_thresh = synth_env.step_thresh;
+                let gait_enabled = synth_env.gait_enabled;
+                let step_stereo = synth_env.step_stereo;
+                let step_swap_lr = synth_env.step_swap_lr;
+                let bass_mult = synth_env.bass_mult;
+                let motor_amp = synth_env.motor_amp;
+                let bass_freq = synth_env.bass_freq;
+                let on_coil = bass_mult > 0.0 || motor_amp > 0.0;
+                // ---- synthetic stream state (advances only while writing) ----
+                let effects_on = super::super::settings::get().haptics
+                    && super::super::super::Feedback::current().enabled();
+                let mut pulse_stream = false;
+                let mut coil_stream = false;
+                let mut crash = None;
+                let mut rain_active = false;
+                let mut stream = false;
+                if effects_on {
+                    let now_ms = env::now_ms();
+                    let on_foot =
+                        (step_amp > 0.0 || sprint_amp > 0.0) && crate::vehicle::on_foot_gameplay();
+                    let mag = if on_foot { super::super::super::walk_magnitude() } else { 0.0 };
+                    let now_f = now_ms as f64;
+                    // Sample the player's real position every 80 ms: footsteps
+                    // only fire while the character is actually moving or in
+                    // the short settle window after stopping, never from idle
+                    // crouch/cover animations or pushing against a wall.
+                    if !on_foot {
+                        pos_last = None;
+                        pos_speed = 0.0;
+                    } else if let Some(p) = crate::vehicle::local_player_xy() {
+                        match pos_last {
+                            Some(q) if now_ms.saturating_sub(pos_last_ms) >= 80 => {
+                                let dt = now_ms.saturating_sub(pos_last_ms) as f32 / 1000.0;
+                                let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt();
+                                pos_speed = if dt > 0.0 { d / dt } else { 0.0 };
+                                pos_last = Some(p);
+                                pos_last_ms = now_ms;
+                            }
+                            Some(_) => {}
+                            None => {
+                                pos_last = Some(p);
+                                pos_last_ms = now_ms;
+                            }
+                        }
+                    } else {
+                        pos_last = None;
+                        pos_speed = 0.0;
+                    }
+                    let input_moving = on_foot && mag >= step_thresh;
+                    let moving = input_moving && (pos_last.is_none() || pos_speed > 0.25);
+                    if moving {
+                        last_moving_ms = now_f;
+                    }
+                    let gait_fire_window = moving || now_f - last_moving_ms <= 600.0;
+                    let pulse_amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
+                    let expected_ms =
+                        1000.0 / f64::from(synth::step_rate_hz(mag, step_thresh));
+                    if !on_foot {
+                        gait_prev = [0.0; 2];
+                        gait_rising = [false; 2];
+                        gait_last_ms = [f64::NEG_INFINITY; 2];
+                        gait_last_any_ms = f64::NEG_INFINITY;
+                        last_moving_ms = f64::NEG_INFINITY;
+                    }
+                    let gait_phase = if gait_enabled && on_foot {
+                        crate::vehicle::gait_foot_phase()
+                    } else {
+                        None
+                    };
+                    if let Some((gx, gy)) = gait_phase {
+                        // Exact animation-driven footsteps: positive peaks of
+                        // the two antiphase leg-swing channels mark footfalls.
+                        let vals = [gx, gy];
+                        let mut gait_fired: Option<(f32, i8)> = None;
+                        for i in 0..2 {
+                            let v = vals[i];
+                            let prev = gait_prev[i];
+                            if v < 0.10 {
+                                gait_rising[i] = false;
+                            }
+                            if v > 0.25 && v >= prev {
+                                gait_rising[i] = true;
+                            }
+                            if gait_rising[i] && v < prev {
+                                gait_rising[i] = false;
+                                if gait_fire_window
+                                    && now_f - gait_last_ms[i] > 180.0
+                                    && now_f - gait_last_any_ms > 150.0
+                                {
+                                    gait_last_ms[i] = now_f;
+                                    gait_last_any_ms = now_f;
+                                    let amp = if mag >= sprint_thresh { sprint_amp } else { step_amp };
+                                    gait_fired = Some((amp, synth::gait_step_side(i, step_stereo, step_swap_lr)));
+                                }
+                            }
+                            gait_prev[i] = v;
+                        }
+                        // Stairs (or any clip that does not move those two
+                        // channels) leave gait silent: once the expected beat
+                        // has passed with no gait peak, the SFX-Mix onset PLL
+                        // and cadence fallback take over until gait returns.
+                        let stale_ms = (expected_ms * 1.6).clamp(450.0, 800.0);
+                        let gait_stale = moving && now_f - gait_last_any_ms > stale_ms;
+                        if let Some((amp, side)) = gait_fired {
+                            if now_f - last_step_fire_ms >= 90.0 {
+                                step_age = 0;
+                                active_amp = amp;
+                                step_side = side;
+                                last_step_fire_ms = now_f;
+                            }
+                            fallback.parked();
+                            settle_due_ms = -1.0;
+                            was_moving = moving;
+                        } else if gait_stale {
+                            settle_due_ms = -1.0;
+                            was_moving = true;
+                            if let Some((amp, side)) = fallback.tick(true, now_f, expected_ms, pulse_amp, step_stereo) {
+                                if now_f - last_step_fire_ms >= 90.0 {
+                                    step_age = 0;
+                                    active_amp = amp;
+                                    step_side = side;
+                                    last_step_fire_ms = now_f;
+                                }
+                            }
+                        } else {
+                            fallback.tick(false, now_f, expected_ms, pulse_amp, step_stereo);
+                            settle_due_ms = -1.0;
+                            was_moving = moving;
+                        }
+                    } else if moving {
+                        was_moving = true;
+                        settle_due_ms = -1.0;
+                        if let Some((amp, side)) = fallback.tick(true, now_f, expected_ms, pulse_amp, step_stereo) {
+                            if now_f - last_step_fire_ms >= 90.0 {
+                                step_age = 0;
+                                active_amp = amp;
+                                step_side = side;
+                                last_step_fire_ms = now_f;
+                            }
+                        }
+                    } else {
+                        if was_moving && on_foot {
+                            let gain = synth_env.settle_gain;
+                            if gain > 0.0 {
+                                settle_amp = step_amp * gain;
+                                settle_side = step_side;
+                                settle_due_ms = now_f + synth_env.settle_ms as f64;
+                            }
+                        }
+                        was_moving = false;
+                        fallback.tick(false, now_f, expected_ms, pulse_amp, step_stereo);
+                        if !on_foot {
+                            step_age = -1;
+                            settle_due_ms = -1.0;
+                            step_side = -1;
+                            settle_side = -1;
+                        }
+                        if settle_due_ms >= 0.0 && on_foot && now_f >= settle_due_ms {
+                            step_age = 0;
+                            active_amp = settle_amp;
+                            step_side = settle_side;
+                            settle_due_ms = -1.0;
+                        }
+                    }
+                    pulse_stream = on_foot && (moving || step_age >= 0 || settle_due_ms >= 0.0);
+                    coil_stream = on_coil;
+                    crash = synth::crash_state(now_ms);
+                    rain_active = rain::playing();
+                    stream = pulse_stream || coil_stream || crash.is_some() || rain_active;
+                }
                 let haptic_frames = {
                     let mut ring = lock(&RING);
                     let was = haptics.playing;
@@ -720,14 +1131,19 @@ mod player {
                 };
                 // Both streams come from the same mixer frames: taken
                 // together, and one alone only while the other has none.
-                let n = match (haptic_frames, speaker_frames) {
+                let base_n = match (haptic_frames, speaker_frames) {
                     (0, s) => s,
                     (h, 0) => h,
                     (h, s) => h.min(s),
                 }
                 .min(room);
-                let n = if n > 0 {
-                    n
+                let n = if stream {
+                    // Keep the endpoint continuously fed while a synthetic
+                    // stream (footsteps, coil bridge, crash, rain) is active,
+                    // mixing whatever PadHaptics/speaker frames are waiting.
+                    room
+                } else if base_n > 0 {
+                    base_n
                 } else if (haptics.playing || voice.playing) && padding < LOW {
                     // Nothing came: silence through the filter, keeping the
                     // endpoint from running dry and playing out the tail.
@@ -746,15 +1162,96 @@ mod player {
                     0
                 };
                 input[real..n].fill([0.0; 2]);
+                let raw_input_peak = input[..n]
+                    .iter()
+                    .fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+                let in_vehicle = crate::vehicle::seat() != crate::vehicle::Seat::None;
+                let vehicle_scale = if in_vehicle { pad_env.vehicle_scale } else { 1.0 };
+                // The title's PadHaptics group is at its PS5 +20 dB gain; the
+                // tuning thresholds use the original raw (0 dB) scale.
+                let norm_input_peak = raw_input_peak / synth::TITLE_PS5_GAIN;
+                if real > 0 {
+                    let scale = pad_env.scale(norm_input_peak, in_vehicle);
+                    for f in &mut input[..n] {
+                        f[0] *= scale;
+                        f[1] *= scale;
+                    }
+                }
                 let said = if voice.playing { speaker::drain_into(&mut spoken[..n]) } else { 0 };
                 spoken[said..n].fill(0.0);
                 out[..n * channels].fill(0.0);
+                if stream {
+                    synth_buf[..n].fill([0.0; 2]);
+                    if rain_active {
+                        rain::note_played();
+                        patter.add(&mut synth_buf[..n], rain::level(), rain::strength());
+                    }
+                }
+                let bass_target = if coil_stream {
+                    synth::coil_bass_target(
+                        norm_input_peak,
+                        bass_mult,
+                        synth::coil_motor_drive(),
+                        motor_amp,
+                    )
+                } else {
+                    0.0
+                };
+                let dphase = std::f32::consts::TAU * bass_freq / RATE as f32;
+                let synth_gain = synth_env.gain;
                 for (i, o) in out.chunks_exact_mut(channels).take(n).enumerate() {
                     o[1] = spoken[i];
-                    if !haptics.playing {
+                    if !haptics.playing && !stream {
                         continue;
                     }
-                    let frame = input[i];
+                    let frame = if stream {
+                        let (mut sl, mut sr) = (synth_buf[i][0], synth_buf[i][1]);
+                        if pulse_stream {
+                            if step_age >= 0 && step_age < step_frames {
+                                let t = step_age as f32 / RATE as f32;
+                                let s = synth::step_sample(t, step_freq, active_amp);
+                                match step_side {
+                                    0 => sl += s,
+                                    1 => sr += s,
+                                    _ => {
+                                        sl += s;
+                                        sr += s;
+                                    }
+                                }
+                            }
+                            if step_age >= 0 {
+                                step_age += 1;
+                                if step_age >= step_frames {
+                                    step_age = -1;
+                                }
+                            }
+                        }
+                        if coil_stream {
+                            let coeff = if bass_target > bass_env { 0.01 } else { 0.002 };
+                            bass_env += (bass_target - bass_env) * coeff;
+                            let s = bass_env * bass_phase.sin() * vehicle_scale;
+                            bass_phase += dphase;
+                            if bass_phase > std::f32::consts::TAU {
+                                bass_phase -= std::f32::consts::TAU;
+                            }
+                            sl += s;
+                            sr += s;
+                        }
+                        if let Some((crash_t0, crash_amp)) = crash {
+                            let t = crash_t0 + i as f32 / RATE as f32;
+                            let s = synth::crash_coil_sample(t, crash_amp, 1.0);
+                            if s != 0.0 {
+                                sl += s;
+                                sr += s;
+                            }
+                        }
+                        [
+                            input[i][0] + sl * synth_gain,
+                            input[i][1] + sr * synth_gain,
+                        ]
+                    } else {
+                        input[i]
+                    };
                     let sent = band.push(frame);
                     o[2] = sent[0];
                     o[3] = sent[1];
@@ -777,11 +1274,35 @@ mod player {
                 render.ReleaseBuffer(n as u32, 0)?;
                 stats::PLAYED.fetch_add(n as u64, Ordering::Relaxed);
                 speaker::stats::PLAYED.fetch_add(said as u64, Ordering::Relaxed);
-                if haptics.playing && !haptics.played(n, real) {
-                    band.reset();
+                if haptics.playing {
+                    let alive = haptics.played(n, real);
+                    if !alive && !stream {
+                        band.reset();
+                    }
                 }
                 if voice.playing {
                     voice.played(n, said);
+                }
+                let haptics_log = live::flag("LARP_HAPTICS_LOG")
+                    .unwrap_or_else(|| env::flag("LARP_HAPTICS_LOG"));
+                if haptics_log && logged.elapsed() >= Duration::from_secs(5) {
+                    let secs = logged.elapsed().as_secs_f32();
+                    let seq = synth::step_sync_seq();
+                    let sync_onsets = seq.wrapping_sub(logged_seq);
+                    logged_seq = seq;
+                    let sfx_total = synth::sfx_onset_count();
+                    let sfx_onsets = sfx_total.wrapping_sub(logged_sfx);
+                    logged_sfx = sfx_total;
+                    tracing::info!(
+                        played_per_s = played as f32 / secs,
+                        starved,
+                        sync_onsets,
+                        sfx_onsets,
+                        "haptics: levels"
+                    );
+                    logged = Instant::now();
+                    played = 0;
+                    starved = 0;
                 }
             }
             let _ = client.Stop();

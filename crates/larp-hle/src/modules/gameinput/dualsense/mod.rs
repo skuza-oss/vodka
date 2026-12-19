@@ -40,13 +40,19 @@
 //! `DS5EffectsState_t`) for `SDL_SendGamepadEffect`. On the way out of the
 //! process [`release`] writes the release report to the pad itself.
 
+mod env;
+mod gear;
 mod haptics;
 mod limiter;
+mod live;
 mod notch;
+mod rain;
 mod rumble;
 mod settings;
 mod speaker;
+mod synth;
 mod trigger;
+mod tuning;
 mod vehicle;
 mod watch;
 
@@ -101,6 +107,24 @@ pub(crate) fn active() -> bool {
     OPEN.load(Ordering::Relaxed) > 0 && !RELEASING.load(Ordering::Relaxed)
 }
 
+/// Applies a live option from `settings.ini`/F10 (its environment variable
+/// and value; `None` returns to the environment/code default).
+pub(crate) fn apply_live(env: &str, value: Option<f64>) {
+    live::set(env, value);
+}
+
+/// Raw SetRumble levels from the title (`low`, `high`), forwarded to the
+/// coil bridge's motor-drive source and the crash rumble detector.
+pub(super) fn note_rumble_levels(low: f32, high: f32) {
+    synth::note_rumble_levels(low, high);
+}
+
+/// Weather's current rain level (0 dry to 1), gated for shelter/pause here
+/// and stored for the haptics player's rain taps.
+pub(super) fn set_rain_haptics(level: f32) {
+    rain::set_rain_from_weather(level);
+}
+
 /// The PS5 menu's Adaptive Speed Limiter (+0x27c of its settings), which
 /// both the R2 notch and the limiter ask: on while a DualSense is open,
 /// unless `LARP_DS_SPEED_LIMITER=0` (as turning it off in that menu).
@@ -127,6 +151,11 @@ static TITLE: Mutex<Title> = Mutex::new(Title {
 
 /// The title image, once the hooks are placed.
 static BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// The title image base, once the hooks are placed (0 before installation).
+pub(super) fn base() -> usize {
+    BASE.load(Ordering::Acquire)
+}
 
 /// Places the hooks in the title image at `base` (the build whose hash is
 /// `blake3_hex`), before the title runs.
@@ -375,11 +404,29 @@ impl Output {
             return None;
         }
         let settings = settings::get();
+        let feedback = super::Feedback::current();
+        // Motor tuning and the in-vehicle/on-foot gates, then the crash
+        // hybrid's classic-motor half (overrides them, even in a vehicle).
+        let (heavy, light) = tuning::DualSenseRumbleTuning::current().apply(heavy, light);
+        let crash_motor = if feedback.enabled() { synth::crash_classic_speed() } else { None };
+        let (heavy, light) = match crash_motor {
+            Some(speed) => (speed, speed),
+            None => (heavy, light),
+        };
+        // Trigger edits, the configured strength scale, then the gear-shift
+        // click / crash trigger vibration overlays.
+        let title = gear::edit_title(*lock(&TITLE));
+        let title = settings.title(title);
+        let title = if feedback.enabled() {
+            gear::overlay(title, env::now_ms(), true)
+        } else {
+            with_feedback(title, false)
+        };
         let now = Sent {
             heavy: motor_byte(heavy),
             light: motor_byte(light),
             audio: speaker::audio(self.sent.map_or(speaker::Audio::Untouched, |s| s.audio), false),
-            title: with_feedback(settings.title(*lock(&TITLE)), super::Feedback::current().enabled()),
+            title,
             haptics: settings.haptics && haptics::playing(),
         };
         if self.sent == Some(now) {

@@ -35,7 +35,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, DUALSENSE_RECOMMENDED, Kind, Page, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of,
+};
 
 #[cfg(test)]
 pub(crate) use menu::first_binding_row;
@@ -148,6 +150,16 @@ impl Opt {
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
+
+    /// The choice index of this DualSense option's recommended value.
+    fn recommended(&self) -> Option<usize> {
+        if self.def.page != Page::Dualsense {
+            return None;
+        }
+        let (_, text) = DUALSENSE_RECOMMENDED.iter().find(|(key, _)| *key == self.def.key)?;
+        parse(self.def, text).flatten()
+    }
+
 }
 
 struct State {
@@ -339,6 +351,21 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => parse_panel_scale_env(&text, 75, 200),
         },
         Target::HdrPaperWhite => larp_gpu::hdr::parse_paper_white(&text).map(f64::from),
+        Target::DualSense { .. } => {
+            let t = text.trim();
+            s.choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value)
+                .or_else(|| {
+                    t.parse::<f64>().ok().and_then(|n| {
+                        s.choices
+                            .iter()
+                            .find(|c| (c.value - n).abs() < 1e-4)
+                            .map(|c| c.value)
+                    })
+                })
+        }
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -417,6 +444,9 @@ fn ours(def: &Setting, value: Option<f64>) {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
+        Target::DualSense { env, .. } => {
+            crate::modules::gameinput::dualsense::apply_live(env, value);
+        }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -453,6 +483,7 @@ fn ours_status(def: &Setting) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
+        Target::DualSense { .. } => String::new(),
         Target::StickSensitivity(_) | Target::StickCurve(_) => {
             if crate::mouselook::pad_screens_supported() {
                 String::new()
@@ -507,21 +538,34 @@ fn save(path: &Path, previous: Option<&str>, text: &str) -> std::io::Result<()> 
 
 /// A launcher edit or a temporary sharing violation at startup can make the
 /// in-memory file stale. Apply only the F10 choice to the latest readable text.
-fn save_choice(
+/// Writes several choices (for a preset) in one read-check-rename, keeping the
+/// file's comments and untouched lines. Changes after the first are applied to
+/// the same parsed copy, so either every key is written or none is.
+fn save_choices(
     path: &Path,
     file: &mut file::File,
-    def: &Setting,
-    value: &str,
+    choices: &[(&Setting, &str)],
 ) -> std::io::Result<()> {
     let previous = read_settings(path)?;
     let mut pending = match &previous {
         Some(text) => file::File::parse(text),
         None => file::File::parse(&file.text()),
     };
-    pending.set(def.key, value, def.page);
+    for &(def, value) in choices {
+        pending.set(def.key, value, def.page);
+    }
     save(path, previous.as_deref(), &pending.text())?;
     *file = pending;
     Ok(())
+}
+
+fn save_choice(
+    path: &Path,
+    file: &mut file::File,
+    def: &Setting,
+    value: &str,
+) -> std::io::Result<()> {
+    save_choices(path, file, &[(def, value)])
 }
 
 /// Offline translation needs the same screen effects as gameplay before
@@ -896,7 +940,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
-            | Target::PerfAlerts => None,
+            | Target::PerfAlerts
+            | Target::DualSense { .. } => None,
         }
     }
 }
@@ -942,7 +987,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RainFix
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
-            | Target::PerfAlerts => {}
+            | Target::PerfAlerts
+            | Target::DualSense { .. } => {}
         }
     }
 }
