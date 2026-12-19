@@ -160,6 +160,8 @@ Extra PC keys include **H** for headlights, **G** for quick throw or detonation,
 
 Keep your current controller scheme. With the default keyboard bindings, use **Shift** to run, **Space** to jump or use the handbrake, **Ctrl** to crouch or lean, **N** for the horn, and **Enter** to confirm menus. For automatic repeated taps, bind **Shift** to **Auto-sprint** under **F10 → Key bindings** and choose **Tap** under **F10 → Controls → Sprint input**. To mute controller feedback, set **Vibration & Haptics Strength** to **0** in the game's controller settings.
 
+**Shared primary attack (optional)** — Keep `RT = Mouse1` and add Mouse1 to the reload/melee binding, for example `B = R, Mouse1` with automatic pad layout routing (or `X = R, Mouse1` for literal Standard bindings). On foot, Mouse1 uses the shared melee button only when the local player is known to be unarmed; otherwise it uses the normal Fire / Attack input. R remains an independent reload key. Other contexts and non-shared bindings are unchanged. This weapon-state check is limited to the supported retail 1.0.2.1 build.
+
 **Partial trigger pressure** — For a minigame that needs a steady trigger, hold **U** for LT or **O** for RT. Each starts at 50%. For a single-trigger prompt, a vehicle interaction, or a minigame that doesn't detect these keys, hold **Alt** as well (the default **RightStickMouse** modifier).
 
 | Hold | Decrease | Increase |
