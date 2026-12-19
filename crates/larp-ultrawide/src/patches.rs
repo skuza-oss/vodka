@@ -290,10 +290,16 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
         // can exceed the old 2 MiB allowance (5440x1440 takes 64.5 MiB, #940).
         // When growing the block, cover the UI pair too, using the same tile
         // and block boundaries as the hosted backbuffer_budget_for.
+        // VODKA's UI layout (larp-hle settings) turns the UI plane on at every
+        // output but 4K, and its two buffers come from this block on Series X
+        // too: grow it there even when the output pair alone fits (3440x1440
+        // hit the int3 at +0x56a2afd with 94 MB here, #299). An unhosted run
+        // owns this block; VODKA's budget patch then leaves it alone.
+        let ui_plane_on = (rx, ry) != (3840, 2160);
         let pair = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 2 * 0x10000;
         let output = pair(rx, ry);
         let old = (u64::from(rx) * u64::from(ry) * 8 + 0x200000).next_multiple_of(0x10000);
-        let mut pool_x = if old.max(output) > 0x4000000 {
+        let mut pool_x = if ui_plane_on || old.max(output) > 0x4000000 {
             let combined = (output + pair(uw, uh)).next_multiple_of(0x200000);
             u32::try_from(combined.max(old).max(0x5200000)).ok()?
         } else {
@@ -1481,22 +1487,50 @@ mod output_tests {
 
 #[cfg(test)]
 mod pool_tests {
-    fn pool_after(cur: &str) -> Option<Vec<u8>> {
+    fn pool_at(res: (u32, u32), ui: (u32, u32), cur: &str) -> Option<Vec<u8>> {
         let cur = super::hex(cur);
         let read = |at: usize, n: usize| Some(if at == 0x247ad45 { cur.clone() } else { vec![0; n] });
-        let p = super::resolution((2560, 1080), (5120, 2160), None, false, &read)?;
+        let p = super::resolution(res, ui, None, false, &read)?;
         p.into_iter().find(|x| x.0 == 0x247ad45).map(|x| x.2)
+    }
+
+    fn pool_after(cur: &str) -> Option<Vec<u8>> {
+        pool_at((2560, 1080), (5120, 2160), cur)
+    }
+
+    fn pools(new: &[u8]) -> (u32, u32) {
+        (u32::from_le_bytes(new[1..5].try_into().unwrap()), u32::from_le_bytes(new[6..10].try_into().unwrap()))
     }
 
     #[test]
     fn a_fork_sized_pool_is_kept_not_shrunk() {
         // Dar***'s Series X 1440 image: ecx = 94 MB, which also holds the UI plane. Both grow to fit 2560x1080
         // with its 5120x2160 UI (two buffers each, 12 bytes/px: about 168 MB), never below what was there.
-        let new = pool_after("b800002005b90000e005").unwrap();
-        let (s, x) = (u32::from_le_bytes(new[1..5].try_into().unwrap()), u32::from_le_bytes(new[6..10].try_into().unwrap()));
+        let (s, x) = pools(&pool_after("b800002005b90000e005").unwrap());
         assert!(s > 0x5e00000 && x == s, "{s:#x} {x:#x}");
-        // Stock Series X (64 MB, UI plane elsewhere) stays as it was.
-        assert_eq!(pool_after("b800002005b900000004").unwrap()[6..], 0x4000000u32.to_le_bytes());
+    }
+
+    #[test]
+    fn stock_series_x_pool_holds_the_ui_plane_unless_4k() {
+        // #299: VODKA's UI layout keeps the UI plane on at every output but 4K, so a stock Series X pool (64 MB) grows
+        // to the output pair plus the UI pair: what VODKA's hosted budget gives the same output and UI (apps/larp
+        // hooks' backbuffer_budget_for; 94 MB at 2560x1440, as in Dar***'s fork), not Series S's 12 bytes/px.
+        let stock = "b800002005b900000004";
+        for (res, ui, expected) in [
+            ((2560, 1080), (5120, 2160), 0x06C0_0000),
+            ((2560, 1440), (3840, 2160), 0x05E0_0000),
+            ((3440, 1440), (5160, 2160), 0x0800_0000),
+            ((3440, 1440), (6450, 2700), 0x0B60_0000),
+        ] {
+            let (s, x) = pools(&pool_at(res, ui, stock).unwrap());
+            assert_eq!(x, expected, "{res:?} with a {ui:?} UI: {s:#x} {x:#x}");
+            let tiles = |(w, h): (u32, u32)| w.div_ceil(128) * h.div_ceil(128);
+            assert!(x >= 2 * (tiles(res) + tiles(ui)) * 0x10000 && x < s, "{res:?}");
+        }
+        // At 4K the UI plane is off, but 8 bytes/px plus 2 MB (65 MB) already grows the block, to the combined size
+        // VODKA's hosted budget gives a 4K target.
+        let (_, x) = pools(&pool_at((3840, 2160), (3840, 2160), stock).unwrap());
+        assert_eq!(x, 0x0800_0000);
     }
 
     #[test]
