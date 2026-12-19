@@ -604,6 +604,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         pool_free_mb = ?pool_free_mb,
         pool_order = "medium,targets,4KiB,large,huge",
         card_mb = mb(f.used),
+        unattributed_card_mb = a.unattributed_card_mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
         budget_samples = interval.samples,
