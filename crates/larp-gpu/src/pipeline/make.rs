@@ -3271,13 +3271,89 @@ fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
+// A single Windows processor group has at most 64 logical processors.
+// Reject incomplete topology (including restricted parallelism).
+#[cfg(all(windows, target_pointer_width = "64"))]
+fn physical_cores(logical: usize) -> Option<usize> {
+    use windows_sys::Win32::System::SystemInformation::{GetLogicalProcessorInformationEx, RelationProcessorCore};
+
+    let mut records = [[0u64; 6]; 64];
+    let mut bytes = std::mem::size_of_val(&records) as u32;
+    // SAFETY: the aligned output buffer covers the supplied byte count.
+    let ok = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, records.as_mut_ptr().cast(), &mut bytes) };
+    if ok == 0 || bytes == 0 || bytes % 48 != 0 {
+        return None;
+    }
+    let count = bytes as usize / 48;
+    let mut seen = 0u64;
+    for row in records.get(..count)? {
+        // SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX with one GROUP_AFFINITY.
+        let mask = row[4];
+        if row[0] != 48u64 << 32 || row[3] >> 48 != 1 || row[5] as u16 != 0 || mask == 0 || seen & mask != 0 {
+            return None;
+        }
+        seen |= mask;
+    }
+    (seen.count_ones() as usize == logical).then_some(count)
+}
+
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+fn physical_cores(_: usize) -> Option<usize> {
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerPolicy {
+    /// Default sizing, optionally capped by the host policy.
+    Capped(Option<usize>),
+    /// One worker per logical processor (`HostPolicy::balanced_pipeline_workers`).
+    Balanced,
+}
+
+impl From<Option<usize>> for WorkerPolicy {
+    fn from(cap: Option<usize>) -> Self {
+        Self::Capped(cap)
+    }
+}
+
+/// Balanced sizing needs the host policy and a known CPU topology; otherwise
+/// the host policy's cap applies (eight jobs on other AMD GPUs, larp #208).
+fn automatic_workers(cap: Option<usize>, balanced: bool, topology_known: bool) -> WorkerPolicy {
+    if balanced && topology_known {
+        WorkerPolicy::Balanced
+    } else {
+        WorkerPolicy::Capped(cap)
+    }
+}
+
 // AMD's driver compiler can crash with more than eight jobs in flight
 // (larp #208). Keep explicit overrides and the lower memory caps.
-fn worker_limits(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, cap: Option<usize>) -> (usize, usize) {
+fn worker_limits(
+    logical: usize,
+    ram_gib: Option<u64>,
+    asked: Option<usize>,
+    policy: impl Into<WorkerPolicy>,
+) -> (usize, usize) {
     if let Some(n) = asked {
         return (n, n);
     }
-    let cap = cap.unwrap_or(usize::MAX);
+    let cap = match policy.into() {
+        WorkerPolicy::Capped(cap) => cap.unwrap_or(usize::MAX),
+        WorkerPolicy::Balanced => {
+            // One worker per logical processor, SMT included. On an RX 7800 XT
+            // with a 12C/24T CPU and 64 GB, cold compiles measured 5.4/s at 8
+            // workers, 6.1/s at 12, 7.1/s at 18 and 8.0/s at 24, with no device
+            // removal and the same peak RAM at 18 and 24 (#2089).
+            // Keep the small-memory tiers; above 32 GiB, fit_to_free_ram
+            // still caps the count by the RAM that is actually free.
+            let memory = match ram_gib {
+                Some(gib) if gib > 32 => 24,
+                _ => memory_cap(ram_gib),
+            };
+            let n = logical.min(memory).max(1);
+            return (n, n);
+        }
+    };
     (default_workers_for(logical, ram_gib).min(cap), hold_workers_for(logical, ram_gib).min(cap))
 }
 
@@ -3311,12 +3387,12 @@ fn worker_plan(
     logical: usize,
     ram_gib: Option<u64>,
     asked: Option<usize>,
-    cap: Option<usize>,
+    policy: impl Into<WorkerPolicy>,
     avail_phys: Option<u64>,
     in_world: Option<usize>,
     recover: bool,
 ) -> WorkerPlan {
-    let limits = worker_limits(logical, ram_gib, asked, cap);
+    let limits = worker_limits(logical, ram_gib, asked, policy);
     let (steady, initial) = if asked.is_some() { limits } else { fit_to_free_ram(limits, avail_phys) };
     WorkerPlan {
         // Never let reserve threads raise the retirement threshold.
@@ -3328,6 +3404,8 @@ fn worker_plan(
 
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
+/// Without an override, hosts with `balanced_pipeline_workers` (known RDNA 3
+/// GPUs) use one worker per logical processor where the CPU topology is known.
 /// Also returns the most workers a warm start may run ([`warm_ceiling`]).
 fn worker_count() -> (WorkerPlan, Option<usize>) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -3350,13 +3428,27 @@ fn worker_count() -> (WorkerPlan, Option<usize>) {
     let recover = startup_active()
         && std::env::var_os("LARP_PIPELINE_RECOVERY").is_some_and(|v| v == "1")
         && !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).reserves_retired;
-    let cap = crate::vendor::policy().pipeline_worker_cap;
-    let plan = worker_plan(logical, ram_gib, asked, cap, avail_phys, in_world, recover);
+    let host = crate::vendor::policy();
+    let policy = if asked.is_some() {
+        WorkerPolicy::Capped(None)
+    } else {
+        automatic_workers(
+            host.pipeline_worker_cap,
+            host.balanced_pipeline_workers,
+            physical_cores(logical).is_some(),
+        )
+    };
+    let plan = worker_plan(logical, ram_gib, asked, policy, avail_phys, in_world, recover);
     tracing::info!(
         workers = plan.steady, while_held = plan.initial, logical,
         ram_gib = ?ram_gib, avail_phys_mb = ?avail_phys.map(|b| b >> 20),
         "host pipeline workers: started"
     );
+    // Balanced sizing lifts the host's cap, so it does not hold back the warm start either.
+    let cap = match policy {
+        WorkerPolicy::Capped(cap) => cap,
+        WorkerPolicy::Balanced => None,
+    };
     (plan, warm_ceiling(logical, asked, cap, recover))
 }
 
@@ -4915,6 +5007,36 @@ mod tests {
         assert!(queue.compiling.is_empty());
     }
 
+
+    #[test]
+    fn automatic_pipeline_workers_use_topology_without_an_override() {
+        let limits = |cap, balanced, known| {
+            worker_limits(24, Some(63), None, automatic_workers(cap, balanced, known))
+        };
+        assert_eq!(limits(Some(8), true, true), (24, 24));
+        assert_eq!(limits(Some(8), true, false), (8, 8));
+        assert_eq!(limits(Some(8), false, true), (8, 8));
+        // Hosts without the balanced policy keep the default sizing whatever the topology.
+        for known in [true, false] {
+            assert_eq!(automatic_workers(None, false, known), WorkerPolicy::Capped(None));
+        }
+        assert_eq!(limits(None, false, true), worker_limits(24, Some(63), None, None));
+        assert_eq!(limits(None, false, false), (16, 16));
+    }
+
+    #[test]
+    fn balanced_workers_respect_cpu_and_memory_limits() {
+        let limits = |cpu, ram| worker_limits(cpu, Some(ram), None, WorkerPolicy::Balanced);
+        assert_eq!(limits(1, 63), (1, 1));
+        assert_eq!(limits(12, 63), (12, 12));
+        assert_eq!(limits(24, 63), (24, 24));
+        assert_eq!(limits(24, 31), (8, 8));
+        assert_eq!(limits(16, 24), (6, 6));
+        assert_eq!(limits(64, 127), (24, 24));
+        // Low free RAM still limits the running count.
+        let plan = worker_plan(24, Some(63), None, WorkerPolicy::Balanced, Some(6 * GIB), Some(3), true);
+        assert_eq!(plan, WorkerPlan { steady: 3, initial: 4, spawn: 24 });
+    }
 
     #[test]
     fn worker_counts_fit_the_free_ram_at_the_start() {

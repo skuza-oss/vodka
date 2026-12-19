@@ -168,6 +168,9 @@ pub(crate) struct HostPolicy {
     glass_setting: &'static str,
     pub compiler_guard: bool,
     pub pipeline_worker_cap: Option<usize>,
+    // Known RDNA 3: one pipeline worker per logical processor when the CPU
+    // topology is known, instead of the eight-job cap (#2089).
+    pub balanced_pipeline_workers: bool,
     pub probe_large_heap: bool,
     pub radeon_descriptor_holds: bool,
     pub cbv_stride_word: bool,
@@ -237,6 +240,7 @@ impl HostPolicy {
             compiler_guard: cfg!(all(windows, target_env = "msvc", target_arch = "x86_64"))
                 && compiler_guard(amd, wine, setting("LARP_COMPILER_GUARD").as_deref()),
             pipeline_worker_cap: amd.then_some(8),
+            balanced_pipeline_workers: family == GpuFamily::Rdna3,
             probe_large_heap: probe_large_heap(wine, amd, setting("LARP_UNCAPPED_VIEWS").as_deref()),
             radeon_descriptor_holds: amd,
             cbv_stride_word: amd,
@@ -325,7 +329,8 @@ impl HostPolicy {
             vendor_id = format_args!("{:#06x}", self.vendor.id()),
             device = format_args!("{:#06x}", self.device_id),
             driver = driver.as_deref(), quirks = %active.join(","),
-            worker_cap = self.pipeline_worker_cap, LARP_AMD_GLASS_PREPASS = self.glass_setting,
+            worker_cap = self.pipeline_worker_cap, balanced_workers = self.balanced_pipeline_workers,
+            LARP_AMD_GLASS_PREPASS = self.glass_setting,
             kills_go_on = emit::kills_go_on_key().as_deref().unwrap_or("off"),
             shader_opt = emit::shader_opt(), float_bits = emit::host_float_bits(),
             "host device: vendor policy"
@@ -813,6 +818,8 @@ mod tests {
                 let p = defaults(pci, id, wine);
                 assert_eq!(p.skip_amd_glass_prepass, skip);
                 assert_eq!(p.pipeline_worker_cap, amd.then_some(8));
+                // Only known RDNA 3 GPUs (0x744c here) size workers by topology.
+                assert_eq!(p.balanced_pipeline_workers, pci == AMD && id == 0x744c);
                 assert_eq!(
                     p.compiler_guard,
                     amd && !wine && cfg!(all(windows, target_env = "msvc", target_arch = "x86_64"))
