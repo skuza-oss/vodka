@@ -21,6 +21,8 @@ struct Card {
     vendor: Option<u32>,
     vram: Option<usize>,
     kind: Kind,
+    pci: String,
+    slot: String,
 }
 
 fn card_kind(device: &Path, vendor: Option<u32>, slot: &str) -> Kind {
@@ -96,7 +98,21 @@ fn primary(cards: &[Card]) -> Option<usize> {
     (vrams.iter().filter(|&&v| v == max).count() == 1).then_some(candidates[index])
 }
 
+/// What the launcher picked when several cards are present, in the forms the
+/// Mesa environment uses to steer a process to it.
+pub(super) struct Selector {
+    /// The PCI slot, `0000:03:00.0`, for `DRI_PRIME=pci-…`.
+    pub(super) slot: String,
+    /// `vendor:device` in lower case, for `MESA_VK_DEVICE_SELECT`.
+    pub(super) vendor_device: String,
+}
+
+#[cfg(test)]
 fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
+    describe_cards(hardware, root, nvidia).0
+}
+
+fn describe_cards(hardware: &mut Hardware, root: &Path, nvidia: &str) -> (usize, Option<Selector>) {
     if let Ok(os) = fs::read_to_string(root.join("etc/os-release"))
         && let Some(name) = os
             .lines()
@@ -105,7 +121,7 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
         hardware.os = name.trim_matches('"').to_owned();
     }
     let Ok(entries) = fs::read_dir(root.join("sys/class/drm")) else {
-        return 0;
+        return (0, None);
     };
     let mut cards = Vec::new();
     for entry in entries.flatten() {
@@ -179,12 +195,22 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
             label,
             vendor: vendor_id,
             vram,
+            pci: format!("{vendor}:{id}").to_ascii_lowercase(),
+            slot: slot.to_owned(),
         });
     }
     let count = cards.len();
-    match primary(&cards) {
+    let pick = primary(&cards);
+    let mut selector = None;
+    match pick {
         Some(index) => {
             let card = &cards[index];
+            if count > 1 && !card.slot.is_empty() {
+                selector = Some(Selector {
+                    slot: card.slot.clone(),
+                    vendor_device: card.pci.clone(),
+                });
+            }
             hardware.arch = crate::hardware::architecture(Some(&card.label));
             hardware.vendor_id = card.vendor;
             hardware.vram_bytes = card.vram;
@@ -217,7 +243,7 @@ fn describe(hardware: &mut Hardware, root: &Path, nvidia: &str) -> usize {
             }
         }
     }
-    count
+    (count, selector)
 }
 
 #[cfg(test)]
@@ -302,6 +328,23 @@ fn hybrid_amdgpu_prefers_the_discrete_card_even_with_a_larger_apu_carve_out() {
         hw.additional_adapters[0].driver_version.as_deref(),
         Some("card0 kernel amdgpu 6.12.0")
     );
+}
+
+#[test]
+fn a_picked_card_among_several_yields_a_device_selector() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    const GIB: usize = 1024 * 1024 * 1024;
+    amdgpu(root, "card0", "13C0", "0000:7c:00.0", Some(24 * GIB), true);
+    amdgpu(root, "card1", "7550", "0000:03:00.0", Some(16 * GIB), false);
+    let fan = root.join("sys/class/drm/card1/device/hwmon/hwmon0/fan1_input");
+    fs::write(fan, "1200\n").unwrap();
+    let mut hw = empty();
+    let (count, selector) = describe_cards(&mut hw, root, "");
+    assert_eq!(count, 2);
+    let selector = selector.expect("a unique discrete card is steered to");
+    assert_eq!(selector.slot, "0000:03:00.0");
+    assert_eq!(selector.vendor_device, "1002:7550");
 }
 
 #[test]
@@ -397,7 +440,13 @@ fn several_discrete_cards_without_a_unique_memory_leader_are_all_listed() {
 }
 
 #[cfg(target_os = "linux")]
-fn probe() -> (Hardware, usize) {
+pub(super) struct Probe {
+    pub(super) hardware: Hardware,
+    pub(super) count: usize,
+    pub(super) selector: Option<Selector>,
+}
+
+fn probe() -> Probe {
     let mut hardware = Hardware {
         arch: "unknown".into(),
         driver: None,
@@ -437,23 +486,23 @@ fn probe() -> (Hardware, usize) {
             }
         }
     }
-    let count = describe(&mut hardware, root, &nvidia);
+    let (count, selector) = describe_cards(&mut hardware, root, &nvidia);
     if let Ok(kernel) = fs::read_to_string("/proc/sys/kernel/osrelease") {
         hardware
             .os
             .push_str(&format!(" (kernel {})", kernel.trim()));
     }
-    (hardware, count)
+    Probe { hardware, count, selector }
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn cached() -> &'static (Hardware, usize) {
-    static CACHE: std::sync::OnceLock<(Hardware, usize)> = std::sync::OnceLock::new();
+pub(super) fn cached() -> &'static Probe {
+    static CACHE: std::sync::OnceLock<Probe> = std::sync::OnceLock::new();
     CACHE.get_or_init(probe)
 }
 #[cfg(target_os = "linux")]
 pub fn detect() -> Hardware {
-    cached().0.clone()
+    cached().hardware.clone()
 }
 
 #[test]

@@ -50,7 +50,8 @@ fn memory(cache: &Path) -> Check {
 }
 
 pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let (hw, count) = super::hardware::cached();
+    let probe = super::hardware::cached();
+    let (hw, count) = (&probe.hardware, probe.count);
     let mut adapters = hw.gpu.clone().unwrap_or_else(|| "unknown".to_owned());
     if !hw.additional_adapters.is_empty() {
         let rest: Vec<&str> = hw
