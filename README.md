@@ -37,6 +37,8 @@ If a PlayStation controller does not respond, install **SDL3** under **System â†
 
 If the mouse pointer stays visible while you use a controller, try setting `LARP_HIDE_PAD_CURSOR=1`. You can also edit `bindings.ini` during play. The game reloads saved changes automatically.
 
+Gym workouts press and release the mouse-button triggers instantly by default. To get the earlier gradual feel, where a held click raises the weight smoothly and a release lowers it slowly, set `WorkoutTriggers = soft` in `bindings.ini`. `WorkoutTriggers = instant` restores the default.
+
 ### GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe`. The redesigned single-window launcher opens with H5 branding and the Dawn startup splash.
