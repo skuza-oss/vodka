@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Report presenter lock waits, command submission and swap chain calls separately in frame generation hitch diagnostics.
+
 ## 0.8.1 - Launcher startup crash fix with mod proxies and native Ultrawide Auto resolution
 
 **Upgrade from v0.8.0.** Keep your shader cache. Zero shader or runtime changes (all 25,904 verified programs and existing driver pipelines stay 100% warm).

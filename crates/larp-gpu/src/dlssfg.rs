@@ -90,7 +90,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, IDXGISwapChain3};
 use windows::core::Interface;
 
-use crate::host::{Host, HostList, transition};
+use crate::host::{
+    HITCH_FG_LOCK, HITCH_FG_PRESENT, HITCH_FG_SUBMIT, Host, HostList, time_hitch, transition,
+};
 use crate::object::This;
 
 mod live;
@@ -1545,7 +1547,10 @@ impl Presenting {
         let Some(next) = next_signal(self.sent) else {
             crate::host::fail(format_args!("{:?} signal exhausted at {}", self.owner, self.sent));
         };
-        if let Err(error) = host.run_own(&own.list, &self.fence, next) {
+        let submitted = time_hitch(HITCH_FG_SUBMIT, || {
+            host.run_own(&own.list, &self.fence, next)
+        });
+        if let Err(error) = submitted {
             crate::host::fail_hr(error.code(), format_args!("frame generation: a submitted list could not be tracked ({error})"));
         }
         self.sent = next;
@@ -1625,6 +1630,10 @@ impl Presenting {
         let hr = unsafe { self.swap_chain.Present(sync_interval, flags) };
         let returned = Instant::now();
         crate::reflex::present_call_end(reflex_frame);
+        crate::host::note_hitch_us(
+            HITCH_FG_PRESENT,
+            returned.duration_since(entered).as_micros() as u64,
+        );
         crate::host::presented(hr);
         ATTEMPTS.fetch_add(1, Relaxed);
         if hr.0 == 0 && matches!(shown, Shown::Generated(_)) {
@@ -1975,14 +1984,14 @@ pub(crate) fn present(
         streamline_off();
     }
     if next != Some(Generator::Fsr) {
-        let mut fsr = held(&PRESENTING);
+        let mut fsr = time_hitch(HITCH_FG_LOCK, || held(&PRESENTING));
         if running() == Some(Generator::Fsr) {
             switch(&mut fsr, host, swap_chain, (window, format), (Generator::Fsr, 0));
         }
         drop_finished(&mut fsr);
     }
     if next != Some(Generator::Dlss)
-        && let Some(side) = held(&SL_SIDE).as_mut()
+        && let Some(side) = time_hitch(HITCH_FG_LOCK, || held(&SL_SIDE)).as_mut()
         && (!side.retiring.is_empty() || side.pictures.is_some() || side.stretched.is_some() || side.warp_field.is_some())
         && side.reap() >= side.sent
     {
@@ -1995,7 +2004,7 @@ pub(crate) fn present(
     if target.0 == Generator::Dlss {
         return streamline_frame(host, swap_chain, shown, over, size, window, format, plain, target.1);
     }
-    let mut presenting = held(&PRESENTING);
+    let mut presenting = time_hitch(HITCH_FG_LOCK, || held(&PRESENTING));
     tracing::trace!(?arrival, acquired = ?Instant::now(), "FSR title presenter lock");
     let _zone = larp_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
@@ -2391,7 +2400,7 @@ fn streamline_frame(
     let inputs = take_submitted();
     let frame = crate::reflex::presenting_frame();
     let mut earlier = held(&SL_EARLIER);
-    let mut side = held(&SL_SIDE);
+    let mut side = time_hitch(HITCH_FG_LOCK, || held(&SL_SIDE));
     if let Some(p) = side.as_mut() {
         p.reap();
     }
