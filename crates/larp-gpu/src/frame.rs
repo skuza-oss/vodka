@@ -132,9 +132,24 @@ pub fn restore_title_fps(fps: Option<u32>) {
     clock().apply(None, fps, current());
 }
 
+// LARP_MAX_FPS=28 caps rendered frames before frame generation. A slower
+// title interval still wins. Read once, including when the option is absent.
+fn capped_interval(requested: Duration) -> Duration {
+    static MIN_INTERVAL: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    requested.max(*MIN_INTERVAL.get_or_init(|| {
+        let value = std::env::var("LARP_MAX_FPS").unwrap_or_default();
+        fps_interval(&value).unwrap_or_default()
+    }))
+}
+
+fn fps_interval(value: &str) -> Option<Duration> {
+    let fps = value.trim().parse::<u32>().ok()?;
+    (1..=1000).contains(&fps).then(|| Duration::from_nanos(1_000_000_000u64.div_ceil(u64::from(fps))))
+}
+
 impl FrameClock {
     fn timer_at(&mut self, now: Instant) -> &mut Timer {
-        self.timer.get_or_insert_with(|| Timer::new(now, SIXTIETH, 0))
+        self.timer.get_or_insert_with(|| Timer::new(now, capped_interval(SIXTIETH), 0))
     }
 
     fn apply(&mut self, configured: Option<u32>, title: Option<u32>, frame: u64) {
@@ -143,7 +158,7 @@ impl FrameClock {
             self.live = None;
             return;
         };
-        let interval = interval_of(fps);
+        let interval = capped_interval(interval_of(fps));
         // The title reads the previous value just before committing the
         // changed settings block. Absorb stale requests for four frames (#219).
         let stale = self.timer.as_ref().map(|clock| clock.interval);
@@ -159,7 +174,7 @@ impl FrameClock {
     }
 
     fn apply_title_interval(&mut self, asked_us: u32, frame: u64) -> Duration {
-        let interval = self.effective_interval_us(asked_us, frame);
+        let interval = capped_interval(self.effective_interval_us(asked_us, frame));
         if self.timer.as_ref().is_none_or(|clock| clock.interval != interval) {
             self.restart(interval);
         }
@@ -449,6 +464,16 @@ mod tests {
     use super::*;
 
     const PACED: Pacing = Pacing { replay: false, rebase: true, catch_up: false };
+
+    #[test]
+    fn custom_fps_is_a_ceiling() {
+        let cap = fps_interval(" 28 ").unwrap();
+        assert_eq!(SIXTIETH.max(cap), Duration::from_nanos(35_714_286));
+        assert_eq!(Duration::from_millis(50).max(cap), Duration::from_millis(50));
+        for value in ["", "0", "-1", "abc", "1001"] {
+            assert_eq!(fps_interval(value), None);
+        }
+    }
 
     #[test]
     fn deadlines_survive_preemption_and_coarse_overshoot() {
