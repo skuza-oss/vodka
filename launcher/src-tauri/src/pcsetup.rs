@@ -569,7 +569,7 @@ pub(crate) fn check_game_executable(exe: &Path) -> Check {
     }
     let missing: Vec<&str> = GAME_FILES
         .iter()
-        .filter(|(p, _)| !game_dir.join(p).is_file())
+        .filter(|(p, _)| !game_dir.join(p).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
         .map(|(_, l)| *l)
         .collect();
     if missing.is_empty() {
@@ -584,7 +584,7 @@ pub(crate) fn check_game_executable(exe: &Path) -> Check {
             "gamefiles",
             title,
             Status::Bad,
-            format!("Missing: {}. Re-copy your game dump.", missing.join(", ")),
+            format!("Missing or empty: {}. Re-copy your game dump.", missing.join(", ")),
         )
     }
 }
@@ -1168,5 +1168,15 @@ mod shared_tests {
         let missing = check_game_files(temp.path());
         assert_eq!(missing.status, Status::Bad);
         assert!(missing.detail.contains(GAME_FILES[0].1));
+        fs::write(temp.path().join(GAME_FILES[0].0), b"fixture").unwrap();
+
+        for (relative, label) in GAME_FILES {
+            let path = temp.path().join(relative);
+            fs::write(&path, b"").unwrap();
+            let empty = check_game_files(temp.path());
+            assert_eq!(empty.status, Status::Bad);
+            assert!(empty.detail.contains(*label));
+            fs::write(path, b"fixture").unwrap();
+        }
     }
 }
