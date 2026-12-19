@@ -289,6 +289,7 @@ fn every_setter_moves_settings_and_generation() {
     change!(emit::set_host_rdna2(true));
     change!(emit::set_host_rx_9000(0x1002, 0x7550));
     change!(emit::set_host_nvidia(true));
+    change!(emit::set_host_inline_rt(false));
     change!(emit::set_view_heap_limit(999999));
     change!(emit::set_view_title_limit(606782));
     change!(emit::set_translator_facts(emit::TranslatorFacts {
@@ -624,6 +625,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "tls", "LIVE_QUADS", ThreadScope),
     ("emit/lower.rs", "module", "HOST_MAX_WAVE", Setting("max_wave")),
     ("emit/lower.rs", "module", "HOST_NVIDIA", Setting("nvidia")),
+    ("emit/lower.rs", "module", "HOST_INLINE_RT", Setting("inline_rt")),
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),
     ("emit/lower.rs", "host_float_bits", "ASKED", EnvCache("LARP_HOST_FLOAT")),
@@ -839,6 +841,7 @@ fn globals_are_registered() {
     let mut registered = GLOBALS.to_vec();
     let mut setters = vec![
         "set_host_nvidia",
+        "set_host_inline_rt",
         "set_host_amd",
         "set_host_rdna2",
         "set_host_max_wave",

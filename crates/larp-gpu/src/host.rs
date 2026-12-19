@@ -3103,6 +3103,9 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
             crate::aftermath::initialize(&device);
         }
         // Keep preparation and warmup at driver defaults. See apply_background_mode.
+        // Inline ray queries (DXR tier 1.1), or every ray of the title's walks misses
+        // (`crate::rt::inline_rt`): known before any program is translated.
+        larp_shader::emit::set_host_inline_rt(crate::rt::inline_rt(&device));
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
