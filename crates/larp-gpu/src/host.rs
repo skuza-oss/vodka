@@ -18871,7 +18871,9 @@ impl Host {
         crate::sharpen::trim_disabled();
         crate::framewarp::trim_disabled();
         let dlssfg_t0 = std::time::Instant::now();
-        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now);
+        // Use the same panel visibility for DLSS-G input selection and the final composite.
+        let panel = crate::overlay::shown();
+        let dlssfg_presented = !xefg && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now, panel);
         note_hitch_us(HITCH_DLSSFG, dlssfg_t0.elapsed().as_micros() as u64);
         if dlssfg_presented {
             p.meter.frame(p.hwnd);
@@ -18988,7 +18990,7 @@ impl Host {
                 .flatten();
             // This presenter always submits the list below before another
             // present can use the panel. Frame generation can still cancel.
-            let overlay = if crate::overlay::shown() {
+            let overlay = if panel {
                 if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
