@@ -383,6 +383,22 @@ struct Pad {
     raw: Raw,
     /// The speeds being held, and when they were last sent.
     rumble: Option<(Motors, Instant)>,
+    feedback: FeedbackLog,
+}
+
+/// Report the first acceptance and refusal separately for starts and stops.
+/// Each connection gets fresh state, even when SDL reuses a slot.
+#[derive(Default)]
+struct FeedbackLog {
+    starts: [bool; 2],
+    stops: [bool; 2],
+}
+
+impl FeedbackLog {
+    fn first(&mut self, stop: bool, accepted: bool) -> bool {
+        let seen = if stop { &mut self.stops } else { &mut self.starts };
+        !std::mem::replace(&mut seen[usize::from(accepted)], true)
+    }
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -453,8 +469,6 @@ struct Thread<'a> {
     changes: [u32; PADS],
     /// Pads SDL did not open, not tried again while it lists them.
     refused: Vec<u32>,
-    /// SDL refused a rumble (said once).
-    rumble_refused: bool,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -473,7 +487,6 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         pads: [const { None }; PADS],
         changes: [0; PADS],
         refused: Vec::new(),
-        rumble_refused: false,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -546,6 +559,7 @@ impl Thread<'_> {
                 name,
                 raw,
                 rumble: None,
+                feedback: FeedbackLog::default(),
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             lock(&self.shared.pads)[slot] = Some(Snapshot {
@@ -616,13 +630,17 @@ impl Thread<'_> {
                     if stop { 0 } else { RUMBLE_HOLD_MS },
                 )
             };
-            if !sent && !self.rumble_refused {
-                self.rumble_refused = true;
-                tracing::warn!(
-                    slot,
-                    "host pads: SDL refused a rumble, the pad stays still: {}",
-                    self.api.error()
-                );
+            if pad.feedback.first(stop, sent) {
+                if sent {
+                    tracing::info!(slot, stop, "host pads: SDL accepted a rumble request");
+                } else {
+                    tracing::warn!(
+                        slot,
+                        stop,
+                        "host pads: SDL refused a rumble request: {}",
+                        self.api.error()
+                    );
+                }
             }
             pad.rumble = (!stop).then(|| (request, Instant::now()));
         }
@@ -655,6 +673,20 @@ fn pump() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rumble_reports_each_result_once_per_connection_and_command() {
+        let mut first = FeedbackLog::default();
+        for stop in [false, true] {
+            for accepted in [false, true] {
+                assert!(first.first(stop, accepted));
+                assert!(!first.first(stop, accepted));
+            }
+        }
+        let mut second = FeedbackLog::default();
+        assert!(second.first(false, false));
+        assert!(!first.first(false, false));
+    }
 
     #[test]
     fn explicit_native_wins_over_sdl_without_changing_other_modes() {
