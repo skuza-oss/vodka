@@ -136,6 +136,17 @@ Open **System → Health → PC recommendations** to check the page file, GPU se
 
 To import LarpCity saves, open **Saves**. The launcher backs up your current VODKA saves before importing.
 
+### PS5 Pro profile
+
+`scripts\ps5pro.ps1` writes the game's own quality settings of a PS5 Pro style preset into `settings.ini`: ray-traced global illumination and reflections on high, the ultra BVH, ray-traced shadows, high shadows, water, hair and tessellation. It leaves the upscaler, render scale, frame generation, Reflex and motion blur as they are. It is heavier than the Series X defaults. Close the game first.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\ps5pro.ps1          # apply
+powershell -ExecutionPolicy Bypass -File .\scripts\ps5pro.ps1 -Undo    # put the settings from before back
+```
+
+`-DataDir` names another data folder than `%APPDATA%\Vodka\data` (or `LARP_DATA_DIR`).
+
 ### Mods
 
 Open **Mods → Folders** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `vodka.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.
