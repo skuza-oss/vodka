@@ -39,6 +39,7 @@ class LauncherState {
   settingsLoaded = false
   vramObserved?: import('./budget').VramObserved
   values: Values = {}
+  migratedPerfOverlay = false
   definitions = new Map<string, Definition>()
   process: DiagnosticStatus | undefined
   starting = false

@@ -364,14 +364,16 @@ test('PlayStation input uses one localized select and preserves effects while SD
   }
 })
 
-test('Display groups the F9 size with its switch and translates both the label and hint', async () => {
-  const overlay = groups.display.find(([, keys]) => keys.includes('perfOverlay'))[1]
-  assert.deepEqual(overlay.slice(0, 3), ['perfOverlay', 'panel_scale', 'perf_alerts'])
+test('Display groups the F9 type with its size and translates both labels', async () => {
+  const overlay = groups.display.find(([, keys]) => keys.includes('perf_overlay'))[1]
+  assert.deepEqual(overlay.slice(0, 3), ['perf_overlay', 'panel_scale', 'perf_alerts'])
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
     assert.ok(catalog[settingCopy.panel_scale.label], code)
-    assert.ok(catalog[launchFields.find(field => field.key === 'perfOverlay').description]?.includes('F9'), code)
+    assert.ok(catalog[settingCopy.perf_overlay.label], code)
+    assert.ok(catalog['Simple'], code)
     assert.ok(catalog[friendlyDescriptions.panel_scale]?.includes('F9'), code)
+    assert.ok(catalog[friendlyDescriptions.perf_overlay]?.includes('F9'), code)
   }
 })
 

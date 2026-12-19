@@ -264,6 +264,8 @@ options! {
             .slider().when(|v| v("first_person") > 0.0),
     }
     OVERLAYS("Overlays") {
+        "perf_overlay" => row("Performance overlay type",
+            "Off hides F9. Simple shows the frame rate and 1% low; full adds the graph, GPU, CPU and memory rows."),
         "panel_scale" => row("Performance overlay size",
             "Size of the F9 overlay. Large sizes shrink to fit your screen.").slider(),
         "panel_position" => row("Performance overlay position",

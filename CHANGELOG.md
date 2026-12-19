@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Performance overlay
+- The launcher's on/off **Performance Overlay** switch is now a **Performance overlay type** choice: Off, Simple (compact figure) or Full (the whole panel). The same choice is in F10 → Picture. It is saved in `settings.ini`, so it survives restarts; F9 still cycles it during play, and `LARP_PERF_OVERLAY` overrides it for one run.
+
 ## 0.8.1 - Launcher startup crash fix with mod proxies and native Ultrawide Auto resolution
 
 **Upgrade from v0.8.0.** Keep your shader cache. Zero shader or runtime changes (all 25,904 verified programs and existing driver pipelines stay 100% warm).
@@ -7,6 +12,7 @@
 ### Launcher hotfixes
 - **Ignore stray game mod proxy DLLs on Windows startup:** Restrict `vodka-launcher.exe` DLL loading strictly to Windows `System32` (`/DEPENDENTLOADFLAG:0x800` and process-local `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`) so third-party proxy DLLs such as `winmm.dll` (language patches, ViceHook, older unlockers) sitting beside `vodka.exe` no longer crash the launcher on startup, while child `vodka.exe` keeps normal DLL search so mods continue to work.
 - **Keep native resolution for Auto + Ultrawide:** Stop forcing `LARP_RESOLUTION=3440x1440` when **Resolution** is set to **Auto** and **Ultrawide** is enabled on displays such as `3840x1600`, `5120x2160` and `5120x1440`, restoring native ultrawide output and `uw-options.ini` settings alongside matching VRAM estimates and resolution previews.
+
 
 ## 0.8.0 - Major CPU and VRAM gains, AMD RDNA 4 crash fixes, redesigned launcher and overlays
 
@@ -68,6 +74,7 @@
 - On Linux, check PCIe link width, upstream bridge width and CPU-visible VRAM (Resizable BAR) per supported GPU under **System → Health**, and strip ANSI formatting from launcher log search, highlighting and copied text while preserving raw diagnostic logs (adapted from joshdude/[PengVIn](https://git.gtahub.st/joshdude/PengVIn), GPL-3.0-or-later).
 - Collect DRED breadcrumbs and page-fault reports once across generic GPU removal, relay-fence, DLSS/FSR Frame Generation and DLSS Neural Rendering failures without losing the removal reason or active submission lists when several threads fail together. Distinguish prebuilt vs title ray-tracing compactions and report free space per placed-buffer heap kind in memory summaries, and distinguish queue vs post-resume gaps in deferred-list traces (@YusufDemirtasGit [#3716](https://github.com/skuza-oss/vodka/pull/3716)).
 - Align Streamline Reflex with NVIDIA's SDK, Tequila (`0704de8a`, `cbae3edd`) and LarpCity (`#4643`). Default `use_markers_to_optimize` off (`LARP_SL_REFLEX_MARKERS_OPT=1` opts in), end RenderSubmit before blocking flip-pacing waits, tightly bracket DXGI `Present()` with `PresentStart`/`PresentEnd`, rebase per-event-kind flip deadlines on missed blocking waits (`LARP_FLIP_REBASE=0` disables), and add opt-in missed frame-cap tick recovery on short waits (`LARP_FRAME_CATCH_UP=1`, @HombaGay420 and @iGlideForever [#4108](https://github.com/skuza-oss/vodka/pull/4108)). In the default `LARP_SL_REFLEX_SLEEP=auto` mode, bypass `slReflexSleep` during unlocked DLSS Frame Generation unless the Streamline limiter (`LARP_SL_REFLEX_LIMIT`) is active. Set `LARP_SL_REFLEX_SLEEP=1` to force sleep or `=0` to disable it. Add opt-in `RUNTIME_ONLY` diagnostics `LARP_SL_REFLEX_LIMIT`, `LARP_REFLEX_WITH_XEFG`, `LARP_PRESENT_MAX_INFLIGHT` and `LARP_D3D12_BG_MODE`, and surface significant Reflex sleeps and mismatch counters at `INFO`.
+
 
 ## 0.7.7 - Shareable profiles, Photo Mode PNGs and GPU-specific shader caching
 
