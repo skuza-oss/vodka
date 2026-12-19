@@ -808,6 +808,7 @@ const seriesSNative = new Set(['1280x720', '1280x800', '1664x936', '1680x1050', 
 type Display = Pick<Hardware, 'displayWidth' | 'displayHeight'>
 
 export const resolutionChoices = [
+  '5120x2160',
   '3840x2400', '3840x2160', '3440x1440', '2560x1600', '2560x1440', '1920x1200',
   '1920x1080', '1680x1050', '1664x936', '1280x800', '1280x720',
 ]

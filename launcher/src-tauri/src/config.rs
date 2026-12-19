@@ -625,6 +625,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn five_k_ultrawide_resolution_round_trips_without_the_toggle() {
+        let mut config = Config::default();
+        config.launch.resolution = "5120x2160".into();
+        assert!(!config.launch.ultrawide);
+        config.validate().unwrap();
+        let saved = serde_json::to_vec(&config).unwrap();
+        let restored: Config = serde_json::from_slice(&saved).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored, config);
+    }
+
+    #[test]
     fn auto_runtimes_defaults_on_and_round_trips_without_forking_default() {
         let mut config: Config = serde_json::from_str(r#"{"launch":{"autoMinimize":false}}"#).unwrap();
         assert!(config.launch.auto_runtimes);
