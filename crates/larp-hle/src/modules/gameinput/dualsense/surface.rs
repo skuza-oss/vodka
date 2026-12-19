@@ -1,20 +1,22 @@
 //! Ground material for surface-aware synthetic footsteps: a two-way class,
 //! hard (fallback/default: tarmac, concrete, metal, wood, unknown) or soft
-//! (grass, mud, dirt, sand, snow, gravel, water and cloth), probed from the
-//! title's collision world.
+//! (grass, mud, dirt, sand, snow, gravel, leaves, water and cloth), probed
+//! from the title's collision world.
 //!
 //! The weather thread polls the shape-test material hash every
 //! [`PROBE_INTERVAL_MS`] while on foot in gameplay and the option is on,
-//! using the same title native lock as the rain cover probe. The haptics
-//! player reads the class atomically when a step fires.
+//! using the same title native lock as the rain cover probe. A material hash
+//! is resolved to its name from the title's material table; softness follows
+//! the ground-family name tokens (with the hash list below as fallback). The
+//! haptics player reads the class atomically when a step fires.
 
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::env;
 use super::live;
 use super::rain::{self, EntityHandle, ProbeVec};
-use super::env;
 
 /// Hard ground: the default and fallback class.
 pub(super) const HARD: u32 = 0;
@@ -28,6 +30,10 @@ const SHAPE_PROBE: usize = 0x0447_E110;
 const SHAPE_RESULT_MATERIAL: usize = 0x0448_3120;
 /// Builds a 16-byte entity handle from a ped pointer (`(ped, out, 2)`).
 const MAKE_ENTITY_HANDLE: usize = 0x002A_6520;
+/// The title's material manager pointer global (`+0x10` u16 mask, `+0x18`
+/// u32 count, `+0x1c` u32 stride, `+0x20` table; entry name pointer at
+/// `table + index * stride + 0x18`; the name's lower-case joaat is the hash).
+const MATERIAL_MANAGER: usize = 0x0A9B_33C0;
 
 type ShapeProbeFn = unsafe extern "system" fn(
     start: *const ProbeVec,
@@ -70,6 +76,10 @@ const SOFT_MATERIALS: &[(&str, u32)] = &[
     ("TERRAIN_GRASS_GOLF_FAIRWAY", 0xf35b_4a28),
     ("TERRAIN_GRASS_GOLF_GREEN", 0x1b38_bfb0),
     ("TERRAIN_GRASS_MINI_GOLF", 0xd685_8387),
+    ("TERRAIN_GRASS_SHORT", 0x9afc_2efd),
+    ("TERRAIN_GRAVEL_MEDIUM", 0xb1bc_8493),
+    ("TERRAIN_GRAVEL_SMALL", 0x1000_9370),
+    ("TERRAIN_LEAVES", 0xcc01_935d),
     ("TERRAIN_MUD_HARD", 0x7fe2_6a77),
     ("TERRAIN_MUD_SOFT", 0x5f53_fafd),
     ("TERRAIN_MULCH_ORANGE", 0x2372_30e5),
@@ -77,9 +87,104 @@ const SOFT_MATERIALS: &[(&str, u32)] = &[
     ("TRACK_SAND_LOOSE", 0xff74_82a1),
 ];
 
-/// Whether `material_hash` belongs to the soft ground class.
-pub(super) fn is_soft_material(material_hash: u32) -> bool {
-    material_hash != 0 && SOFT_MATERIALS.iter().any(|&(_, hash)| hash == material_hash)
+/// Name tokens of soft ground materials (the manager's material names are
+/// uppercase with `_` separators; the title has more terrain materials than
+/// the cached 105-name table lists, e.g. `TERRAIN_GRASS_SHORT`,
+/// `TERRAIN_LEAVES`, `TERRAIN_GRAVEL_SMALL`/`_MEDIUM`).
+const SOFT_NAME_TOKENS: &[&str] = &[
+    "GRASS", "MUD", "DIRT", "SAND", "GRAVEL", "SNOW", "LEAVES", "LEAF", "MULCH",
+    "QUICKSAND", "CLOTH", "FEATHER", "WATER", "FOLIAGE", "NEEDLES", "SOIL", "EARTH",
+];
+
+/// Whether a material name belongs to the soft ground class.
+pub(super) fn is_soft_name(name: &str) -> bool {
+    name.split('_').any(|token| SOFT_NAME_TOKENS.contains(&token))
+}
+
+/// Whether `material_hash` (with its resolved `name`, if the title table
+/// answered) belongs to the soft ground class.
+pub(super) fn is_soft_material(material_hash: u32, name: Option<&str>) -> bool {
+    if material_hash == 0 {
+        return false;
+    }
+    match name {
+        Some(name) => is_soft_name(name),
+        None => SOFT_MATERIALS.iter().any(|&(_, hash)| hash == material_hash),
+    }
+}
+
+fn ptr_ok(addr: usize) -> bool {
+    addr >= 0x1_0000 && (addr >> 47) == 0
+}
+
+/// Resolves a material hash to the manager's material name (joaat_lower of
+/// the lower-cased name); `None` if the table cannot be read or has no match.
+fn material_name(base: usize, material_hash: u32) -> Option<String> {
+    if base == 0 || material_hash == 0 {
+        return None;
+    }
+    // SAFETY: fixed title global; the manager, table and name pointers are
+    // checked for plausible user-space addressing and lengths before reads.
+    unsafe {
+        let manager = ((base + MATERIAL_MANAGER) as *const usize).read_unaligned();
+        if !ptr_ok(manager) {
+            return None;
+        }
+        let count = ((manager + 0x18) as *const u32).read_unaligned();
+        let stride = ((manager + 0x1c) as *const u32).read_unaligned();
+        let table = ((manager + 0x20) as *const usize).read_unaligned();
+        if count == 0 || count > 16_384 || stride < 0x20 || stride > 0x400 || !ptr_ok(table) {
+            return None;
+        }
+        let len = (stride as usize).checked_mul(count as usize)?;
+        if !ptr_ok(table.checked_add(len.checked_sub(1)?)?) {
+            return None;
+        }
+        for i in 0..count as usize {
+            let entry = table + i * stride as usize;
+            let name_ptr = ((entry + 0x18) as *const usize).read_unaligned();
+            if !ptr_ok(name_ptr) {
+                continue;
+            }
+            let mut buf = [0u8; 96];
+            let mut n = 0usize;
+            while n < buf.len() {
+                let b = *((name_ptr + n) as *const u8);
+                if b == 0 {
+                    break;
+                }
+                if !(0x20..=0x7e).contains(&b) {
+                    n = 0;
+                    break;
+                }
+                buf[n] = b;
+                n += 1;
+            }
+            if n == 0 || n == buf.len() {
+                continue;
+            }
+            let Ok(name) = std::str::from_utf8(&buf[..n]) else { continue };
+            if joaat_lower(name) == material_hash {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Standard GTA joaat of the lower-cased material name (the manager's
+/// `0x04FC21D0` hash helper).
+fn joaat_lower(name: &str) -> u32 {
+    let mut h = 0u32;
+    for b in name.bytes() {
+        let b = b.to_ascii_lowercase();
+        h = h.wrapping_add(u32::from(b));
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
 }
 
 /// `LARP_DS_STEP_SURFACE`: material-aware footsteps on/off (default on).
@@ -111,6 +216,9 @@ struct SurfaceState {
     submitted_ms: u64,
     next_probe_ms: u64,
     last_hash: u32,
+    last_name: Option<String>,
+    last_soft: bool,
+    known: bool,
     logged: bool,
     failed_logged: bool,
 }
@@ -120,31 +228,46 @@ static STATE: Mutex<SurfaceState> = Mutex::new(SurfaceState {
     submitted_ms: 0,
     next_probe_ms: 0,
     last_hash: 0,
+    last_name: None,
+    last_soft: false,
+    known: false,
     logged: false,
     failed_logged: false,
 });
 
 /// Updates the stored class from a probe's material hash (0: no/unusable hit
-/// -> hard fallback) and logs the first result and class changes.
-fn apply_material(state: &mut SurfaceState, material_hash: u32) {
-    let soft = is_soft_material(material_hash);
+/// -> hard fallback), resolving the manager's material name when the hash
+/// changes and logging the first result, name changes and class changes.
+fn apply_material(state: &mut SurfaceState, base: usize, material_hash: u32) {
+    let changed = !state.known || state.last_hash != material_hash;
+    if changed {
+        let name = material_name(base, material_hash);
+        let soft = is_soft_material(material_hash, name.as_deref());
+        state.last_name = name;
+        state.last_soft = soft;
+        state.last_hash = material_hash;
+        state.known = true;
+    }
+    let soft = state.last_soft;
     let class = if soft { SOFT } else { HARD };
     let previous = SURFACE_CLASS.swap(class, Ordering::Relaxed);
+    let name = state.last_name.as_deref().unwrap_or("?");
     if !state.logged || previous != class {
         state.logged = true;
         tracing::info!(
             material = format_args!("{material_hash:#010x}"),
+            name,
             soft,
             "footsteps: ground surface"
         );
-    } else if state.last_hash != material_hash {
+    } else if changed {
         tracing::debug!(
             material = format_args!("{material_hash:#010x}"),
+            name,
             soft,
             "footsteps: ground material changed"
         );
     }
-    state.last_hash = material_hash;
 }
 
 /// Submits a synchronous line probe straight down from the player, ignoring
@@ -204,11 +327,11 @@ pub(super) fn poll_from_weather_thread() {
             2 => {
                 state.handle = 0;
                 state.failed_logged = false;
-                apply_material(&mut state, if hit { material_hash } else { 0 });
+                apply_material(&mut state, base, if hit { material_hash } else { 0 });
             }
             0 => {
                 state.handle = 0;
-                apply_material(&mut state, 0);
+                apply_material(&mut state, base, 0);
             }
             _ => {
                 if now.saturating_sub(state.submitted_ms) > 1000 {
@@ -219,7 +342,7 @@ pub(super) fn poll_from_weather_thread() {
     }
     if state.handle == 0 && now >= state.next_probe_ms {
         let Some((ped, pos)) = rain::local_player_pose(base) else {
-            apply_material(&mut state, 0);
+            apply_material(&mut state, base, 0);
             return;
         };
         let handle = submit_ground_probe(base, ped, pos);
@@ -229,7 +352,7 @@ pub(super) fn poll_from_weather_thread() {
                 state.failed_logged = true;
                 tracing::warn!("footsteps: ground surface probe unavailable; using hard steps");
             }
-            apply_material(&mut state, 0);
+            apply_material(&mut state, base, 0);
         } else {
             state.handle = handle;
             state.submitted_ms = now;
@@ -238,11 +361,11 @@ pub(super) fn poll_from_weather_thread() {
                 2 => {
                     state.handle = 0;
                     state.failed_logged = false;
-                    apply_material(&mut state, if hit { material_hash } else { 0 });
+                    apply_material(&mut state, base, if hit { material_hash } else { 0 });
                 }
                 0 => {
                     state.handle = 0;
-                    apply_material(&mut state, 0);
+                    apply_material(&mut state, base, 0);
                 }
                 _ => {}
             }
@@ -267,13 +390,17 @@ mod tests {
             ("TERRAIN_MUD_HARD", 0x7fe2_6a77),
             ("DEFORM_MUD_GRASS", 0xfab5_1874),
             ("TERRAIN_GRASS_GOLF", 0x9421_80d9),
+            ("TERRAIN_GRASS_SHORT", 0x9afc_2efd),
+            ("TERRAIN_LEAVES", 0xcc01_935d),
+            ("TERRAIN_GRAVEL_SMALL", 0x1000_9370),
+            ("TERRAIN_GRAVEL_MEDIUM", 0xb1bc_8493),
             ("PATH_DIRT_TRACK", 0x6c70_dca9),
             ("TRACK_SAND_LOOSE", 0xff74_82a1),
             ("TERRAIN_SNOW_COMPACT", 0xf728_8f7c),
             ("PATH_GRAVEL", 0x2e20_c734),
             ("LIQ_WATER", 0x520b_f466),
         ] {
-            assert!(is_soft_material(hash), "{name} should be soft");
+            assert!(is_soft_material(hash, None), "{name} should be soft");
         }
         for (name, hash) in [
             ("default/none", 0),
@@ -285,7 +412,55 @@ mod tests {
             ("VEH_BODY_METAL", 0x88b1_a710),
             ("WOOD_SOLID_GENERIC", 0xcb91_6649),
         ] {
-            assert!(!is_soft_material(hash), "{name} should be hard");
+            assert!(!is_soft_material(hash, None), "{name} should be hard");
+        }
+    }
+
+    #[test]
+    fn resolved_material_names_use_soft_ground_tokens() {
+        for name in [
+            "TERRAIN_LEAVES",
+            "TERRAIN_GRASS_SHORT",
+            "TERRAIN_GRASS_CUSTOM",
+            "TERRAIN_GRAVEL_SMALL",
+            "TERRAIN_GRAVEL_MEDIUM",
+            "TERRAIN_MUD_DEEP",
+            "TRACK_SAND_LOOSE",
+            "LIQ_WATER",
+            "OBJ_FABRIC_CLOTH",
+        ] {
+            assert!(is_soft_name(name), "{name} should be soft");
+        }
+        for name in [
+            "ROAD_TARMAC",
+            "ROAD_CONCRETE",
+            "PATH_BRICK",
+            "TERRAIN_ROCK_MOSS",
+            "TERRAIN_ICE",
+            "VEH_BODY_METAL",
+            "WOOD_SOLID_GENERIC",
+            "DEFAULT",
+        ] {
+            assert!(!is_soft_name(name), "{name} should be hard");
+        }
+        assert!(is_soft_material(0xdead_beef, Some("TERRAIN_GRASS_CUSTOM")));
+        assert!(!is_soft_material(0x9afc_2efd, Some("ROAD_TARMAC")));
+    }
+
+    #[test]
+    fn joaat_lower_matches_known_material_hashes() {
+        for (name, hash) in [
+            ("TERRAIN_GRASS_GOLF", 0x9421_80d9),
+            ("TERRAIN_GRASS_SHORT", 0x9afc_2efd),
+            ("TERRAIN_LEAVES", 0xcc01_935d),
+            ("TERRAIN_GRAVEL_SMALL", 0x1000_9370),
+            ("TERRAIN_GRAVEL_MEDIUM", 0xb1bc_8493),
+            ("PATH_GRAVEL", 0x2e20_c734),
+            ("ROAD_TARMAC", 0x03a8_480d),
+            ("DEFAULT", 0xe4df_46d5),
+        ] {
+            assert_eq!(joaat_lower(name), hash, "{name}");
+            assert_eq!(joaat_lower(&name.to_ascii_lowercase()), hash, "{name} lower");
         }
     }
 
