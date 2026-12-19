@@ -66,6 +66,14 @@ Find these settings under **F10 → Display → Overlays**. The launcher also of
 - **Overlay opacity** sets the background of F9, F10 and notices from 40% to 100% (default 80%). `LARP_OVERLAY_OPACITY` overrides `overlay_opacity`. Both percentage overrides accept `85`, `85%` or `0.85`. F10 saves these choices in `settings.ini`.
 - Open **F10 → Display → Performance alerts** to change the default **Auto** mode. Press **F11** during a warning to dismiss alerts until you restart the game. **Always** shows what limits FPS at the top of the screen. In this mode, **F11** hides or shows the bar. Choose **Off** to stop alerts.
 
+#### Enable DLSS 5 Neural Rendering on Windows
+
+1. Open **System → Runtimes**. Look for **DLSS 5 Neural Rendering**. The frame generation package alone does not provide this feature.
+2. On GeForce RTX 50, use the NVIDIA-signed package (`dlss/nvngx_dlssnr.dll`). For GeForce RTX 20/30/40 the optional openNR compatibility package is **unsigned** (`dlss-nr-compat/nvngx_dlssnr.dll`). Leave the feature off if you do not want to use unsigned code. **Verify all runtimes** checks file hashes, which does not confer an NVIDIA signature.
+3. In **Settings → Upscaling & Frame Gen**, select an active upscaler such as DLSS, then turn on **Neural Rendering (DLSS 5)**. Start the game and check **Logs** for neural rendering messages.
+
+If NGX reports the feature unavailable, a verified file alone cannot enable it. Check the selected GPU and driver, then turn Neural Rendering off to compare. This experimental option can increase VRAM use and reduce frame rate.
+
 ### First-person camera
 
 On game version 1.0.2.1, turn on **First-person view** under **F10 → Display → Camera** or **Settings → Game → Camera** in the launcher. **F7** switches views. **First-person field of view** sets the horizontal angle at 16:9 from 70° to 120°. Zoom and camera effects can change the visible angle. Use **Reset to default** in F10 to restore the original angle.
