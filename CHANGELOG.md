@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep physical page contents visible to concurrent readers when a neighbouring mapping changes under Wine or Proton. Retry cleanup if releasing the temporary mapping fails. Adapted from [jfm1894's LarpCity fix](https://github.com/larpcity/larp/pull/6330).
+
 ## 0.8.1 - Launcher startup crash fix with mod proxies and native Ultrawide Auto resolution
 
 **Upgrade from v0.8.0.** Keep your shader cache. Zero shader or runtime changes (all 25,904 verified programs and existing driver pipelines stay 100% warm).
