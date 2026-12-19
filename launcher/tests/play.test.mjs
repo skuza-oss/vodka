@@ -78,6 +78,42 @@ test('cancelling, failure, compatibility, incomplete output and changed paths ne
   }
 })
 
+test('the completed shader report tracks the same inputs as the ready badge', () => {
+  const s = fixture()
+  s.firstRunPending = false
+  const result = s.elements['shader-result'] = {}
+  const text = s.elements['shader-result-text'] = {}
+  s.beginPreparation()
+  s.process = { kind: 'shaders', active: false }
+  s.shaderStats.ingest('prepared 5/5 shaders (5 cached, 0 newly translated, 3 pipelines, 0 skipped)')
+  s.finishPreparation()
+  s.shaderResult = { interrupted: false }
+  s.values.frame_rate = '60'
+  s.updateShaderDrawer()
+  assert.equal(result.hidden, false)
+  assert.match(text.textContent, /5 \/ 5/)
+  for (const [object, key, value] of [
+    [s.config.paths, 'cacheDir', 'other'], [s.config.paths, 'shaderReplace', 'replacement'],
+    [s.config.launch, 'prepareMode', 'fast'], [s.values, 'heat_haze', 'off'],
+    [s, 'cacheEdit', { value: 'elsewhere' }],
+  ]) {
+    const original = object[key]
+    object[key] = value
+    s.updateShaderDrawer()
+    assert.equal(result.hidden, true, key)
+    assert.equal(text.textContent, '', key)
+    assert.equal(s.shadersReady(), false, key)
+    object[key] = original
+    s.updateShaderDrawer()
+    assert.equal(result.hidden, false, key)
+  }
+  s.shaderResult.interrupted = true
+  s.config.paths.cacheDir = 'new'
+  s.updateShaderDrawer()
+  assert.equal(result.hidden, false)
+  assert.match(text.textContent, /incomplete/)
+})
+
 test('shader drawer distinguishes preparation, compatibility translation and finishing', () => {
   const s = fixture()
   s.firstRunPending = false
@@ -86,6 +122,8 @@ test('shader drawer distinguishes preparation, compatibility translation and fin
     'shader-drawer': drawer, 'shader-msg': message, 'shader-c-cached': cached,
     'shader-result': result, 'shader-result-text': summary,
   })
+  // A completed report is shown for the inputs it prepared.
+  s.beginPreparation()
   s.process = { kind: 'shaders', active: true }
   const log = text => {
     assert.ok(s.shaderStats.ingest(text))
@@ -100,6 +138,7 @@ test('shader drawer distinguishes preparation, compatibility translation and fin
   log('prepared 5/5 shaders (3 cached, 2 newly translated, 3 pipelines, 0 skipped)')
   assert.equal(cached.textContent, '3')
   s.process.active = false
+  s.finishPreparation()
   s.shaderResult = { interrupted: false }
   s.updateShaderDrawer()
   assert.equal(drawer.hidden, true)
