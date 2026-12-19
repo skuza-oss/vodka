@@ -623,7 +623,7 @@ fn color_filter_changes_live_and_saves_percent_choices() {
         let saved = std::fs::read_to_string(&s.path).unwrap();
         assert!(saved.contains("; keep"));
         let reread = crate::settings::options(&s.path, &file::File::parse(&saved));
-        assert_eq!(reread[index].running, Some(f64::from(expected)));
+        assert_eq!(reread[index].written(), Some(f64::from(expected)));
     }
 
     assert!(act(&mut s, Action::Reset, Instant::now()));
