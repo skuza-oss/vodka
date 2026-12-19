@@ -190,6 +190,12 @@ Find these settings under **Settings → Graphics → Effects** in the launcher 
 
 The five effects below **Motion blur** are experimental and default to **On**.
 
+### Flashing bright strips in sunlight
+
+If horizontal bright strips flicker across sunlit roads or walls after changing shadow settings, open **F10 → Untested**. Return **Sun screen-space shadows**, **Ray-traced sun shadows**, **Ray-traced local shadows**, and **Soft shadows** to **title**. Choose the title value for each option so the game supplies the appropriate setting for the current console profile.
+
+Check the same outdoor view after the renderer has rebuilt its resources. On an RTX 5090 running v0.6.3 through Proton with the Series X profile, this restored continuous sunlight and railing shadows during play with the existing cache. [Reproduction and before/after results](https://github.com/skuza-oss/vodka/issues/969).
+
 ## Performance
 
 Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
