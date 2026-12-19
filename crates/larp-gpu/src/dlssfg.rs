@@ -2246,6 +2246,17 @@ static SL_SIDE: Mutex<Option<Presenting>> = Mutex::new(None);
 // The presentation thread keeps the last eight valid Streamline counts, one
 // per byte. F10 can read a single snapshot without another SDK call or lock.
 static SL_PRESENTS: AtomicU64 = AtomicU64::new(0);
+/// Presents DLSS-G stays off after an `slDLSSGSetOptions(Off)` before it is
+/// asked on again (#296). An off followed by an on at the very next present
+/// (a one-frame pause in a scene change, or a re-arm) can leave DLSS-G
+/// reporting on while showing one frame a present; the stuck re-arm then
+/// repeats the same one-frame cycle and never recovers it.
+const SL_OFF_HOLD: u32 = 3;
+static SL_OFF_LEFT: AtomicU32 = AtomicU32::new(0);
+
+fn take_off_hold(remaining: &AtomicU32) -> bool {
+    remaining.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok()
+}
 
 // Streamline reports the preceding present. Clear the old history on a
 // reset and discard the reset present itself when its count arrives.
@@ -2396,14 +2407,19 @@ fn streamline_frame(
         p.reap();
     }
     static SL_WAS_ON: AtomicBool = AtomicBool::new(false);
+    // Count base presents with no depth or motion inputs toward the hold.
+    // They already present with DLSS-G off.
+    let held_off = take_off_hold(&SL_OFF_LEFT);
     let off = |earlier: &mut Option<View>, counter: &AtomicU64, reason: &'static str| {
         counter.fetch_add(1, Relaxed);
         forget_streamline();
         *earlier = None;
-        if SL_WAS_ON.swap(false, Relaxed) {
+        if crate::streamline::dlssg(false, count).is_some() && SL_WAS_ON.swap(false, Relaxed) {
+            if !held_off {
+                SL_OFF_LEFT.store(SL_OFF_HOLD, Relaxed);
+            }
             tracing::info!(reason, "DLSS frame generation: paused for frame");
         }
-        crate::streamline::dlssg(false, count);
         false
     };
     if plain {
@@ -2432,6 +2448,12 @@ fn streamline_frame(
     }
     if focus_regained {
         *earlier = None;
+    } else if held_off && !crate::framewarp::active() {
+        // There is no warped base picture to prepare, so skip the DLSS-G
+        // constants, HUD-less copy and resource tags during the hold.
+        SL_PRESENTS.store(0, Relaxed);
+        *earlier = None;
+        return false;
     }
     let [right, up, forward, position] = view.axes();
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -2625,6 +2647,7 @@ fn streamline_frame(
         SKIP_PREVIOUS.store(true, Relaxed);
         let result = crate::streamline::dlssg_rearm(requested);
         if let Some(actual) = result {
+            SL_OFF_LEFT.store(SL_OFF_HOLD, Relaxed);
             SL_EACH.store(actual, Relaxed);
             GENERATED_EACH.store(actual, Relaxed);
         }
@@ -2649,6 +2672,11 @@ fn streamline_frame(
             "DLSS frame generation: window focus regained; DLSS-G re-enable scheduled"
         );
         rearmed
+    } else if held_off {
+        // The warped picture can still be presented without generation.
+        SL_PRESENTS.store(0, Relaxed);
+        *earlier = None;
+        return false;
     } else {
         let Some(active) = crate::streamline::dlssg(true, count) else {
             return off(&mut earlier, &FAILED[Generator::Dlss.index()], "dlssg_on_failed");
@@ -2908,6 +2936,18 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, COPY_SLOTS, CopySlot, continuous_interval, copy_slot, dlss_status, recent_presents};
+
+    #[test]
+    fn off_hold_counts_down_each_present_and_stops_at_zero() {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let left = AtomicU32::new(super::SL_OFF_HOLD);
+        for _ in 0..super::SL_OFF_HOLD {
+            assert!(super::take_off_hold(&left));
+        }
+        assert_eq!(left.load(Relaxed), 0);
+        assert!(!super::take_off_hold(&left));
+        assert_eq!(left.load(Relaxed), 0);
+    }
 
     #[test]
     fn resize_requires_both_owners_before_any_commit() {
