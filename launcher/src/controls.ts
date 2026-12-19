@@ -231,6 +231,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'vibrationFollowsInput',
+    label: 'Vibration Follows Input',
+    description: 'Mutes controller vibration while you use keyboard and mouse. Resumes on controller input.',
+    control: 'toggle',
+  },
+  {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Boosts GPU performance. Turn off if your driver crashes.',
@@ -536,7 +542,7 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix']
+export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'vibrationFollowsInput', 'vibration_follows_input']
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
@@ -570,6 +576,7 @@ export const friendlyDescriptions: Record<string, string> = {
   first_person: 'First-person camera on foot and in vehicles. Press F7 to toggle.',
   first_person_fov: 'Wider or narrower camera view in first person.',
   rain_fix: 'Overrides Rain Fix live in game (Auto follows launcher).',
+  vibration_follows_input: 'Auto follows the launcher toggle. On or Off overrides it and is saved by F10.',
   display_mode: 'Press Alt+Enter to switch between windowed and borderless.',
   hdr: 'Turn on HDR in your display settings first.',
   hdr_peak_brightness: 'Set this to the peak brightness of your display.',
