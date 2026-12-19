@@ -2576,7 +2576,10 @@ pub(super) struct Sample {
 /// The pad mouse and keyboard make now, `keys` the keyboard's held keys as
 /// the poll has them; `None` while off.
 pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
-    let b = load_bindings()?;
+    let Some(b) = load_bindings() else {
+        crate::mouselook::set_scope_aiming(false);
+        return None;
+    };
     let b = b.as_ref();
     let mut m = mouse();
     // SAFETY: plain Win32 queries.
@@ -2584,6 +2587,7 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
     let mut pid = 0;
     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
     if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
+        crate::mouselook::set_scope_aiming(false);
         crate::mouselook::set_captured(hwnd, false);
         crate::mouselook::set_right_stick_override(false);
         crate::mouselook::set_stick_routed(false);
@@ -2657,6 +2661,9 @@ pub(super) fn sample(keys: &[KeyState], taps: &mut Taps) -> Option<Sample> {
     let actual_seat = if in_world { crate::vehicle::seat() } else { Seat::None };
     let context = crate::native_actions::right_stick_context(|| actual_seat);
     let aiming = b.axes[0].iter().copied().any(&held);
+    crate::mouselook::set_scope_aiming(
+        native_eligible && aiming && actual_seat == Seat::None && !radial_wheel && !true_cinematic && !rs_mouse,
+    );
     let camera_locked = in_world && !unlocked && !radial_wheel
         && (context == StickContext::Minigame
             || (actual_seat == Seat::None && !aiming && !true_cinematic
