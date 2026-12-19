@@ -273,7 +273,8 @@ function matchesPresetColors(colors: Values, preset: PalettePreset): boolean {
 }
 
 export function detectActivePreset(theme: Theme): PresetId {
-  if (theme.preset === 'obsidian' && matchesPresetColors(theme.colors, INK_PRESET)) {
+  // Older saves only identify Ink by its complete set of colors.
+  if (theme.preset === 'obsidian' && (theme.ink || matchesPresetColors(theme.colors, INK_PRESET))) {
     return 'ink'
   }
   const found = ALL_PRESETS.find(
@@ -284,7 +285,7 @@ export function detectActivePreset(theme: Theme): PresetId {
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
   const active = detectActivePreset(theme)
-  if (active === 'ink') return false
+  if (active === 'ink') return !matchesPresetColors(theme.colors, INK_PRESET)
   return Object.keys(theme.colors).length > 0
 }
 
@@ -293,6 +294,7 @@ export function buildThemeForPreset(id: PresetId): Theme {
   if (id === 'ink') {
     return {
       preset: preset.backendPreset,
+      ink: true,
       colors: { ...preset.tokens },
     }
   }

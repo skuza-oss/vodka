@@ -76,6 +76,7 @@ export interface LaunchOptions {
 
 export interface Theme {
   preset: string
+  ink?: boolean
   colors: Values
 }
 
