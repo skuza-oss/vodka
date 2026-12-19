@@ -8,6 +8,10 @@
 //!
 //! [`start`] reads (or creates) `uw-options.ini` in the given folder and
 //! starts the in-memory patcher, which waits for the title image to be mapped.
+//!
+//! VODKA adds one option to the file: `fit_stretch = false` turns off the
+//! widened design of full-screen stretched canvases (`fit_cave`), which also
+//! squeezed in-game laptop and console screens to one side (#621).
 #![allow(unsafe_code, clippy::all)]
 mod options;
 mod patches;
@@ -160,5 +164,16 @@ mod tests {
         assert_eq!(resolved.res, Some((2560, 1600)));
         assert_eq!(resolved.hud_scale, None);
         assert_eq!(patches::ui_size(&resolved), Some((3840, 2400)));
+    }
+
+    #[test]
+    fn fit_stretch_comes_from_the_ini_on_the_toggle_path_only() {
+        // #621: a toggle run that VODKA's pools cover is hosted and still honours `fit_stretch = false`; VODKA's own
+        // Resolution option reads no ini and keeps the widened design.
+        let ini = || options::Options { res: Some((3440, 1440)), no_fit_stretch: true, ..Default::default() };
+        let toggled = resolve_options(None, ini);
+        assert!(toggled.hosted && toggled.no_fit_stretch);
+        let custom = resolve_options(Some((3440, 1440)), ini);
+        assert!(custom.hosted && !custom.no_fit_stretch);
     }
 }
