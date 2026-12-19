@@ -2390,8 +2390,10 @@ fn pipeline_banner_visible(
 
 /// Cumulative activity indicators. A pipeline can use several shaders,
 /// and a manifest skip is already included in the pass count.
+/// `finished` is the first batch's start for the "made / of" count.
 #[derive(Clone, Copy, Default)]
 struct ProgressCounts {
+    finished: u64,
     hits: u64,
     misses: u64,
     disk: u64,
@@ -2405,6 +2407,7 @@ impl ProgressCounts {
         use super::blobs;
         let (hits, misses) = crate::shader_cache::counts();
         Self {
+            finished: FINISHED.load(Ordering::Relaxed),
             hits,
             misses,
             disk: blobs::DISK_LOADED.load(Ordering::Relaxed),
@@ -2502,7 +2505,9 @@ fn progress(baseline: ProgressCounts) {
     let hide_banner = hide_pipeline_banner();
     let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(move || {
         // What was finished when the batch began, and since when the queue is empty.
-        let mut batch_from = FINISHED.load(Ordering::Relaxed);
+        // The first batch starts at the baseline taken before listing, so jobs
+        // that finish before this thread first runs are counted as made.
+        let mut batch_from = baseline.finished;
         let mut empty_since: Option<Instant> = None;
         let mut shown = None;
         let mut window = ProgressWindow::new(baseline);
@@ -5101,6 +5106,21 @@ mod tests {
             assert_eq!(limit.slots(8), count);
         }
         assert_eq!(BulkLimit::Critical.update(None), BulkLimit::Full);
+    }
+
+    #[test]
+    fn progress_includes_completions_before_the_observer_runs() {
+        for early in [0, 1, 45_000, 90_000] {
+            let baseline = ProgressCounts { finished: 17, ..Default::default() };
+            // Jobs listed at startup finish before the progress thread first runs.
+            let finished = baseline.finished + early;
+            let made = finished.saturating_sub(baseline.finished);
+            assert_eq!(made, early);
+            assert_eq!(made + (90_000 - early), 90_000);
+            // Activity labels ignore the completion count.
+            let now = ProgressCounts { finished, ..baseline };
+            assert_eq!(now.since(baseline), Activity::default());
+        }
     }
 
     #[test]
